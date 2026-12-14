@@ -373,7 +373,9 @@ describe('send --card in a wake: the card is the agent\'s own, and what was chec
     mkdirSync(join(wake, 'downloads', 'more'));
     const deeper = write(join(wake, 'downloads', 'more'), 'chart.html', MEMBER_HTML);
     await expect(agentCli(argv('--text', FALLBACK, '--card', deeper))).rejects.toThrow('a file saved with `attachment`');
-    await expect(agentCli(argv('--text', FALLBACK, '--card', deeper.toUpperCase()))).rejects.toThrow(process.platform === 'win32' ? 'a file saved with `attachment`' : 'files must be in the wake folder');
+    // The test directory may be on either kind of volume, including case-insensitive APFS.
+    const upper = deeper.toUpperCase();
+    await expect(agentCli(argv('--text', FALLBACK, '--card', upper))).rejects.toThrow(existsSync(upper) ? 'a file saved with `attachment`' : 'files must be in the wake folder');
     expect(queued()).toEqual([]);
     expect(storedFiles()).toEqual(before);
     // The guard itself says so, before anything is read.

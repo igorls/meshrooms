@@ -52,6 +52,14 @@ export class RoomSessions {
     if (this.pendingClose) {
       await this.pendingClose;
     }
+    if (!nextForeground) this.plane.clearParked?.();
+    if (nextForeground && this._currentRoomId() === roomId && this.plane.park?.(roomId, nextForeground)) {
+      this._currentRoomId.set(null);
+      this._opening.set(false);
+      this.rooms.setOpenRoom(null, false);
+      this.plane.setForeground?.(nextForeground);
+      return;
+    }
     const closing = (async () => {
       try {
         await this.plane.close(roomId);

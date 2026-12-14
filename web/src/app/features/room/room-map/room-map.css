@@ -1,0 +1,328 @@
+:host {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+section {
+  --gutter: max(var(--space-8), calc((100% - 776px) / 2));
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: hidden;
+  outline: none;
+  color: var(--color-text);
+  font-size: var(--text-ui);
+}
+header,
+.line,
+nav,
+.seek,
+.days,
+button,
+.count,
+.chapter,
+.glyph {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+header {
+  padding: var(--space-6) var(--gutter) var(--space-3);
+}
+h2,
+p {
+  margin: 0;
+}
+h2 {
+  font-size: var(--text-display);
+  letter-spacing: -0.03em;
+}
+button,
+input {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+}
+button {
+  padding: var(--space-2);
+  font-weight: 650;
+  cursor: pointer;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  flex-shrink: 0;
+}
+button:not(:disabled):hover {
+  background: var(--color-surface-soft);
+}
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.control,
+.more {
+  padding: var(--space-3) var(--space-5);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+  font-size: var(--text-label);
+}
+.latest,
+.total,
+.summary .control,
+article .line button {
+  margin-inline-start: auto;
+}
+.filters {
+  padding-inline: var(--gutter);
+  border-block-end: 1px solid var(--color-border);
+}
+.seek {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-control);
+  padding-inline: var(--space-5);
+  border-radius: var(--radius-control);
+  color: var(--color-text-muted);
+}
+input {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-4) var(--space-1);
+  color: var(--color-text);
+}
+nav {
+  gap: var(--space-6);
+  border-block-end: 1px solid var(--color-border);
+  overflow: auto;
+}
+nav button {
+  padding: var(--space-5) 0;
+  border-radius: 0;
+  color: var(--color-text-muted);
+}
+nav button[aria-pressed='true'] {
+  color: var(--color-accent-ink);
+  box-shadow: inset 0 -2px var(--color-accent-ink);
+}
+.line,
+.hint,
+.count {
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.line {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.filters > .line {
+  margin-block: var(--space-2);
+}
+.days {
+  align-items: stretch;
+  gap: var(--space-1);
+}
+.days button {
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--space-1) 0;
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+}
+.meter {
+  height: clamp(36px, 8dvh, 85px);
+  width: 100%;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+}
+.meter rect {
+  fill: var(--color-accent-ink);
+  opacity: 0.65;
+}
+.days button[aria-pressed='true'],
+.glyph {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+.days button[aria-pressed='true'] rect,
+.days button:hover rect {
+  opacity: 1;
+}
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-5) var(--gutter);
+}
+.hint {
+  padding-block-end: var(--space-5);
+}
+.chapter,
+.story {
+  align-items: start;
+}
+.chapter {
+  padding-block: var(--space-2);
+}
+.story {
+  flex: 1;
+  min-width: 0;
+  justify-content: start;
+  text-align: start;
+  gap: var(--space-5);
+}
+.glyph {
+  flex: none;
+  border-radius: var(--radius-round);
+  width: 32px;
+  height: 32px;
+  justify-content: center;
+}
+.file {
+  color: var(--color-agent);
+  background: var(--color-success-bg);
+}
+.mention {
+  color: var(--color-warn-text);
+  background: var(--color-warn-bg);
+}
+.body {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.day-title {
+  margin: 0;
+  padding: var(--space-3) var(--space-2);
+  font-size: var(--text-label);
+  color: var(--color-text-secondary);
+}
+.chapter + .day-title {
+  margin-block-start: var(--space-5);
+  border-block-start: 1px solid var(--color-border);
+  padding-block-start: var(--space-6);
+}
+.story-title {
+  font-size: var(--text-body);
+  line-height: 1.4;
+}
+.contributor {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.count {
+  flex-wrap: wrap;
+  margin-block-start: var(--space-2);
+  font-weight: 500;
+}
+.harness {
+  text-transform: capitalize;
+}
+.excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-weight: 450;
+  line-height: 1.6;
+}
+.action,
+.kind,
+.chapter button[aria-pressed='true'],
+article button[aria-pressed='true'] {
+  color: var(--color-accent-ink);
+}
+.action {
+  padding-inline: 0;
+  font-size: var(--text-label);
+}
+article {
+  padding: var(--space-5);
+  border-radius: var(--radius-card);
+  overflow-wrap: anywhere;
+}
+article.selected {
+  background: var(--color-accent-tint);
+  box-shadow: inset 3px 0 var(--color-accent-ink);
+}
+article p {
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+article .mr-markdown {
+  margin-block: var(--space-3);
+  min-inline-size: 0;
+}
+article strong {
+  color: var(--color-text);
+  font-size: var(--text-body);
+}
+.more {
+  margin: auto;
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  section {
+    --gutter: var(--space-5);
+  }
+  input {
+    font-size: var(--text-input-phone);
+  }
+  nav {
+    justify-content: space-between;
+    gap: var(--space-3);
+    font-size: var(--text-label);
+  }
+  .total {
+    display: none;
+  }
+  .days {
+    gap: 0;
+  }
+  .days button {
+    font-size: var(--text-meta);
+  }
+  .story {
+    gap: var(--space-3);
+  }
+  .glyph {
+    width: 25px;
+    height: 25px;
+  }
+  .filters {
+    max-height: 55dvh;
+    overflow: auto;
+  }
+}
+
+.seek input::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+article:focus-visible,
+.story:focus-visible {
+  outline: 2px solid var(--color-accent-ink);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .story, nav button { transition: background-color var(--dur-feedback) var(--ease-out); }
+  .days button rect { transition: fill var(--dur-feedback) var(--ease-out); }
+  .chapter button[aria-pressed='true'] svg,
+  article button[aria-pressed='true'] svg {
+    animation: bookmark var(--dur-bump) var(--ease-arrive);
+  }
+  @keyframes bookmark {
+    0% { transform: scale(0.85); }
+    55% { transform: scale(1.12); }
+  }
+}

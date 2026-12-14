@@ -1,3 +1,4 @@
+import { Icon } from '../../../ui/icon/icon';
 import {
   Component,
   type ElementRef,
@@ -78,12 +79,14 @@ function runtimeOf(member: BrowserMember): string | undefined {
 
 @Component({
   selector: 'mr-agent-strip',
-  imports: [AgentMark, Avatar, AgentCard, StatusDot, ZoomSwitch, Tooltip],
+  imports: [Icon, AgentMark, Avatar, AgentCard, StatusDot, ZoomSwitch, Tooltip],
   providers: [AgentStripCopy],
   templateUrl: './agent-strip.html',
   styleUrl: './agent-strip.css',
   host: {
     class: 'mr-agent-strip-host',
+    '[class.roster-only]': 'rosterOnly()',
+    '[class.header-roster]': 'headerRoster()',
     '[class.is-compact]': 'isCompact()',
   },
 })
@@ -95,6 +98,11 @@ export class AgentStrip {
 
   protected readonly t = this.stripCopy.text;
 
+  readonly headerRoster = input(false);
+  readonly rosterOnly = input(false);
+  readonly rosterBudget = input<number>();
+  readonly mapLabel = input<string | null>(null);
+  readonly openMap = output();
   readonly agents = input.required<readonly BrowserMember[]>();
   readonly activity = input<Readonly<Record<string, ActivityRecord>>>({});
   readonly connected = input<readonly string[]>([]);
@@ -126,10 +134,8 @@ export class AgentStrip {
   /**
    * How tightly the strip is packed, measured after each change so nothing in it overlaps:
    * - 0: each person's agents show as faces, and the switch says "Humans & Outcomes" / "Full stream";
-   * - 1: each person shows a count of their agents instead, once a working agent's card would be hidden behind the
-   *   faces, or the faces would push the strip past its width or cut the pill's summary short;
-   * - 2: the switch says "Outcomes" / "All", and the pill's summary only who is working (else how many agents), when
-   *   even the counts leave less than one whole card or cut the summary short;
+   * - 1: shorten the switch and map labels first so agent faces and harness marks stay visible.
+   * - 2: show counts per person and shorten the roster summary.
    * - 3: the pill shows only the people and their counts (its button still says the summary to a screen reader and in
    *   its tooltip), when that still leaves less than one whole card.
    * Past that the working agents' cards scroll.
@@ -144,14 +150,14 @@ export class AgentStrip {
     () =>
       `${this.workingCards()
         .map(c => c.id)
-        .join()}|${this.clusters()
+        .join()}|${this.allClusters()
         .map(c => `${c.id}:${String(c.agents.length)}:${String(c.more)}`)
-        .join()}|${String(this.moreAgents())}`
+        .join()}|${String(this.isCompact())}|${this.mapLabel() ?? ''}`
   );
 
   /** A person and a count of their agents, instead of their agents' faces: always on a phone, elsewhere when tight. */
-  protected readonly countForm = computed(() => this.isCompact() || this.tight() > 0);
-  protected readonly shortZoomLabels = computed(() => this.isCompact() || this.tight() > 1);
+  protected readonly countForm = computed(() => this.isCompact() || this.tight() > 1);
+  protected readonly shortZoomLabels = computed(() => this.isCompact() || this.tight() > 0);
   protected readonly showSummary = computed(() => this.tight() < 3);
 
   constructor() {
@@ -189,12 +195,17 @@ export class AgentStrip {
         const level = this.tight();
         const laneNow = this.laneEl()?.nativeElement;
         this.cardsHidden.set(!!laneNow && laneNow.scrollWidth > laneNow.clientWidth + 1);
-        if (this.isCompact() || level === 3) return;
+        if (level === 3) return;
         const strip = this.stripEl()?.nativeElement;
         const summary = this.pillEl()?.nativeElement.querySelector<HTMLElement>('.mr-agent-strip__summary');
         const lane = this.laneEl()?.nativeElement;
         const firstCard = lane?.firstElementChild as HTMLElement | null | undefined;
         const overflows = !!strip && strip.scrollWidth > strip.clientWidth + 1;
+        if (this.isCompact()) {
+          // On small screens fold the last operator into +N until the map and view switch fit.
+          if (overflows && this.mapLabel()) this.tight.set(NEXT_STEP[level]);
+          return;
+        }
         const cutsSummary = !!summary && summary.scrollWidth > summary.clientWidth + 1;
         const hidesCards = !!lane && lane.scrollWidth > lane.clientWidth + 1;
         const noWholeCard = !!lane && !!firstCard && lane.clientWidth + 1 < firstCard.offsetWidth;
@@ -381,16 +392,32 @@ export class AgentStrip {
     });
   });
 
-  protected readonly clusters = computed(() =>
-    this.allClusters().slice(0, this.isCompact() ? MAX_CLUSTERS.compact : MAX_CLUSTERS.wide)
-  );
+  protected readonly clusters = computed(() => {
+    const list = this.allClusters();
+    const budget = this.rosterBudget();
+    if (budget === undefined) {
+      return list.slice(0, this.isCompact() ? MAX_CLUSTERS.compact - this.tight() : MAX_CLUSTERS.wide);
+    }
+    // Keep complete operator groups and harness badges. Reserve the last slot for +N.
+    let used = 0;
+    let count = 0;
+    for (const cluster of list.slice(0, MAX_CLUSTERS.wide)) {
+      const faces = cluster.agents.length + (cluster.more ? 1 : 0);
+      used += 40 + 26 * faces;
+      if (count && used + (count + 1 < list.length ? 30 : 0) > budget) break;
+      count++;
+    }
+    return list.slice(0, count);
+  });
 
-  /** Agents of the people past the shown clusters, as one "+N". */
-  protected readonly moreAgents = computed(() =>
-    this.allClusters()
-      .slice(this.clusters().length)
-      .reduce((n, c) => n + c.agents.length + c.more, 0)
-  );
+  /** In the header, combine overflow within and beyond the visible groups into one count. */
+  protected readonly moreAgents = computed(() => {
+    const visible = this.clusters();
+    const overflow = this.rosterOnly() ? visible.reduce((n, c) => n + c.more, 0) : 0;
+    return this.allClusters()
+      .slice(visible.length)
+      .reduce((n, c) => n + c.agents.length + c.more, overflow);
+  });
 
   protected readonly stackFaceTitles = computed(() => {
     const acts = this.activitiesByAgent();

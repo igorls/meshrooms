@@ -38,11 +38,13 @@
       <svg mrIcon name="phone" [size]="16"></svg>
       <span>{{ text().header.connectPhone }}</span>
     </button>
-    @if (!wide() && !views()) {
+    @if (!views()) {
       <button mrMenuItem value="work" type="button" [attr.aria-expanded]="workOpen()">
         <svg mrIcon name="info" [size]="16"></svg>
         <span>{{ text().header.thisWork }}</span>
       </button>
+    }
+    @if (!wide() && !views()) {
       <button mrMenuItem value="decisions" type="button" [attr.aria-expanded]="decisionsOpen()">
         <svg mrIcon name="vote" [size]="16"></svg>
         <span>{{ text().header.decisions }}</span>

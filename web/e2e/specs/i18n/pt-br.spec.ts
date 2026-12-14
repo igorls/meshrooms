@@ -137,7 +137,7 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
       agents.create().connect(link![0]);
       const admitAgent = room.admitButton(AGENT).first();
       if (await admitAgent.isVisible({ timeout: 3_000 }).catch(() => false)) await admitAgent.click();
-      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 20_000 });
+      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 20_000 });
 
       await room.openMesh();
       await expect(mesh.dialog()).toBeVisible();

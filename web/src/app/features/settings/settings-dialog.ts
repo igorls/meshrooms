@@ -2,6 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { ENTRY_CONTEXT } from '../../boot/entry-context';
 import { DATA_PLANE, type RecentRoom } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
+import { ThemeStore } from '../../platform/theme-store';
 import { PwaService } from '../../platform/pwa.service';
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomsStore } from '../../state/rooms/rooms-store';
@@ -13,6 +14,7 @@ import { openDesktopPairingDialog } from '../desktop-pairing/desktop-pairing-dia
 import { LocalePicker, ThemePicker } from '../shell/shell';
 import { AccountSection } from './account-section';
 import { NotificationsPage } from './notifications-page';
+import { SettingsHeader } from './settings-header';
 
 /** What the person asked for on the way out: the desktop app's own dialog follows this one. */
 type SettingsNext = 'desktop-app';
@@ -50,7 +52,7 @@ export function openSettingsDialog(dialogs: DialogService, page?: SettingsPage):
  */
 @Component({
   selector: 'mr-settings-dialog',
-  imports: [Button, Icon, LocalePicker, ThemePicker, AccountSection, NotificationsPage],
+  imports: [Button, Icon, LocalePicker, ThemePicker, AccountSection, NotificationsPage, SettingsHeader],
   templateUrl: './settings-dialog.html',
   styleUrl: './settings-dialog.css',
 })
@@ -62,6 +64,8 @@ export class SettingsDialog {
   private readonly rooms = inject(RoomsStore);
   protected readonly prefs = inject(PrefsStore);
   protected readonly pwa = inject(PwaService);
+  protected readonly theme = inject(ThemeStore);
+  protected readonly pairing = this.copy.select('pairing');
 
   protected readonly common = this.copy.select('common');
   protected readonly text = this.copy.select('home');
@@ -112,7 +116,8 @@ export class SettingsDialog {
     this.refreshAccess();
   }
 
-  protected selectPage(next: SettingsPage): void {
+  protected selectPage(next: SettingsPage, pane: HTMLElement): void {
+    if (next !== this.activePage()) pane.scrollTop = 0;
     this.page.set(next);
   }
 

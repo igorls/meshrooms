@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, output, signal } from '@angular/core';
 import { TranslationService, type TranslationNamespaces } from '@angular-translation-service/core';
 import {
   NOTIFY_CATALOG,
@@ -25,9 +25,11 @@ import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
 import { CheckboxRow } from '../../ui/checkbox-row/checkbox-row';
 import { Field } from '../../ui/field/field';
+import { Icon } from '../../ui/icon/icon';
 import { Notice } from '../../ui/notice/notice';
 import { Select } from '../../ui/select/select';
 import type { SelectOption } from '../../ui/select/select.model';
+import { SettingsHeader } from './settings-header';
 
 type KindCopy = TranslationNamespaces['notify']['kinds'];
 /** Where each kind's words are in the catalogue; a kind decided per room has no switch, and no words here. */
@@ -86,7 +88,7 @@ type Reach = 'on' | 'ask' | 'blocked' | 'unsupported' | 'app-missing';
  */
 @Component({
   selector: 'mr-notifications-page',
-  imports: [Button, CheckboxRow, Field, Notice, Select],
+  imports: [Button, CheckboxRow, Field, Icon, Notice, Select, SettingsHeader],
   templateUrl: './notifications-page.html',
   styleUrl: './notifications-page.css',
 })
@@ -100,6 +102,8 @@ export class NotificationsPage {
   private readonly pwa = inject(PwaService);
   protected readonly store = inject(NotifySettingsStore);
 
+  readonly closeRequested = output();
+  protected readonly home = this.copy.select('home');
   protected readonly text = this.copy.select('notify');
   protected readonly common = this.copy.select('common');
   protected readonly isDesktop = this.store.surface === 'desktop';

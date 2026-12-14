@@ -106,7 +106,7 @@ export function proseText(text: string): string {
   const out: string[] = [];
   const inline = (nodes: Inline[]) => {
     for (const node of nodes) {
-      if (node.type === 'text') out.push(node.text);
+      if (node.type === 'text' || node.type === 'formula') out.push(node.text);
       else if (node.type === 'code') out.push(' ');
       else if (node.type === 'br') out.push('\n');
       else { out.push(' '); inline(node.children); out.push(' '); }

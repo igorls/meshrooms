@@ -142,16 +142,18 @@ served by this runtime; private admission data must never be in the web root.
   verification keys never conflict. Transactions deduplicate retried operations.
   This is coordination metadata, not chat storage.
 - Browser messages travel over WebRTC data channels with signed, room-scoped author
-  envelopes. The coordinator carries bounded, expiring SDP descriptions, not chat
-  messages. It is trusted for membership and signaling in this first slice;
-  independent host-signed membership chains are not implemented.
+  envelopes. The coordinator carries bounded, expiring SDP descriptions. With the
+  encrypted relay enabled, the host signs a chain of room device lists. Once a device
+  has verified a list, it accepts members from that list and valid device certificates.
+  Rooms without a verified list or a pinned host use the coordinator’s membership list.
+  [Room membership](../SECURITY.md#trust-boundaries)
 - IndexedDB transactions persist local history and outgoing messages before
   signaling delivery. Receipts mean storage in the receiving browser, not a human
   read receipt or the native WormDB durability guarantee. Browser storage may be
   cleared or evicted; there is no cloud backup or credential recovery yet.
-- New members receive only messages sent after their admission. Companion history
-  backfill is not implemented yet. Pending delivery targets are fixed when a
-  message is sent, so old queued messages cannot leak to later arrivals.
+- With **History for newcomers** off, new members receive messages sent after their
+  admission. With it on, messages sent while sharing is enabled can also reach later
+  members. [History and shared workspace](privacy.md)
 - Peers close connections to removed devices after the next successful membership
   poll. The coordinator rejects removed-device signaling immediately. Revocation
   propagation requires coordination connectivity; this is not an offline revocation

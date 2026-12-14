@@ -255,25 +255,27 @@ test('C16: hidden tab without status push polls at BACKGROUND_POLL_MS once admit
     ready: noop, status: noop, messages: noop, network: noop, board: noop, files: noop,
     activity: noop, decisions: noop, reactions: noop, position: noop, closed: noop, recent: noop, lost: noop,
   });
+  // The first request overlaps local history loading. Its start doesn't mean the
+  // status has been applied or its next poll has been scheduled yet.
+  async function expectNextPoll(previousPolls: number, delay: number) {
+    for (let i = 0; i < 100 && (polls <= previousPolls || !recordedDelays.includes(delay)); i++) {
+      await Bun.sleep(10);
+    }
+    expect(polls).toBeGreaterThan(previousPolls);
+    expect(recordedDelays).toContain(delay);
+    recordedDelays.length = 0;
+  }
   try {
-    // Wait for poll #1 (not admitted -> fast pollMs = 60ms) and poll #2 (admitted while hidden -> BACKGROUND_POLL_MS = 10_000ms).
-    for (let i = 0; i < 100 && polls < 1; i++) await Bun.sleep(5);
-    await Bun.sleep(20);
-    expect(recordedDelays).toContain(60);
+    await expectNextPoll(0, 60);
 
     admitted = true;
-    recordedDelays.length = 0;
-    for (let i = 0; i < 100 && !recordedDelays.includes(BACKGROUND_POLL_MS); i++) await Bun.sleep(10);
-    expect(recordedDelays).toContain(BACKGROUND_POLL_MS);
+    await expectNextPoll(polls, BACKGROUND_POLL_MS);
 
     // Switching back to visible wakes immediately and resumes fast pollMs = 60ms.
-    recordedDelays.length = 0;
     const beforeVisible = polls;
     doc.visibilityState = 'visible';
     doc.dispatchEvent(new Event('visibilitychange'));
-    for (let i = 0; i < 100 && polls <= beforeVisible; i++) await Bun.sleep(5);
-    await Bun.sleep(20);
-    expect(recordedDelays).toContain(60);
+    await expectNextPoll(beforeVisible, 60);
   } finally {
     (globalThis as { setTimeout: typeof setTimeout }).setTimeout = origSetTimeout;
     opened.dispose();

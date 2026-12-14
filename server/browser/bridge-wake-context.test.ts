@@ -111,6 +111,9 @@ test('a harness that resumes its session gets nothing from before its last liste
   expect(json.trigger.messages[0].id).toBe(mention);
   const dsh = parse(readFileSync(writeWakeContext(r.agent, r.config({ harness: 'dsh' }), offerOf(r.agent))!, 'utf8')).json;
   expect(dsh.conversation.map((m: { text: string }) => m.text)).toEqual(['old news 1', 'old news 2', 'new context']);
+  const temporary = writeWakeContext(r.agent, r.config({ harness: 'codex' }), offerOf(r.agent), undefined, true)!;
+  expect(parse(readFileSync(temporary, 'utf8')).json.conversation).toEqual(dsh.conversation);
+  expect(writeWakeContext(r.agent, r.config({ harness: 'codex', wakeContextLines: 0 }), offerOf(r.agent), undefined, true)).toBeUndefined();
 });
 
 test('tasks and decisions that woke the agent are in the file, with the latest messages as conversation', async () => {

@@ -38,6 +38,7 @@ const BADGE_MAX = 99;
   styleUrl: './inbox.css',
   host: {
     class: 'mr-inbox',
+    '[class.mr-inbox--workspace]': "surface() === 'workspace'",
     '[class.mr-inbox--rail]': "surface() === 'rail'",
     '[class.mr-inbox--tab]': "surface() === 'tab'",
   },
@@ -52,17 +53,19 @@ export class Inbox {
 
   protected readonly text = this.copy.select('common');
   /** The bell's own copy, fetched as it is created: until it arrives the bell is named by the rail's "Needs you". */
-  private readonly own = this.copy.select('inbox');
+  protected readonly own = this.copy.select('inbox');
 
   /**
    * What the button is drawn on: the page's surface, the navy of the rail and the rooms page's masthead, or the
    * phone's tab bar, where it is a tab like the others (the bell over its name).
    */
-  readonly surface = input<'page' | 'rail' | 'tab'>('page');
+  readonly surface = input<'page' | 'rail' | 'tab' | 'workspace' | 'launcher'>('page');
   /** The room on the page, when there is one: its rows come from its own stores. */
   readonly roomId = input<string | null>(null);
   readonly roomTitle = input<string>('');
 
+  readonly active = input(false);
+  readonly workspaceRequested = output();
   readonly openMessage = output<string>();
   readonly openThread = output<string>();
   /** A decision's key. */
@@ -73,7 +76,7 @@ export class Inbox {
   private readonly trigger = viewChild<ElementRef<HTMLButtonElement>>('trigger');
 
   protected readonly open = signal(false);
-  private readonly loaded = signal(false);
+  protected readonly loaded = signal(false);
 
   constructor() {
     void this.i18n.ensureNamespaces(['inbox']).then(() => {

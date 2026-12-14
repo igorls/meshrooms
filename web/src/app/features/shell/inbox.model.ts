@@ -7,6 +7,14 @@ export type InboxItemKind =
 
 /** One row of the panel. A row in the open room acts in place; a row for another room is a link into it. */
 export interface InboxItem {
+  readonly author?: string;
+  readonly authorId?: string;
+  readonly at?: number;
+  readonly messageId?: string;
+  readonly subject?: string;
+  readonly body?: string;
+  readonly choices?: readonly {label: string; n: number}[];
+  readonly ballot?: import('@domain/browser/decisions').Decision;
   readonly key: string;
   readonly kind: InboxItemKind;
   readonly icon: IconName;

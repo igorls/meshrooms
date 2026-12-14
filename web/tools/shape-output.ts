@@ -25,6 +25,17 @@ const STATIC_SITE_COLLISIONS = new Set([
 const ASSET_NAME_RE = /^[A-Za-z0-9._-]{1,200}$/;
 const ALLOWED_EXT = new Set(['js', 'css', 'woff2', 'svg']);
 
+/** KaTeX defines the same opening bracket both as MathML and as a TeX alias.
+ * Ignore only these two definitions, so pseudo-localized strings in the very same chunk still fail. */
+export function hasPseudoMarker(text: string, ext: string): boolean {
+  if (!text.includes('\u27e6')) return false;
+  if (ext !== 'js') return true;
+  return text
+    .replaceAll('\\\\mathopen{\\\\char`\u27e6}', '')
+    .replaceAll('`\u27e6`,`\\\\llbracket`', '')
+    .includes('\u27e6');
+}
+
 function walkFiles(dir: string, acc: string[] = []): string[] {
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
@@ -167,7 +178,7 @@ export function shapeOutput(options: ShapeOptions) {
     }
     if (!options.isE2e && (ext === 'js' || ext === 'css')) {
       const text = readFileSync(join(assetsOut, name), 'utf8');
-      if (text.includes('\u27e6')) {
+      if (hasPseudoMarker(text, ext)) {
         throw new Error(`Gate failed: pseudo-locale marker \u27e6 found in production asset ${name}`);
       }
       if (!options.allowRenderWorker && ext === 'js' && text.includes('meshrooms-render')) {

@@ -5,7 +5,6 @@ import {
   MESH_HEIGHT,
   MESH_WIDTH,
   meshCurve,
-  meshLayout,
   type MeshLayout,
   type MeshMember,
   type MeshNode,
@@ -51,6 +50,7 @@ export type MeshDialogResult =
   | { readonly action: 'details' };
 
 export interface MeshNodeDisplay extends MeshNode {
+  readonly harness?: string;
   readonly avatarHash: string | null;
   readonly point: MeshPoint;
   readonly index: number;
@@ -75,114 +75,10 @@ export interface MeshLineView {
   readonly delayMs: number;
 }
 
-const NARROW_STAGE_MAX_PX = 520;
-const MIN_TOUCH_TARGET_PX = 44;
-const PERSON_FOOTPRINT_PX = { width: 64, height: 70 } as const;
-const AGENT_FOOTPRINT_PX = { width: MIN_TOUCH_TARGET_PX + 4, height: MIN_TOUCH_TARGET_PX + 4 } as const;
-const NARROW_MARGIN_X = 56;
-const NARROW_MARGIN_TOP = 64;
-const NARROW_MARGIN_BOTTOM = 72;
-
-function clamp(value: number, low: number, high: number): number {
-  return Math.min(high, Math.max(low, value));
-}
-
 function peerPathRank(path: PeerPath): number {
   if (path === 'direct') return 0;
   if (path === 'turn') return 1;
   return 2;
-}
-
-function nodeFootprintPx(member: MeshMember): { readonly width: number; readonly height: number } {
-  return member.role === 'human' ? PERSON_FOOTPRINT_PX : AGENT_FOOTPRINT_PX;
-}
-
-/**
- * Deterministic minimum-separation pass for narrow stages (<= 520px, P-20) so 44px touch targets
- * and person labels do not overlap on a 354px phone stage. No physics, no randomness.
- */
-export function applyNarrowStageSeparation(
-  baseLayout: MeshLayout,
-  members: readonly MeshMember[],
-  stageWidthPx: number
-): MeshLayout {
-  if (stageWidthPx <= 0 || stageWidthPx > NARROW_STAGE_MAX_PX || members.length < 2) {
-    return baseLayout;
-  }
-
-  const pxToVb = MESH_WIDTH / stageWidthPx;
-  const points = new Map<string, MeshPoint>();
-  for (const [id, pt] of baseLayout.points) {
-    points.set(id, { x: pt.x, y: pt.y });
-  }
-
-  for (let pass = 0; pass < 90; pass++) {
-    let moved = false;
-    for (let i = 0; i < members.length; i++) {
-      for (let j = i + 1; j < members.length; j++) {
-        const a = members[i];
-        const b = members[j];
-        const pa = points.get(a.id);
-        const pb = points.get(b.id);
-        if (!pa || !pb) continue;
-
-        const fa = nodeFootprintPx(a);
-        const fb = nodeFootprintPx(b);
-        const reqX = Math.min(180, ((fa.width + fb.width) / 2 + 4) * pxToVb);
-        const reqY = Math.min(170, ((fa.height + fb.height) / 2 + 4) * pxToVb);
-
-        let dx = pb.x - pa.x;
-        let dy = pb.y - pa.y;
-        const absX = Math.abs(dx);
-        const absY = Math.abs(dy);
-        if (absX >= reqX - 0.5 || absY >= reqY - 0.5) continue;
-
-        const overlapX = reqX - absX;
-        const overlapY = reqY - absY;
-
-        // Humans stay slightly steadier than agents so operator clusters keep their structure.
-        const weightA = a.role === 'human' && b.role === 'agent' ? 0.2 : a.role === b.role ? 0.5 : 0.8;
-        const weightB = 1 - weightA;
-
-        let pushX = 0;
-        let pushY = 0;
-        if (absX < 0.01 && absY < 0.01) {
-          const angle = i * 2.39996 + j;
-          dx = Math.cos(angle);
-          dy = Math.sin(angle);
-          pushX = dx * reqX;
-          pushY = dy * reqY * 0.25;
-        } else if (overlapX <= overlapY) {
-          const signX = dx === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dx);
-          pushX = signX * overlapX;
-        } else {
-          const signY = dy === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dy);
-          pushY = signY * overlapY;
-        }
-
-        points.set(a.id, {
-          x: clamp(pa.x - pushX * weightA, NARROW_MARGIN_X, MESH_WIDTH - NARROW_MARGIN_X),
-          y: clamp(pa.y - pushY * weightA, NARROW_MARGIN_TOP, MESH_HEIGHT - NARROW_MARGIN_BOTTOM),
-        });
-        points.set(b.id, {
-          x: clamp(pb.x + pushX * weightB, NARROW_MARGIN_X, MESH_WIDTH - NARROW_MARGIN_X),
-          y: clamp(pb.y + pushY * weightB, NARROW_MARGIN_TOP, MESH_HEIGHT - NARROW_MARGIN_BOTTOM),
-        });
-        moved = true;
-      }
-    }
-    if (!moved) break;
-  }
-
-  for (const [id, pt] of points) {
-    points.set(id, { x: Math.round(pt.x), y: Math.round(pt.y) });
-  }
-
-  return {
-    points,
-    operates: baseLayout.operates,
-    shares: baseLayout.shares,
-  };
 }
 
 export function formatMeshDuration(
@@ -195,6 +91,75 @@ export function formatMeshDuration(
   if (minutes < 60) return format(t.durationMinutes, { n: minutes });
   if (minutes < 48 * 60) return format(t.durationHours, { n: Math.floor(minutes / 60) });
   return format(t.durationDays, { n: Math.floor(minutes / 1440) });
+}
+
+export interface StageLayout extends MeshLayout {
+  height: number;
+  separators: number[];
+}
+
+/** Positions are normalized to the SVG view box. Each operator gets enough
+ * rows for their agents, independent of the number of other people present. */
+export function stageLayout(members: readonly MeshMember[], width: number, mode: MeshViewMode, self?: string): StageLayout {
+  const points = new Map<string, MeshPoint>();
+  const operates: MeshLayout['operates'] = [];
+  const separators: number[] = [];
+  const mobile = width <= 520;
+  const peers = members.filter(m => m.id !== self);
+  const center = members.find(m => m.id === self);
+  if (mode === 'links' && center) {
+    points.set(center.id, { x: MESH_WIDTH / 2, y: MESH_HEIGHT / 2 });
+    const ring = !mobile && peers.length <= 12;
+    const height = ring ? 424 : Math.max(260, Math.ceil(peers.length / 2) * 106);
+    peers.forEach((m, i) => {
+      const angle = (2 * Math.PI * i) / peers.length - Math.PI / 2;
+      const side = i % 2;
+      const count = Math.ceil((peers.length - side) / 2);
+      points.set(m.id, ring ? {
+        x: 360 + 278 * Math.cos(angle), y: 215 + 155 * Math.sin(angle),
+      } : {
+        x: side ? 598 : 122, y: (Math.floor(i / 2) + 0.45) * MESH_HEIGHT / count,
+      });
+    });
+    return { points, operates, shares: [], height, separators };
+  }
+
+  const people = new Map(members.filter(m => m.role === 'human').map(m => [m.id, [] as MeshMember[]]));
+  const unassigned: MeshMember[] = [];
+  for (const m of members) {
+    if (m.role !== 'agent') continue;
+    const team = m.operatorId && people.get(m.operatorId);
+    if (team) team.push(m);
+    else unassigned.push(m);
+  }
+  const columns = Math.max(1, Math.min(4, Math.floor((width - 94) / 118)));
+  const teams = [...people].filter(([, team]) => team.length);
+  const others = members.filter(m => people.get(m.id)?.length === 0);
+  const bands = teams.map(([owner, team]) => ({ owner, team, cols: columns }));
+  for (const group of [others, unassigned]) {
+    if (group.length) bands.push({ owner: '', team: group, cols: columns + 1 });
+  }
+  const total = Math.max(1, bands.reduce((n, b) => n + Math.ceil(b.team.length / b.cols), 0));
+  const height = Math.max(196, total * (mobile ? 104 : 114));
+  let first = 0;
+  for (const { owner, team, cols } of bands) {
+    const rows = Math.ceil(team.length / cols);
+    if (first) separators.push(first * MESH_HEIGHT / total);
+    if (owner) points.set(owner, {
+      x: mobile ? 108 : 78, y: (first + rows / 2) * MESH_HEIGHT / total,
+    });
+    team.forEach((agent, i) => {
+      const row = Math.floor(i / cols);
+      const size = Math.min(cols, team.length - row * cols);
+      const left = owner ? (mobile ? 235 : 160) : 0;
+      const x = left + (MESH_WIDTH - left) * ((i % cols) + 0.5) / size;
+      const y = (first + row + (owner ? 0.55 : 0.5)) * MESH_HEIGHT / total;
+      points.set(agent.id, { x, y });
+      if (owner) operates.push({ from: owner, to: agent.id });
+    });
+    first += rows;
+  }
+  return { points, operates, shares: [], height, separators };
 }
 
 export function buildMeshDisplayNodes(input: {
@@ -210,6 +175,7 @@ export function buildMeshDisplayNodes(input: {
   readonly olderAvailable: boolean;
   readonly now: number;
   readonly stageWidthPx: number;
+  readonly mode?: MeshViewMode;
   readonly text: MeshText;
   readonly format: (template: string, params: Record<string, string | number>) => string;
   readonly plural: (
@@ -217,7 +183,7 @@ export function buildMeshDisplayNodes(input: {
     count: number
   ) => string;
   readonly formatList: (items: readonly string[]) => string;
-}): { readonly nodes: readonly MeshNodeDisplay[]; readonly layout: MeshLayout } {
+}): { readonly nodes: readonly MeshNodeDisplay[]; readonly layout: StageLayout } {
   const t = input.text;
   const connSet = new Set(input.connected);
   const nameMap = new Map(input.members.map(m => [m.id, m.name]));
@@ -266,22 +232,9 @@ export function buildMeshDisplayNodes(input: {
     return !found || (offline && found === 'relay') ? 'none' : found;
   };
 
-  const rawLayout = meshLayout(
-    input.members.map(m => ({
-      id: m.id,
-      role: m.role ?? 'human',
-      ...(m.operatorId ? { operatorId: m.operatorId } : {}),
-    }))
-  );
-  const layout = applyNarrowStageSeparation(
-    rawLayout,
-    input.members.map(m => ({
-      id: m.id,
-      role: m.role ?? 'human',
-      ...(m.operatorId ? { operatorId: m.operatorId } : {}),
-    })),
-    input.stageWidthPx
-  );
+  const layout = stageLayout(input.members.map(m => ({
+    id: m.id, role: m.role ?? 'human', operatorId: m.operatorId,
+  })), input.stageWidthPx, input.mode ?? 'agents', input.memberId);
 
   const nodes: MeshNodeDisplay[] = [];
   input.members.forEach((member, index) => {
@@ -365,6 +318,7 @@ export function buildMeshDisplayNodes(input: {
     nodes.push({
       id: member.id,
       name: member.name,
+      harness: member.harness,
       role,
       ...(member.operatorId ? { operatorId: member.operatorId } : {}),
       ...(state ? { state } : {}),

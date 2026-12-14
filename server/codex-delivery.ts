@@ -1,7 +1,8 @@
 /**
  * How a Codex binding's wakes are delivered, and who chooses it.
  *
- * - `headless`, the default on every platform: each wake is a `codex exec resume` under the bridge's own permission
+ * - `headless`, the default on every platform: each wake tries `codex exec resume`. An explicit writer conflict
+ *   before a turn starts can use one room-only `codex exec --ephemeral` instead. Both use the bridge's own permission
  *   profile (no network, no web search, no MCP servers, secrets unreadable, writes only in the room's wake folders),
  *   with the bridge's wake guard on.
  * - `desktop`: room work goes into the operator's existing Codex desktop chat, which handles it with that chat's own

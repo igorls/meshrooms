@@ -54,7 +54,7 @@ test.describe('Devices & Remote Control (/devices) @F1 @F6 @cross', () => {
     });
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     // --color-page in src/styles/tokens.css: #111926 since the room redesign.
-    expect(darkBg).toBe('rgb(17, 25, 38)');
+    expect(darkBg).toBe('rgb(24, 26, 32)');
     await expectAccessible(page);
 
     await guards.assertClean();

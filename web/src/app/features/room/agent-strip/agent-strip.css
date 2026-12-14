@@ -306,6 +306,12 @@
   .mr-agent-strip {
     min-block-size: var(--target-min);
   }
+
+  .room-map-button {
+    min-inline-size: var(--target-min);
+    min-block-size: var(--target-min);
+    justify-content: center;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -313,3 +319,31 @@
     transition: none;
   }
 }
+
+.room-map-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  min-block-size: var(--control-height-compact);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  border: 0;
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+  font-size: var(--text-label);
+  font-weight: 700;
+  cursor: pointer;
+}
+.room-map-button:hover {
+  background: var(--color-accent-tint);
+}
+.room-map-button.compact span {
+  display: none;
+}
+
+:host(.roster-only) { container-type: normal; }
+:host(.roster-only) .mr-agent-strip { padding: 0; border: 0; }
+:host(.roster-only) .mr-agent-strip__roster { border-color: transparent; padding: 0; }
+:host(.header-roster) .mr-agent-strip { padding-block: var(--space-5); border: 0; gap: var(--space-5); }
+.rule { height: 1px; background: var(--color-border); flex: 1; }

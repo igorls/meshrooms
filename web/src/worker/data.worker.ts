@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { queryHistory, type HistoryRequest } from '@domain/browser/room-map';
 import { PAIR_WORDS } from '@domain/browser/pair-word-list';
 import { qrMatrix } from '@domain/browser/qr';
 
@@ -17,8 +18,14 @@ if (typeof MR_PERF_HOOKS !== 'undefined' && MR_PERF_HOOKS) {
   });
 }
 
+let historyRows: HistoryRequest['rows'];
 workerSelf.addEventListener('message', (event: MessageEvent<unknown>) => {
   const payload = event.data as { type?: string } | null | undefined;
+  if (payload?.type === 'history') {
+    const request = event.data as HistoryRequest;
+    historyRows = request.rows ?? historyRows;
+    workerSelf.postMessage({ id: request.id, page: queryHistory(historyRows ?? [], request.query) });
+  }
   if (payload?.type === 'ping') {
     workerSelf.postMessage({
       type: 'pong',

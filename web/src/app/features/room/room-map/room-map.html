@@ -1,0 +1,243 @@
+@let text = t();
+@let current = prefs();
+<section #mapView tabindex="-1" [attr.aria-label]="text.title" (keydown.escape)="escape($event)">
+  <header>
+    @if (context()) {
+      <button type="button" class="control" (click)="view(null)">
+        <svg mrIcon name="chevron-left" />{{ text.title }}
+      </button>
+    } @else {
+      <h2>{{ text.title }}</h2>
+    }
+    <button type="button" class="control latest" (click)="latest.emit()">
+      {{ text.latest }} <svg mrIcon name="arrow-down" [size]="15" />
+    </button>
+    <button type="button" [attr.aria-label]="text.close" (click)="closed.emit()">
+      <svg mrIcon name="close" />
+    </button>
+  </header>
+  @if (context(); as context) {
+    <div #list class="list mr-scrollbar-slim">
+      @if (context.before; as before) {
+        <button type="button" class="more" (click)="view(before)">{{ text.earlier }}</button>
+      }
+      @for (row of context.rows; track row.key) {
+        <article tabindex="-1" [class.selected]="row.key === current.selected">
+          <div class="line">
+            <strong dir="auto">{{ row.author || text.former }}</strong>
+            @if (row.mark; as mark) {
+              <svg mrAgentMark [mark]="mark" [size]="15" />
+            }
+            @if (row.harness) {
+              <span class="harness">{{ row.harness }}</span>
+            }
+            <time>{{ fmt().shortDate.format(row.at) }} · {{ fmt().time.format(row.at) }}</time>
+            <button
+              type="button"
+              [attr.aria-label]="current.pins.has(row.key) ? text.unsave : text.save"
+              [attr.aria-pressed]="current.pins.has(row.key)"
+              (click)="pin(row.key)"
+            >
+              <svg mrIcon name="bookmark" />
+            </button>
+          </div>
+          @if (row.text) {
+            <div mrMarkdown [blocks]="row.blocks"></div>
+          } @else {
+            <p>{{ row.filename || text.file }}</p>
+          }
+          <button type="button" class="action" (click)="jump.emit(row)">
+            {{ text.go }} <svg mrIcon name="chevron-right" [size]="14" />
+          </button>
+        </article>
+      }
+      @if (context.after; as after) {
+        <button type="button" class="more" (click)="view(after)">{{ text.later }}</button>
+      }
+    </div>
+  } @else {
+    <div class="filters">
+      <label class="seek"
+        ><svg mrIcon name="search" [size]="16" />
+        <input
+          type="search"
+          [value]="current.query"
+          [placeholder]="text.search"
+          [attr.aria-label]="text.search"
+          (input)="choose({ query: $any($event.target).value, day: null })"
+        />
+      </label>
+      <nav>
+        @for (item of filters; track item) {
+          <button
+            type="button"
+            [attr.aria-pressed]="current.filter === item"
+            (click)="choose({ filter: item, day: null })"
+          >
+            {{ text[item] }}
+          </button>
+        }
+      </nav>
+      <div class="line">
+        <button
+          type="button"
+          [attr.aria-label]="text.previous"
+          [disabled]="first() >= days()[0].at"
+          (click)="choose({ offset: current.offset + span(), day: null })"
+        >
+          <svg mrIcon name="chevron-left" />
+        </button>
+        <span
+          >{{ fmt().shortDate.format(days()[0].at) }} –
+          {{ fmt().day.format(days()[days().length - 1].at) }}</span
+        >
+        <button
+          type="button"
+          [attr.aria-label]="text.next"
+          [disabled]="current.offset === 0"
+          (click)="
+            choose({ offset: current.offset > span() ? current.offset - span() : 0, day: null })
+          "
+        >
+          <svg mrIcon name="chevron-right" />
+        </button>
+        <span class="total">{{ total() }}</span>
+      </div>
+      <div class="days">
+        @for (day of days(); track day.at) {
+          <button
+            type="button"
+            [attr.aria-label]="day.label"
+            [attr.title]="day.label"
+            [attr.aria-pressed]="current.day === day.at"
+            (click)="choose({ day: current.day === day.at ? null : day.at })"
+          >
+            <svg class="meter" aria-hidden="true">
+              <rect
+                x="18%"
+                width="64%"
+                [attr.y]="100 - day.height + '%'"
+                [attr.height]="day.height + '%'"
+                rx="3"
+              /></svg
+            >{{ day.number }}
+          </button>
+        }
+      </div>
+      <div class="line summary" aria-live="polite">
+        <span class="range-count">{{ summary() }}</span>
+        @if (current.day !== null) {
+          <strong>{{ fmt().day.format(current.day) }}</strong>
+          <button type="button" class="action" (click)="choose({ day: null })">
+            {{ text.days }}
+          </button>
+        }
+        @if (resume(); as last) {
+          <button type="button" class="action" (click)="view(last.key)">{{ text.resume }}</button>
+        }
+        @if (more()) {
+          <button type="button" class="control" [disabled]="busy()" (click)="load()">
+            {{ busy() ? text.loading : text.older }}
+          </button>
+        }
+      </div>
+      @if (failed()) {
+        <p role="alert">{{ text.error }}</p>
+      }
+    </div>
+    <div #list class="list mr-scrollbar-slim">
+      @for (group of visible(); track group.entry.key) {
+        @let row = group.entry;
+        @if (group.date) {
+          <h3 class="day-title">{{ group.date }}</h3>
+        }
+        <div class="chapter">
+          <button type="button" class="story" [attr.data-key]="row.key" (click)="view(row.key)">
+            <span class="glyph" [class.file]="row.file" [class.mention]="row.mentioned">
+              <svg
+                mrIcon
+                [name]="
+                  row.decision
+                    ? 'vote'
+                    : row.mentioned
+                      ? 'at'
+                      : row.file
+                        ? 'file'
+                        : row.outcome
+                          ? 'check'
+                          : 'chat'
+                "
+                [size]="17"
+              />
+            </span>
+            <span class="body">
+              <span class="line">
+                <time
+                  >{{ group.start }}
+                  @if (group.start !== group.end) {
+                    – {{ group.end }}
+                  }
+                </time>
+                @if (row.topic) {
+                  <span dir="auto">#{{ row.topic }}</span>
+                }
+                <span class="kind">{{
+                  row.decision
+                    ? text.decision
+                    : row.mentioned
+                      ? text.mention
+                      : row.file
+                        ? text.file
+                        : row.outcome
+                          ? text.outcome
+                          : ''
+                }}</span>
+              </span>
+              <strong class="story-title" dir="auto">{{
+                group.title || (row.file ? text.file : text.go)
+              }}</strong>
+              @if (group.excerpt) {
+                <span class="excerpt" dir="auto">{{ group.excerpt }}</span>
+              }
+              <span class="count">
+                @for (author of group.authors; track $index) {
+                  <span class="contributor">
+                    @if (author.mark; as mark) {
+                      <svg mrAgentMark [mark]="mark" [size]="14" />
+                    }
+                    <bdi>{{ author.name || text.former }}</bdi>
+                    @if (author.harness) {
+                      <span class="sr-only">{{ author.harness }}</span>
+                    }
+                  </span>
+                }
+                @if (group.extra) {
+                  <span>+{{ group.extra }}</span>
+                }
+                @if (group.count > 1) {
+                  <span>{{ count(group.count) }}</span>
+                }
+                <svg mrIcon name="chevron-right" [size]="14" />
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            [attr.aria-label]="current.pins.has(row.key) ? text.unsave : text.save"
+            [attr.aria-pressed]="current.pins.has(row.key)"
+            (click)="pin(row.key)"
+          >
+            <svg mrIcon name="bookmark" />
+          </button>
+        </div>
+      } @empty {
+        <p class="hint">{{ !page() ? text.loading : wholeHistory() ? text.none : text.noPeriod }}</p>
+      }
+      @if (page()?.more) {
+        <button type="button" class="more" (click)="limit.set(limit() + 25)">
+          {{ text.more }}
+        </button>
+      }
+    </div>
+  }
+</section>

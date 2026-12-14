@@ -1,6 +1,6 @@
-@if (agents().length > 0 || hasAgentMessages()) {
+@if (agents().length > 0 || hasAgentMessages() || mapLabel()) {
   <section #strip class="mr-agent-strip" [attr.aria-label]="t().sectionLabel">
-    @if (workingCards().length > 0) {
+    @if (!rosterOnly() && workingCards().length > 0) {
       <div #lane class="mr-agent-strip__lane" (wheel)="onLaneWheel($event)">
         @for (card of workingCards(); track card.id) {
           <mr-agent-card
@@ -13,7 +13,7 @@
       </div>
     }
 
-    @if (stackMembers().length > 0) {
+    @if (!headerRoster() && stackMembers().length > 0) {
       <span #pill class="mr-agent-strip__pill">
         <span class="mr-agent-strip__clusters" aria-hidden="true" (click)="openMesh.emit()">
           @for (c of clusters(); track c.id) {
@@ -33,7 +33,7 @@
                     <span mrStatusDot class="mr-agent-strip__dot" [state]="a.status ?? 'offline'" [quiet]="!!a.quiet"></span>
                   </span>
                 }
-                @if (c.more > 0) {
+                @if (c.more > 0 && !rosterOnly()) {
                   <span class="mr-agent-strip__more mr-tabular">+{{ c.more }}</span>
                 }
               </span>
@@ -52,13 +52,20 @@
           [mrTooltip]="showSummary() ? (stackFaceTitles()[0] ?? summary().label) : summary().label"
           (click)="openMesh.emit()"
         >
-          @if (showSummary()) {
+          @if (!rosterOnly() && showSummary()) {
             <span class="mr-agent-strip__summary mr-tabular" aria-hidden="true">{{ summary().text }}</span>
           }
         </button>
       </span>
     }
 
+    @if (mapLabel(); as title) {
+      <button type="button" class="room-map-button mr-focus-ring" [class.compact]="shortZoomLabels()" [attr.aria-label]="title" [mrTooltip]="title"
+        (click)="openMap.emit()">
+        <svg mrIcon name="pulse" [size]="17" /><span>{{ title }}</span>
+      </button>
+    }
+    @if(headerRoster()) { <span class="rule"></span> }
     @if (hasAgentMessages()) {
       <mr-zoom-switch [(value)]="timelineZoom" [compact]="isCompact()" [shortLabels]="shortZoomLabels()" />
     }

@@ -531,6 +531,69 @@ test('only Codex itself can say the thread is busy: its error on stderr with a f
   expect(readHarnessOutput('codex', 'thread x already has an active writer', '', 1).busy).toBeUndefined();
 });
 
+const pinned = '0190a000-0000-7000-8000-00000000000a';
+const locked = 'Error: thread/resume: thread/resume failed: thread ' + pinned + ' already has an active writer (code -32600)\n';
+const refused = { exitCode: 1, ...readHarnessOutput('codex', '', locked, 1) };
+
+test('only a pre-turn Codex refusal identifies a busy thread for a room-only wake', () => {
+  const startup = '2026-12-14T03:21:07Z ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread ' + pinned + ' already has an active writer\r\n';
+  expect(readHarnessOutput('codex', '', startup + locked, 1).codexBusyThread).toBe(pinned);
+  for (const other of [
+    readHarnessOutput('codex', '', locked, 0),
+    readHarnessOutput('codex', '', locked, null),
+    readHarnessOutput('codex', 'some output', locked, 1),
+    readHarnessOutput('codex', '', 'session id: ' + pinned + '\n' + locked, 1),
+    readHarnessOutput('codex', '', 'tool output\n' + locked, 1),
+    readHarnessOutput('codex', '', locked, 1, undefined, ['shell']),
+    readHarnessOutput('exec', '', locked, 1),
+  ]) expect(other.codexBusyThread).toBeUndefined();
+});
+
+test('a locked Codex thread leaves the mention to one sandboxed room turn under the same claim, lease and budget', async () => {
+  const r = room(); await listened(r);
+  const id = r.say('@Wren are you connected?'), h = harness(r), state = { value: emptyState() };
+  const d = deps(r, h, { until: after(h, 10), state });
+  const events: string[] = [];
+  d.claimSession = () => ({ started: pid => events.push('claim ' + pid), release: result => events.push(result?.busy ? 'backoff' : 'release') });
+  d.live = { check: () => ({ hold: 'none' }), begin: () => { events.push('begin'); return true; },
+    started: pid => events.push('live ' + pid), end: () => events.push('end') };
+  const offers: unknown[] = [], budgets: (number | undefined)[] = [];
+  d.run = async (start, offer, temporary) => {
+    offers.push(offer); budgets.push(temporary?.timeoutMs);
+    if (temporary) return h.run(start);
+    start(4000); h.clock.now += 750; return refused;
+  };
+  await watchLoop({ ...config(), harness: 'codex', session: pinned }, d);
+  expect(events).toEqual(['begin', 'claim 4000', 'live 4000', 'claim 4242', 'live 4242', 'end', 'release']);
+  expect(budgets).toEqual([undefined, WATCH_TIMING.runTimeoutMs - 750]);
+  expect(offers[0]).toBe(offers[1]);
+  expect(h.runs.map(run => run.addressed)).toEqual([[id]]);
+  expect(state.value.lastResult).toMatchObject({ progress: true, replied: true, codexRoomOnly: true, exitCode: 0 });
+  expect(state.value.wakes).toHaveLength(1);
+  expect(state.value.busy).toBe(false);
+  expect(state.value.activeRun).toBeUndefined();
+  expect(peekWork(r.agent).work).toBe(false);
+});
+
+test('no second launch on a different session, desktop, timeout, rebind or work already taken', async () => {
+  for (const reason of ['mismatch', 'desktop', 'timeout', 'rebind', 'read', 'answered', 'deadline', 'twice']) {
+    const r = room(); await listened(r);
+    const id = r.say('@Wren ready?'), h = harness(r), d = deps(r, h, { until: after(h, 3) });
+    let calls = 0;
+    d.fenced = () => reason === 'rebind' && calls > 0 ? 'binding changed' : undefined;
+    d.run = async () => {
+      calls++;
+      if (reason === 'read') await listenRemembering(r.agent, 1);
+      if (reason === 'answered') r.say('done', wren, id);
+      if (reason === 'deadline') h.clock.now += WATCH_TIMING.runTimeoutMs;
+      return { ...refused, timedOut: reason === 'timeout' };
+    };
+    await watchLoop({ ...config(), harness: 'codex', session: reason === 'mismatch' ? crypto.randomUUID() : pinned,
+      codexDelivery: reason === 'desktop' ? 'desktop' : 'headless' }, d);
+    expect([reason, calls]).toEqual([reason, reason === 'twice' ? 2 : 1]);
+  }
+});
+
 test('the operator\'s Codex configuration is read as Codex 0.159 reads it, so a read-only one is never widened and their own profile is built on', () => {
   const home = tempHome(), write = (text: string) => writeFileSync(join(home, 'config.toml'), text);
   expect(codexConfig(home)).toEqual({ mcpServers: [] });
@@ -701,6 +764,11 @@ test('a Codex wake runs under a permission profile of its own: the room\'s wake 
   expect(run.args.at(-1)).toBe('-');
   const model = harnessInvocation(watchConfig({ harness: 'codex', session: '0190a000-0000-7000-8000-00000000000b', model: 'gpt-6-luna' }), 'p', '/tmp/p', found);
   expect(model.args.slice(-3)).toEqual(['-m', 'gpt-6-luna', '-']);
+  const cfg = watchConfig({ harness: 'codex', session: pinned, model: 'example' });
+  const ctx = { denyRead: [{ path: '/protected', dir: true }], codexMcpServers: ['server'], codexEnvGlobs: ['/test/.env*'] };
+  const normal = harnessInvocation(cfg, 'prompt', '/tmp/p', found, ctx);
+  const temporary = harnessInvocation(cfg, 'prompt', '/tmp/p', found, { ...ctx, codexRoomOnly: true });
+  expect(temporary).toEqual({ ...normal, args: ['exec', '--ephemeral', ...normal.args.slice(3)] });
 });
 
 test('what a wake may not read: the signing key, other rooms and every other agent, downloads, credentials and transcripts, but not its own room or the bridge', () => {

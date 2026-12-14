@@ -1,0 +1,94 @@
+@let t = text().overview;
+<aside [attr.aria-label]="t.title">
+  <header>
+    <h2>{{ t.title }}</h2>
+    <button type="button" (click)="closed.emit()" [attr.aria-label]="t.close">
+      <svg mrIcon name="close" [size]="17" />
+    </button>
+  </header>
+  <div class="scroll mr-scrollbar-slim">
+    <section>
+      <button type="button" class="heading" (click)="panel.openTasks()">
+        <svg mrIcon name="tasks" [size]="17" />{{ text().header.tasks }}
+        <small>{{ done() }} / {{ tasks().length }}</small>
+        <svg mrIcon name="chevron-right" [size]="14" />
+      </button>
+      @for (row of tasks().slice(0, 4); track row.task.id) {
+        <button type="button" (click)="openTask.emit(row.task.id)" [class.done]="row.done">
+          <span class="box">
+            @if (row.done) {
+              <svg mrIcon name="check" [size]="13" />
+            }
+          </span>
+          <span class="label" dir="auto" [attr.title]="row.task.title">{{ row.task.title }}</span>
+          @if (row.assignee; as owner) {
+            <mr-avatar [member]="owner" size="xs" [attr.title]="owner.name" />
+          }
+        </button>
+      } @empty {
+        <button type="button" class="hint" (click)="panel.openTasks()">
+          <svg mrIcon name="plus" [size]="15" />{{ t.board }}
+        </button>
+      }
+    </section>
+    @if (shared()) {
+      <section>
+        <button type="button" class="heading" (click)="panel.openDocuments()">
+          <svg mrIcon name="file" [size]="16" />{{ text().header.documents }}
+          <small>{{ docs().length }}</small>
+          <svg mrIcon name="chevron-right" [size]="14" />
+        </button>
+        @for (doc of docs().slice(0, 4); track doc.nodeId) {
+          <button type="button" (click)="openDocument.emit(doc.nodeId)">
+            <span
+              class="paper"
+              [class.sheet]="doc.path.endsWith('.csv')"
+              [class.code]="doc.path.endsWith('.json') || doc.path.endsWith('.html')"
+            >
+              <svg mrIcon name="file" [size]="15" />
+            </span>
+            <span class="label" dir="auto" [attr.title]="doc.path">{{ doc.path }}</span>
+            <svg mrIcon name="chevron-right" [size]="13" />
+          </button>
+        } @empty {
+          <button type="button" class="hint" (click)="panel.openDocuments()">
+            <svg mrIcon name="plus" [size]="15" />{{ t.browse }}
+          </button>
+        }
+      </section>
+    }
+    <section>
+      <button type="button" class="heading" (click)="openMesh.emit()">
+        <svg mrIcon name="people" [size]="17" />{{ t.agents }} <small>{{ agents().length }}</small>
+        <svg mrIcon name="chevron-right" [size]="14" />
+      </button>
+      @for (agent of agents(); track agent.id) {
+        <button type="button" class="agent" (click)="showAgent.emit(agent.id)">
+          @if (agent.member; as member) {
+            <mr-avatar [member]="member" size="sm" />
+          }
+          <span class="agent-body">
+            <span class="identity">
+              <strong class="label" dir="auto" [attr.title]="agent.name">{{ agent.name }}</strong>
+              <small [class.working]="agent.state === 'working' && !agent.quiet">
+                <span mrStatusDot [state]="agent.state" [quiet]="!!agent.quiet"></span>
+                {{ agent.quiet ? t.quiet : t[agent.state] }}
+              </small>
+            </span>
+            @if (agent.harness) {
+              <span class="app">
+                @if (agent.mark; as mark) {
+                  <svg mrAgentMark [mark]="mark" [size]="14" />
+                }
+                <span class="label">{{ agent.harness }}</span>
+              </span>
+            }
+            @if (agent.detail; as detail) {
+              <span class="activity" dir="auto" [attr.title]="detail">{{ detail }}</span>
+            }
+          </span>
+        </button>
+      }
+    </section>
+  </div>
+</aside>

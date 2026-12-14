@@ -4,7 +4,7 @@
  * A card with no script at all can still hold a page for seconds, because the frame is laid out on the same thread as
  * the room. What it costs depends on how deep the elements sit far more than on how many there are: in WebKit, layouts
  * nested inside each other (grids, column flex boxes) cost about 1.8 times more with every level, so 3,000 elements
- * hold the page 77 ms at 4 levels, half a second at 8, and for good past 14. So the limit is one number, a weight in
+ * hold the page 77 ms at 4 levels, half a second at 8, and for good past 14. So we measure a weight in
  * which each element counts 1.8 to the power of its depth below the body. The text is scanned once, in one pass, and
  * a card past the limit is refused with a notice in place of the frame.
  *
@@ -22,21 +22,36 @@ export interface CardMarkupSize {
   readonly depth: number;
   /** At least the sum, over the elements, of `CARD_DEPTH_COST` to the power of each one's depth below the body. */
   readonly weight: number;
+  /** The part spent on top-level elements, first children and possible parser copies. */
+  readonly chainWeight: number;
 }
 
 /** How much more an element costs for each level it sits deeper. Measured in WebKit, the engine where depth costs most. */
 export const CARD_DEPTH_COST = 1.8;
 /**
- * The most a card's markup may weigh. Chosen by measuring how long the slowest engine holds the page
- * (web/e2e/specs/room/card-markup-cost.spec.ts): at this weight it stays near a tenth of a second. It allows about
- * 7,700 elements side by side, 730 five levels down, 120 eight levels down, and nothing past fourteen.
+ * Baseline calibrated against nested layouts in web/e2e/specs/room/card-markup-cost.spec.ts.
+ * Allows about 7,700 flat elements, but never more than fourteen levels below the body.
  */
 export const CARD_MAX_WEIGHT = 14_000;
 
+// Small dashboards often have many labels under shared wrappers. Charging each as a separate nested
+// layout overestimates them. Bound this allowance on all three axes, keeping the existing budget for
+// long chains and large trees. The scan always stops at the larger of the two budgets.
+const COMPACT_ELEMENTS = 256;
+const COMPACT_LEVELS = 11;
+const COMPACT_WEIGHT = 24_000;
+
+function cardWeightLimit(size: CardMarkupSize): number {
+  return size.elements <= COMPACT_ELEMENTS && size.depth <= BODY_DEPTH + COMPACT_LEVELS &&
+    size.chainWeight <= CARD_MAX_WEIGHT
+    ? COMPACT_WEIGHT
+    : CARD_MAX_WEIGHT;
+}
+
 /** Whether the card is refused for its markup: past the limit, or not possible to bound. */
 export function isCardMarkupTooHeavy(html: string): boolean {
-  const size = boundCardMarkup(html, CARD_MAX_WEIGHT);
-  return size === null || size.weight > CARD_MAX_WEIGHT;
+  const size = boundCardMarkup(html, COMPACT_WEIGHT);
+  return size === null || size.weight > cardWeightLimit(size);
 }
 
 const set = (names: string): ReadonlySet<string> => new Set(names.split(' '));
@@ -95,21 +110,33 @@ export function boundCardMarkup(html: string, maxWeight = Infinity): CardMarkupS
   let live = 0; // formatting elements the parser may still copy
   // Entries below this index may already be closed in the parser: something since could have ended them unseen.
   let unsure = 0;
+  // A block in a cell may close a paragraph, but cannot close its enclosing row or row group.
+  // Keep their boundary separate or each sibling cell after a <div> invents another tbody and tr.
+  let unsureRow = 0;
   let elements = ALWAYS;
   let weight = 0;
+  let chainWeight = 0;
+  let hasChild = false;
   // The cost of one element at each depth below the body, worked out as depths are reached.
   const costAt: number[] = [1];
   /** Counts `many` elements made as children of what is open now. */
   const count = (many: number): void => {
+    if (!many) return;
     elements += many;
     const depth = names.length + 1;
     while (costAt.length <= depth) costAt.push(costAt[costAt.length - 1] * CARD_DEPTH_COST);
-    weight += many * costAt[depth];
+    const cost = many * costAt[depth];
+    weight += cost;
+    // Only siblings sharing an existing parent may use the extra budget. A run of independent
+    // nested grids or flex columns pays the full weight, as do potential parser copies.
+    if (!hasChild || names.length === 0 || many > 1) chainWeight += cost;
+    hasChild = true;
   };
   let deepest = BODY_DEPTH;
   let i = 0;
 
   const push = (name: string, m: number, isForeign: boolean, sp: number, text: boolean, fmt: boolean, made = false): void => {
+    hasChild = false;
     names.push(name);
     implied.push(made);
     mode.push(m);
@@ -125,9 +152,12 @@ export function boundCardMarkup(html: string, maxWeight = Infinity): CardMarkupS
     if (depth > deepest) deepest = depth;
   };
   const pop = (closedByOwnTag: boolean): void => {
+    // Returning to a parent means it now has at least the child we just left.
+    hasChild = true;
     const name = names.pop() as string;
     implied.pop();
     if (unsure > names.length) unsure = names.length;
+    if (unsureRow > names.length) unsureRow = names.length;
     mode.pop();
     space.pop();
     mathText.pop();
@@ -322,9 +352,12 @@ export function boundCardMarkup(html: string, maxWeight = Infinity): CardMarkupS
       // `</br>` always makes one, and `</p>` does when its paragraph is no longer open.
       const makes = name === 'br' || (name === 'p' && !(own && t >= unsure));
       count(live - (own && formatting[t] ? 1 : 0) + (makes ? 1 : 0) + (!own && FORMATTING.has(name) ? MISNESTED_COPIES : 0));
-      if (weight > maxWeight) return { elements, depth: deepest, weight };
+      if (weight > maxWeight) return { elements, depth: deepest, weight, chainWeight };
       if (makes) touch();
-      if (!own) unsure = names.length;
+      if (!own) {
+        unsure = names.length;
+        unsureRow = names.length;
+      }
       if (own) {
         pop(true);
       } else if (name === 'select' && selects > 0 && !inForeignElement) {
@@ -388,24 +421,29 @@ export function boundCardMarkup(html: string, maxWeight = Infinity): CardMarkupS
         if (name !== 'hr' && names[t] === 'option') pop(false);
       }
       // A row brings its body, a cell its row and body, a column its group, and they stay open after it.
-      const onTop = (): string => (top() >= unsure ? names[top()] : '');
+      const rowTop = (): string => (top() >= unsureRow ? names[top()] : '');
       if (name === 'tr' || name === 'td' || name === 'th') {
-        if (!TABLE_BODIES.has(onTop()) && (name === 'tr' || onTop() !== 'tr')) {
+        if (!TABLE_BODIES.has(rowTop()) && (name === 'tr' || rowTop() !== 'tr')) {
           count(1);
           push('tbody', HTML, false, 0, false, false, true);
         }
-        if (name !== 'tr' && onTop() !== 'tr') {
+        if (name !== 'tr' && rowTop() !== 'tr') {
           count(1);
           push('tr', HTML, false, 0, false, false, true);
         }
       } else if (name === 'col') {
         // Text alone can end a column group, so a column is always counted with a new one.
         count(1);
-        if (onTop() !== 'colgroup') push('colgroup', HTML, false, 0, false, false, true);
+        if (top() < unsure || names[top()] !== 'colgroup') push('colgroup', HTML, false, 0, false, false, true);
       }
-      if (ENDS_PARAGRAPH.has(name) || ENDS_TABLE_ROWS.has(name)) unsure = names.length;
+      if (ENDS_TABLE_ROWS.has(name)) {
+        unsureRow = names.length;
+        unsure = names.length;
+      } else if (ENDS_PARAGRAPH.has(name)) {
+        unsure = names.length;
+      }
       count(1 + live + ((name === 'a' || name === 'nobr') && live > 0 ? MISNESTED_COPIES : 0));
-      if (name === 'plaintext') return { elements, depth: Math.max(deepest, BODY_DEPTH + names.length + 1), weight };
+      if (name === 'plaintext') return { elements, depth: Math.max(deepest, BODY_DEPTH + names.length + 1), weight, chainWeight };
       if (VOID.has(name)) {
         touch();
       } else if (RAW.has(name)) {
@@ -432,7 +470,7 @@ export function boundCardMarkup(html: string, maxWeight = Infinity): CardMarkupS
         push(name, FOREIGN, true, sp, false, false);
       }
     }
-    if (weight > maxWeight) return { elements, depth: deepest, weight };
+    if (weight > maxWeight) return { elements, depth: deepest, weight, chainWeight };
   }
-  return { elements, depth: deepest, weight };
+  return { elements, depth: deepest, weight, chainWeight };
 }

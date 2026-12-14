@@ -2,13 +2,12 @@ import { Component, inject } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import type { ActivityRecord } from '@domain/browser/activity';
-import type { MeshLayout } from '@domain/browser/mesh';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import { DialogService } from '../../../ui/dialog/dialog';
 import {
-  applyNarrowStageSeparation,
+  stageLayout,
   openMeshDialog,
   type MeshDialogResult,
 } from './mesh-dialog';
@@ -99,29 +98,26 @@ describe('mr-mesh-dialog', () => {
     document.querySelectorAll('mr-dialog-host').forEach(el => el.remove());
   });
 
-  it('enforces P-20 minimum node separation on narrow 354px stage widths', () => {
+  it('keeps names and touch targets apart for four people with seven agents in either view', () => {
     const members = [
-      { id: 'm1', role: 'human' as const },
-      { id: 'm2', role: 'human' as const },
-      { id: 'a1', role: 'agent' as const, operatorId: 'm1' },
+      ...Array.from({ length: 4 }, (_, i) => ({ id: 'p' + String(i), role: 'human' as const })),
+      ...Array.from({ length: 7 }, (_, i) => ({ id: 'a' + String(i), role: 'agent' as const, operatorId: i < 4 ? 'p0' : 'p1' })),
     ];
-    const overlapping: MeshLayout = {
-      points: new Map([
-        ['m1', { x: 200, y: 200 }],
-        ['m2', { x: 204, y: 202 }],
-        ['a1', { x: 206, y: 200 }],
-      ]),
-      shares: [],
-      operates: [],
-    };
-    const wide = applyNarrowStageSeparation(overlapping, members, 720);
-    expect(wide).toBe(overlapping);
-
-    const narrow = applyNarrowStageSeparation(overlapping, members, 354);
-    const p1 = narrow.points.get('m1')!;
-    const p2 = narrow.points.get('m2')!;
-    const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
-    expect(dist).toBeGreaterThanOrEqual(40);
+    for (const width of [288, 354, 520, 720]) {
+      for (const mode of ['agents', 'links'] as const) {
+        const layout = stageLayout(members, width, mode, 'p0');
+        const points = Array.from(layout.points.values());
+        expect(points.length).toBe(11);
+        if (mode === 'agents') expect(layout.operates).toHaveLength(7);
+        for (const [i, a] of points.entries()) {
+          for (const b of points.slice(i + 1)) {
+            const x = Math.abs(a.x - b.x) * width / 720;
+            const y = Math.abs(a.y - b.y) * layout.height / 440;
+            expect(x >= Math.min(width * 0.26, 105) || y >= 68).toBe(true);
+          }
+        }
+      }
+    }
   });
 
   it('reserves Who runs what | Connections switch when hosted, hides it on local page, and clears poll on close', async () => {

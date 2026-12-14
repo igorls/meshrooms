@@ -125,8 +125,10 @@ export class RoomsShell {
   /** Agents in the open room for the rail's "Active in room" card (shown only when at least one is actively working). */
   readonly activeAgents = input<readonly RailAgent[]>([]);
   /** The open room's own part of the rail (its topics), drawn under its row. */
+  readonly inboxRail = input<TemplateRef<unknown> | null>(null);
   readonly roomRail = input<TemplateRef<unknown> | null>(null);
 
+  readonly roomSelected = output();
   readonly dismissError = output();
   readonly dismissNotice = output();
   readonly retryConnection = output();

@@ -75,6 +75,8 @@ export class DocumentsPanel {
 
   readonly roomId = input.required<string>();
   readonly open = input<boolean>(true);
+  readonly requestedDocument = input<{roomId:string;nodeId:string} | null>(null);
+  readonly requestHandled = output();
   /** For specs and previews: another engine than the data plane's. */
   readonly vfsOverride = input<RoomVfsApi | null>(null);
   /** The room's members' pictures, by member id, for the editors' avatars. */
@@ -197,6 +199,12 @@ export class DocumentsPanel {
       if (!vfs || this.notShared()) return;
       untracked(() => { this.refresh(vfs, roomId); });
       onCleanup(vfs.changes(roomId, () => { this.refresh(vfs, roomId); }));
+    });
+    effect(() => {
+      const doc = this.requestedDocument();
+      if (!doc || !this.open()) return;
+      if (doc.roomId === this.roomId() && !this.notShared()) untracked(() => { this.openDoc(doc.nodeId); });
+      this.requestHandled.emit();
     });
     // Whether the host has confirmed this device comes with the room's status, not as a document event: read the
     // documents' state again when it changes.

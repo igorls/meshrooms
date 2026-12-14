@@ -157,7 +157,7 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
         return false;
       }, { timeout: 20_000 }).toBe(true);
       await page.mouse.move(0, 0);
-      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
 
       // 4. Find bar keyboard open + Escape focus restoration
       await transcript.findButton().focus();

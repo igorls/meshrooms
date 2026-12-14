@@ -177,7 +177,7 @@ export class TranscriptPage {
   }
 
   findButton(): Locator {
-    return this.page.locator('mr-conversation .mr-conversation__find-btn');
+    return this.page.locator('mr-room-header .find-toggle, mr-conversation .mr-conversation__find-btn');
   }
 
   /** Opens Find the way the layout offers it: the button over the conversation, or the room actions menu on a phone. */

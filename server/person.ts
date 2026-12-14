@@ -846,7 +846,11 @@ export function roomSummary(room: PersonRoom, agent: BrowserAgent, now = Date.no
   const position = held ? { id: since.id, at: since.at } : { id: [...bodies].reverse().find(b => b.at <= since.at)?.id, at: since.at };
   const counted = memberId ? countUnread(bodies, position, memberId, members) : { unread: 0, mentions: 0 };
   const status = memberId ? personRoomStatus(agent) : undefined;
-  const waiting = status?.ownerId === memberId ? (status?.requests ?? []).filter(r => r.state === 'pending').map(r => ({ id: r.id, name: r.name, kind: r.kind })) : [];
+  const waiting = status?.ownerId === memberId
+    ? (status?.requests ?? [])
+      .filter(r => r.state === 'pending' && (r.kind !== 'companion' || Boolean(r.linkedMemberId)))
+      .map(r => ({ id: r.id, name: r.kind === 'companion' ? (members.find(m => m.id === r.linkedMemberId)?.name ?? r.name) : r.name, kind: r.kind }))
+    : [];
   let latest = 0;
   for (const m of messages) if (Number.isFinite(m.packet.body.at)) latest = Math.max(latest, m.packet.body.at);
   // What may need the person here (src/browser/attention.ts), for the page's bell and room list. A damaged record

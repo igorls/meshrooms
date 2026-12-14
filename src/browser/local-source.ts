@@ -271,6 +271,21 @@ export class LocalSource implements RoomSource {
       } satisfies UnreadCount];
     }));
   }
+  async inboxHistory(_deviceId: string, roomId: string, memberId: string, messageId: string, signal: AbortSignal) {
+    const messages: SavedMessage[] = [];
+    let members: RoomStatus['members'] | undefined;
+    let before = '';
+    for (let page = 0; page < 12 && !signal.aborted; page++) {
+      const view = await this.call<View>(`/api/local/rooms/${encodeURIComponent(roomId)}/view?limit=200${before}`);
+      if (signal.aborted || view.state !== 'joined' || view.status?.memberId !== memberId) return { messages: [] };
+      members ??= view.status.members;
+      messages.unshift(...view.messages);
+      const oldest = view.messages[0]?.packet.body.id;
+      if (!view.more || !oldest || view.messages.some(m => m.packet.body.id === messageId)) break;
+      before = '&before=' + encodeURIComponent(oldest);
+    }
+    return { messages, members };
+  }
   /** What may need the person in each room, as the person device worked it out with the room list. Its check is fetched on first use. */
   async digests() {
     const { isDigest } = await import('./attention');

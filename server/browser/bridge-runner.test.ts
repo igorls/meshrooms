@@ -486,6 +486,100 @@ test('R2-N2 & R2-S1: runner samplePause ignores <60 s local stalls (wall === mon
   expect(String(await bridge)).toContain('closed by its host');
 }, 15_000);
 
+test('#473: host clock jump retires stale WebRTC peers immediately and forces a fresh status poll for new TURN credentials', async () => {
+  const origDateNow = Date.now;
+  const origPerfNow = performance.now.bind(performance);
+  let wallOffset = 0, monoOffset = 0, reconnects = 0, statusPolls = 0, relayCreated = 0;
+  const logs: string[] = [];
+  const waitReal = async (done: () => boolean) => {
+    for (const by = origDateNow() + 10_000; !done();) {
+      if (origDateNow() > by) throw new Error('timed out waiting');
+      await Bun.sleep(20);
+    }
+  };
+  Date.now = () => origDateNow() + wallOffset;
+  performance.now = () => origPerfNow() + monoOffset;
+  const createdPcs: { closed: boolean; iceServers: { urls: string; username?: string; credential?: string }[] }[] = [];
+  let peerDevice: { id: string; publicKey: string } | undefined;
+  const r = room({
+    status: () => {
+      statusPolls++;
+      const turnCred = statusPolls === 1 ? 'cred-before-pause' : 'cred-after-pause';
+      return Promise.resolve({
+        roomId, memberId: wren, ownerId: alex, epoch: 'one', members,
+        devices: peerDevice ? [{ id: peerDevice.id, memberId: alex, session: 's1', publicKey: peerDevice.publicKey, online: true }] : [],
+        iceServers: [{ urls: 'turn:turn.example:3478', username: 'u', credential: turnCred }],
+        relayUrl: 'wss://relay.example/api/relay/v1',
+        settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
+      });
+    },
+  });
+  // Choose a peer device whose id sorts above the runner's own id so the runner initiates the WebRTC offer.
+  peerDevice = await deviceKey(r.agent, true);
+  let statusLive = true;
+  const fakeRelay = new Proxy({} as Record<string | symbol, unknown>, {
+    get(target, prop) {
+      if (prop === 'reconnect') return () => { reconnects++; };
+      if (prop === 'lastHeardAt') return Date.now();
+      // statusLive === true normally suppresses periodic status polling; host pause must bypass it!
+      if (prop === 'statusLive') return statusLive;
+      // Keep relay data-plane disconnected so the runner establishes a WebRTC peer we can verify is retired on pause.
+      if (prop === 'isConnected') return () => false;
+      if (prop === 'pendingPrimaryCount' || prop === 'currentFileInFlightBytes') return 0;
+      if (prop === 'then') return undefined;
+      return target[prop] ?? (() => undefined);
+    },
+  });
+  (r.agent as unknown as { createRelayClient: () => Promise<unknown> }).createRelayClient = async () => { relayCreated++; return fakeRelay; };
+  const makeFakePc = (config: { iceServers: { urls: string; username?: string; credential?: string }[] }) => {
+    const rec = { closed: false, iceServers: config.iceServers };
+    createdPcs.push(rec);
+    const noopSub = { subscribe: () => ({ unSubscribe: () => {} }) };
+    return {
+      connectionState: 'connected',
+      iceConnectionState: 'connected',
+      signalingState: 'stable',
+      localDescription: { type: 'offer', sdp: 'v=0\r\na=candidate:1 1 udp 1 1.2.3.4 9 typ relay\r\n' },
+      createDataChannel: () => ({ label: 'meshrooms', readyState: 'open', onOpen: noopSub, onClose: noopSub, onMessage: noopSub, send: () => {}, close: () => {} }),
+      createOffer: async () => ({ type: 'offer', sdp: 'v=0\r\n' }),
+      createAnswer: async () => ({ type: 'answer', sdp: 'v=0\r\n' }),
+      setLocalDescription: async () => {},
+      setRemoteDescription: async () => {},
+      setConfiguration: () => {},
+      onDataChannel: noopSub,
+      onIceCandidate: noopSub,
+      connectionStateChange: noopSub,
+      iceConnectionStateChange: noopSub,
+      close: async () => { rec.closed = true; },
+    } as unknown as RTCPeerConnection;
+  };
+  const bridge = runBridge(r.agent, line => logs.push(line), {
+    pause: () => Bun.sleep(15),
+    gatherMs: 0,
+    createPeerConnection: makeFakePc as unknown as Parameters<typeof runBridge>[2] extends { createPeerConnection?: infer F } ? F : never,
+  }).catch(error => error);
+  try {
+    // Wait for initial status poll, relay creation, and WebRTC peer creation with pre-pause TURN credentials.
+    await waitReal(() => relayCreated >= 1 && statusPolls >= 1 && createdPcs.length >= 1);
+    expect(createdPcs[0].iceServers.some(s => s.credential === 'cred-before-pause')).toBe(true);
+    const pollsBeforePause = statusPolls;
+    // Simulate a 90 s host freeze/sleep.
+    wallOffset += 90_000;
+    monoOffset += 90_000;
+    await waitReal(() => statusPolls > pollsBeforePause && reconnects >= 1 && createdPcs[0].closed && createdPcs.length >= 2);
+    expect(logs.some(line => line.includes('host clock jumped'))).toBe(true);
+    expect(logs.some(line => line.includes('retiring 1 stale peer connection'))).toBe(true);
+    expect(createdPcs[0].closed).toBe(true);
+    expect(createdPcs[createdPcs.length - 1].iceServers.some(s => s.credential === 'cred-after-pause')).toBe(true);
+  } finally {
+    statusLive = false;
+    r.state.closed = true;
+    Date.now = origDateNow;
+    performance.now = origPerfNow;
+  }
+  expect(String(await bridge)).toContain('closed by its host');
+}, 15_000);
+
 test('a slow lobby that keeps timing out does not cause a relay reconnect storm', async () => {
   let reconnects = 0, created = 0, lastHeardAt = 0, polls = 0;
   const r = room({

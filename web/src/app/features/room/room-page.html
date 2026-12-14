@@ -1,6 +1,7 @@
 <mr-rooms-shell
   [joined]="roomStore.admitted()"
-  [openRoomId]="id()"
+  [openRoomId]="inboxOpen() ? null : id()"
+  (roomSelected)="inboxRoom.set(null); showMap(false)"
   [roomTitle]="displayTitle()"
   [selfMember]="selfMember()"
   [isHost]="roomStore.isHost()"
@@ -14,6 +15,7 @@
   [upgradeRequired]="upgradeRequired()"
   [signInRequired]="signInRequired()"
   [activeAgents]="railAgents()"
+  [inboxRail]="roomStore.admitted() ? inboxRail : null"
   [roomRail]="roomStore.admitted() ? roomRail : null"
   (dismissError)="clearError()"
   (dismissNotice)="clearNotice()"
@@ -86,7 +88,19 @@
       <mr-defer-error />
     }
   } @else {
-    <mr-room-header
+    @defer (when inboxOpen()) {
+      @if (inboxOpen()) {
+        <mr-inbox-panel [workspace]="true" [roomId]="id()" [roomTitle]="displayTitle()"
+          (closed)="$event ? toggleInbox() : inboxRoom.set(null)"
+          (openMessage)="onOpenMessage($event)" (openThread)="openThread($event)"
+          (openDecision)="openDecisionWork($event)" (openTask)="openTask($event)" />
+      }
+    } @error { <mr-defer-error /> }
+    <div class="room-surface" [class.is-away]="inboxOpen()" [attr.inert]="inboxOpen() ? '' : null">
+    <mr-room-header #roomHeader
+      [overviewOpen]="overviewOpen()" (overviewRequested)="toggleOverview()"
+      [history]="mapOpen().open"
+      (inboxRequested)="toggleInbox()"
       [roomId]="id()"
       [title]="displayTitle()"
       [peopleCount]="peopleCount()"
@@ -104,14 +118,20 @@
       (inviteRequested)="openInvite($event)"
       (connectPhoneRequested)="openConnectPhone()"
       (meshRequested)="openMesh()"
-      (findRequested)="findTick.set(findTick() + 1)"
+      (findRequested)="mapOpen.set({room: id(), open: false}); findTick.set(findTick() + 1)"
       (addToApp)="addToApp()"
       (desktopApp)="openDesktopApp()"
       (openMessage)="onOpenMessage($event)"
       (openThread)="openThread($event)"
       (openDecision)="openDecisionWork($event)"
       (openTask)="openTask($event)"
-    />
+    >
+      @if (layout.paneBeside()) {
+        <mr-agent-strip roster [rosterOnly]="true" [rosterBudget]="rosterBudget()" [agents]="agentsList()" [members]="roomStore.members()"
+          [activity]="presenceStore.activity()" [connected]="presenceStore.connected()" [devices]="roomStore.devices()"
+          [avatarUrls]="avatarUrls()" [viewerId]="roomStore.memberId()" [wakeLabels]="wakeLabels()" (openMesh)="openMesh()" />
+      }
+    </mr-room-header>
 
     <mr-welcome-banner
       [roomId]="id()"
@@ -151,7 +171,11 @@
         class="mr-room-workspace__conversation"
         [attr.aria-label]="text().workspace.conversationLabel"
       >
+        <div class="stream-surface" [class.is-away]="mapOpen().open">
         <mr-agent-strip
+          [headerRoster]="layout.paneBeside()"
+          [mapLabel]="hasMessages() ? text().map.title : null"
+          (openMap)="showMap(true)"
           [agents]="agentsList()"
           [activity]="presenceStore.activity()"
           [connected]="presenceStore.connected()"
@@ -169,6 +193,15 @@
           (openTask)="openTask($event)"
           (openMessage)="onOpenMessage($event)"
         />
+        </div>
+        @defer (when mapOpen().open) {
+          @if (mapOpen().open && roomStore.admitted()) {
+            <mr-room-map [roomId]="id()" [place]="mapPlace().place"
+              (closed)="showMap(false)" (jump)="openMapEntry($event)"
+              (latest)="showMap(false); jumpLatestTick.set(jumpLatestTick()+1)" />
+          }
+        } @error { <mr-defer-error /> }
+        <div class="stream-surface" [class.is-away]="mapOpen().open">
         <!-- Notices about the room's agents sit under the agent roster and only across the conversation, so a side panel
              starts right under the header. -->
         <mr-pause-banner />
@@ -223,8 +256,10 @@
         }
         @defer (on immediate) {
           <mr-conversation
+            [reading]="!inboxOpen() && !mapOpen().open"
             [roomId]="id()"
             [jumpLatestTick]="jumpLatestTick()"
+            [findTrigger]="roomHeader.findButton()?.nativeElement"
             [findTick]="findTick()"
             [jumpToKeyRequest]="jumpToKeyRequest()"
             (replyRequested)="onReplyRequested($event)"
@@ -255,6 +290,7 @@
         } @error {
           <mr-defer-error />
         }
+        </div>
       </section>
 
       <!-- One width for whichever panel is beside the conversation, set with this one handle and kept across them. -->
@@ -274,6 +310,14 @@
         ></div>
       }
 
+      @defer (when overviewOpen()) {
+        @if(overviewOpen()) {
+          <mr-room-overview id="browser-overview" [roomId]="id()" [activity]="agentActivities()" [avatars]="avatarUrls()"
+            [replyAuthorsByMember]="replyAuthorsByMember()"
+            (closed)="toggleOverview()" (openTask)="openTask($event)" (openDocument)="showDocument($event)"
+            (showAgent)="showAgent($event)" (openMesh)="openMesh()" />
+        }
+      } @error { <mr-defer-error /> }
       <!-- Until a panel's code has loaded the first time, an empty slot holds its place at its width (before the load
            starts and while it runs), so the conversation moves once, to where it ends up. -->
       @defer (when (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') && paneI18nReady()) {
@@ -334,6 +378,7 @@
       @defer (when sidePanel.kind() === 'documents' && paneI18nReady()) {
         @if (paneI18nReady()) {
           <mr-documents-panel
+            [requestedDocument]="docRequest()" (requestHandled)="docRequest.set(null)"
             [roomId]="id()"
             [avatarUrls]="avatarUrls()"
             [open]="sidePanel.kind() === 'documents'"
@@ -409,10 +454,15 @@
         <mr-defer-error />
       }
     </div>
+    </div>
   }
 </mr-rooms-shell>
 
 <!-- The open room's own part of the rail: its topics, under its row. -->
+<ng-template #inboxRail>
+  <mr-inbox surface="workspace" [roomId]="id()" [roomTitle]="displayTitle()"
+    [active]="inboxOpen()" (workspaceRequested)="toggleInbox()" />
+</ng-template>
 <ng-template #roomRail>
   @defer (on immediate) {
     <mr-topic-tree [roomTitle]="displayTitle()" />

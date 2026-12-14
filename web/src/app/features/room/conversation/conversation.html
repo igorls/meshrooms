@@ -1,4 +1,4 @@
-@if (showToolbar() && !findOpen()) {
+@if (!findTrigger() && showToolbar() && !findOpen()) {
   <div class="mr-conversation__bar">
     <div class="mr-conversation__bar-end">
       @if (roomStore.admitted()) {
@@ -35,6 +35,7 @@
 }
 
 <mr-transcript
+  [reading]="reading()"
   [roomId]="roomId()"
   (replyRequested)="replyRequested.emit($event)"
   (openTaskRequested)="openTaskRequested.emit($event)"

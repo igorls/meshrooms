@@ -1135,3 +1135,18 @@ export interface OperatorRequestsApi {
   auditLog(roomId?: string): OperatorAuditEntry[];
   exportAuditJsonl(roomId?: string): string;
 }
+
+/** Derived from admitted, locally available history. Never includes deleted bodies or signatures. */
+export type { RoomMapEntry } from '@domain/browser/room-map';
+
+export interface InboxLine {
+  readonly harness?: string;
+  readonly agent?: boolean;
+  readonly name?: string;
+  readonly id: string;
+  readonly at: number;
+  readonly authorId: string;
+  readonly text: string;
+  readonly threadId?: string;
+  readonly topicTag?: string;
+}

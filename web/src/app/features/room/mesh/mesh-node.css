@@ -20,7 +20,7 @@
 }
 
 :host(.is-dim) {
-  opacity: 0.35;
+  opacity: 0.46;
 }
 
 :host:focus-visible {
@@ -36,6 +36,8 @@
   position: relative;
   display: inline-flex;
   border-radius: var(--radius-avatar-lg);
+  background: var(--color-workspace-side);
+  box-shadow: 0 0 0 3px var(--color-workspace-side);
   transition:
     transform var(--dur-quick) var(--ease-out),
     box-shadow var(--dur-quick) var(--ease-out);
@@ -83,12 +85,12 @@
 }
 
 .mr-mesh-node__name {
-  max-inline-size: 120px;
+  max-inline-size: min(18cqi, 120px);
   padding-block: 1px;
   padding-inline: var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--color-surface);
-  font-size: var(--text-micro);
+  font-size: var(--text-meta);
   font-weight: 650;
   line-height: 1.45;
   white-space: nowrap;
@@ -137,17 +139,18 @@
   color: var(--color-text-subtle);
 }
 
-@container mesh-stage (max-width: 520px) {
-  :host(.is-agent) .mr-mesh-node__name {
-    display: none;
-  }
-
-  :host(.is-agent[aria-pressed='true']) .mr-mesh-node__name,
-  :host(.is-agent:focus-visible) .mr-mesh-node__name {
-    display: block;
-  }
+.harness {
+  position: absolute;
+  inset-inline-start: -6px;
+  inset-block-start: -5px;
+  box-sizing: content-box;
+  background: var(--color-surface);
+  border-radius: var(--radius-round);
+  padding: 2px;
 }
-
+@container mesh-stage (max-width: 520px) {
+  .mr-mesh-node__name { max-inline-size: min(26cqi, 98px); }
+}
 @media (pointer: coarse) {
   :host {
     min-inline-size: var(--target-min);

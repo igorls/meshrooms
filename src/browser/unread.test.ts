@@ -188,7 +188,8 @@ describe('people waiting to join rooms you host', () => {
     const person = request({ name: 'x'.repeat(200) }), agent = request({ kind: 'agent', name: 'Helper' });
     const confirmed = request({ kind: 'companion', name: 'Companion device', linkedMemberId: 'me' }), unconfirmed = request({ kind: 'companion', name: 'Companion device' });
     const waiting = waitingOf({ members, requests: [person, agent, confirmed, unconfirmed, request({ state: 'declined' })] });
-    expect(waiting.map(w => [w.kind, w.name])).toEqual([['person', 'x'.repeat(80)], ['agent', 'Helper'], ['companion', 'Alex'], ['companion', '']]);
+    // Unlinked companion requests are omitted until their owner links them on an existing device.
+    expect(waiting.map(w => [w.kind, w.name])).toEqual([['person', 'x'.repeat(80)], ['agent', 'Helper'], ['companion', 'Alex']]);
     expect(waiting[0].id).toBe(person.id);
   });
 

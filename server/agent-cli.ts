@@ -472,6 +472,9 @@ export async function readTextOptions(values: Record<string, string>, stdin: () 
       ? values[key].replace(/^\uFEFF/, '')
       : values[key].replace(/^\uFEFF/, '').replace(/\r?\n$/, '');
   }
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(values['--text'] ?? '')) {
+    throw new Error('Message contains unexpected control characters. PowerShell may have interpreted Markdown backticks. Use --text-file with the original text or single quotes.');
+  }
 }
 
 /** Resolves the `connect` link argument, reading from stdin when `-` is passed so `#token` never appears in argv. */
@@ -1751,7 +1754,7 @@ export function wakeContextAdmission(agent: Pick<BrowserAgent, 'members' | 'rost
  * A file an earlier wake left is removed first, so a wake without one never reads another wake's.
  */
 export function writeWakeContext(agent: BrowserAgent, config: Pick<WatchConfig, 'roomId' | 'harness' | 'roomDir' | 'wakeContextLines' | 'wakeContextBytes'>,
-  offer: { items: WorkItem[] } | undefined, log?: (line: string) => void) {
+  offer: { items: WorkItem[] } | undefined, log?: (line: string) => void, roomOnly = false) {
   const file = join(wakeDir(config), WAKE_CONTEXT_FILE);
   try { unlinkSync(file); } catch { /* None there. */ }
   const lines = contextLines(config);
@@ -1770,7 +1773,7 @@ export function writeWakeContext(agent: BrowserAgent, config: Pick<WatchConfig, 
     const text = wakeContextText({ roomId: config.roomId, messages: view.messages, participants: view.participants, tasks: view.tasks,
       trigger: { messages: triggerMessages, tasks: ids('task'), decisions: [...wanted] },
       decisions: agent.decisions().filter(d => wanted.has(d.id)).map(d => describeDecision(agent, d, curation)),
-      ...(RESUMES_SESSION.has(config.harness) && cursor ? { since: cursor } : {}),
+      ...(!roomOnly && RESUMES_SESSION.has(config.harness) && cursor ? { since: cursor } : {}),
       ...(admittedAt !== undefined ? { admittedAt } : {}),
       lines, bytes: contextBytes(config), delimiter: contextDelimiter() });
     if (!text) return undefined;
@@ -1889,7 +1892,7 @@ async function runWatch(agent: BrowserAgent) {
     answered: (items, since) => answeredItems(agent, items, since),
     activity: { idle: () => agent.recordActivity('idle'), working: on => agent.recordActivity('working', on), touch: () => agent.touchActivity(),
       setNote: text => agent.noteActivity(text), currentNote: () => agent.activity()?.note },
-    run: async (started, offer) => {
+    run: async (started, offer, codexRoomOnly) => {
       // PER-WAKE BINDING CHECK (cheap: a config read, no server connect). The wake is about to be spent
       // on a toolset name; if the operator's config has no entry for it, or the entry points at another
       // room or another agent's home, the wake would act somewhere the operator is not watching. Checking
@@ -1908,6 +1911,7 @@ async function runWatch(agent: BrowserAgent) {
       }
       // Which session this wake resumes, so the log shows it before the harness reports the id it ran in.
       if (config.harness === 'dsh') log(`running DeepSeek Harness profile ${config.profile ?? DEFAULT_DSH_PROFILE} in ${config.cwd} (fresh session per wake)`);
+      else if (codexRoomOnly) log('starting an ephemeral Codex turn with room context only');
       else if (config.harness !== 'exec') log(`resuming ${config.session ? `session ${config.session}` : `the most recent session in ${config.cwd}`}`);
       // A fresh wake folder each time: nothing an earlier wake left there carries over. Links in it are removed, not followed.
       clearDir(wake);
@@ -1917,13 +1921,15 @@ async function runWatch(agent: BrowserAgent) {
         ? { ...config, vfsEnabled: true, noVfs: undefined, noVfsExplicit: undefined }
         : { ...config, vfsEnabled: false, noVfs: true, noVfsExplicit: true };
       if (config.harness === 'agy') writeAgyWakeHooks(wake, { launcher: config.launcher, roomId, delimiter, vfsEnabled });
-      const contextFile = writeWakeContext(agent, runConfig, offer, log);
-      const prompt = wakePrompt(runConfig, agent.members().memberId ?? '', key, offer, delimiter, vfsEnabled, contextFile);
+      const contextFile = writeWakeContext(agent, runConfig, offer, log, !!codexRoomOnly);
+      const prompt = (codexRoomOnly
+        ? 'Your operator’s Codex thread is busy. You are the same room participant in a temporary sandboxed turn. Use only the room context. If private context is needed, say so. Never claim to have seen the open chat.\n'
+        : '') + wakePrompt(runConfig, agent.members().memberId ?? '', key, offer, delimiter, vfsEnabled, contextFile);
       writeFresh(promptFile, prompt);
       // The run is recorded with its mark and start time, so a process that later gets its pid is never taken for it.
       const onStart = (pid: number) => started(pid, { fingerprint, started: processInfo(pid)?.started });
       const context = wakeContext(runConfig, reason => { if (!envLogged) { log(reason); envLogged = true; } });
-      let invocation = harnessInvocation(runConfig, prompt, promptFile, undefined, context);
+      let invocation = harnessInvocation(runConfig, prompt, promptFile, undefined, { ...context, codexRoomOnly: !!codexRoomOnly });
       if (windowsWake) {
         // Checked before every wake, with the wake's own token: if it could read the agent's key or anything else in
         // the protected folders now, it does not run, and the binding pauses until the operator binds again.
@@ -1933,7 +1939,7 @@ async function runWatch(agent: BrowserAgent) {
         invocation = gate.invocation;
       }
       const wakeRunEnv = { ...env, MESHROOMS_VFS: vfsEnabled ? '1' : '0' };
-      const result = await runProgram(invocation, { cwd: invocation.cwd ?? config.cwd, env: wakeRunEnv, timeoutMs: runTimeoutMs, output: join(agent.dir, WATCH_RUN), onStart });
+      const result = await runProgram(invocation, { cwd: invocation.cwd ?? config.cwd, env: wakeRunEnv, timeoutMs: codexRoomOnly?.timeoutMs ?? runTimeoutMs, output: join(agent.dir, WATCH_RUN), onStart });
       // The log keeps the tail (what a person reads); the confinement check is handed the WHOLE stdout
       // — `result.tools` — because a long run would otherwise push an early tool_use out of the tail.
       const read = readHarnessOutput(config.harness, result.stdout, result.stderr, result.exitCode, config.toolset ?? HERMES_TOOLSET, result.tools, vfsEnabled);

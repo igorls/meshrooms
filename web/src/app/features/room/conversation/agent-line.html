@@ -10,7 +10,6 @@
     @if (forOperator()) {
       <span class="mr-agent-line__for mr-muted"><bdi>{{ forOperator() }}</bdi></span>
     }
-    <span class="mr-agent-line__snippet" dir="auto">{{ snippet() }}</span>
     @if (shownTopic(); as tag) {
       <mr-topic-badge class="mr-agent-line__topic" [path]="tag" (pick)="topics?.toggleTopic($event)" />
     }
@@ -41,4 +40,5 @@
     <span>{{ text().rows.agentLineShow }}</span>
     <svg mrIcon class="mr-agent-line__chevron" name="chevron-down" [size]="14" />
   </button>
+  <span class="mr-agent-line__snippet" dir="auto">{{ snippet() }}</span>
 </div>

@@ -148,6 +148,8 @@ describe('AccountSection', () => {
     expect(changed()).toBe(1);
     expect(el.querySelector('[data-account-outcome]')?.textContent).toContain('can create rooms again');
     expect(el.querySelector('[data-account-signed-in]')?.textContent).toContain('leo@example.test');
+    expect(el.querySelector('.mr-account__name')?.textContent).toBe('leo@example.test');
+    expect(el.querySelector('.mr-account__status')?.textContent?.trim()).toBe('Signed in');
     expect(el.querySelector('[data-account-sign-out]')).not.toBeNull();
   });
 
@@ -226,6 +228,8 @@ describe('AccountSection', () => {
     expect(calls.registerAdk[0]!.roomIds).toEqual(existingRooms.map(r => r.id));
     expect(calls.registerAdk[0]!.adkPublicKey).toBe(calls.vaultPut[0]!.blob.adkPublicKey);
     expect(el.querySelector('[data-vault-enabled]')).not.toBeNull();
+    expect(el.querySelector('.mr-account__status')?.textContent?.trim()).toBe('Synced');
+    expect(el.querySelector('[data-vault-open-unlock]')?.textContent?.trim()).toBe('Unlock');
   }, 15_000);
 
   it('auto-opens vault unlock on a fresh device after OIDC sign-in and syncs rooms on valid passphrase', async () => {
@@ -248,6 +252,7 @@ describe('AccountSection', () => {
 
     // Fresh device with empty rooms automatically opens the unlock form
     expect(el.querySelector('[data-vault-unlock-form]')).not.toBeNull();
+    expect(el.querySelector('.mr-account__status')?.textContent?.trim()).toBe('Unlock needed');
 
     const passInput = el.querySelector('[data-vault-unlock-passphrase-input]') as HTMLInputElement;
     const submitBtn = el.querySelector('[data-vault-unlock-submit]') as HTMLButtonElement;
@@ -268,6 +273,7 @@ describe('AccountSection', () => {
 
     expect(calls.syncRooms.length).toBe(1);
     expect(syncedBatches.length).toBe(1);
+    expect(el.querySelector('.mr-account__status')?.textContent?.trim()).toBe('Synced');
     expect(syncedBatches[0]).toEqual([{ id: '33333333-3333-4333-8333-333333333333', title: 'Synced Room' }]);
     expect(TestBed.inject(RoomsStore).recent()).toEqual([{ id: '33333333-3333-4333-8333-333333333333', title: 'Synced Room' }]);
   }, 15_000);

@@ -64,6 +64,21 @@ function mount(html: string, inputs: Record<string, unknown> = {}) {
 const REPORT = `function report(probe, extra){ parent.postMessage(Object.assign({ probe: probe }, extra || {}), '*'); }`;
 
 describe('Card in a real browser', () => {
+  it('previews compact dashboard tables in the same sandbox after Show', async () => {
+    const cells = '<td><div><div><small>Active</small><small>Today</small></div></div></td>'.repeat(2);
+    const table = '<table>' + ('<tr>' + cells + '</tr>').repeat(5) + '</table>';
+    const t = mount(`<main><section><div><div>${table}</div></div></section></main>` +
+      `<script>${REPORT} report('cells', { count: document.querySelectorAll('td').length });</script>`);
+    try {
+      expect(t.frame()).toBeNull();
+      t.show();
+      await waitFor(() => t.probes.some(p => p['probe'] === 'cells' && p['count'] === 10));
+      expect(t.frame()?.getAttribute('sandbox')).toBe('allow-scripts');
+    } finally {
+      t.done();
+    }
+  });
+
   it('runs nothing before Show: no frame exists and the card script has not run', async () => {
     const t = mount(`<script>${REPORT} report('ran');</script>`);
     try {

@@ -7,7 +7,10 @@
   [class.is-hidden]="visibility.hidden()"
   [attr.aria-label]="mode() === 'agents' ? t().stageAgentsLabel : t().stageLinksLabel"
 >
-  <svg class="mr-mesh-lines" [attr.viewBox]="viewBox" aria-hidden="true">
+  <svg preserveAspectRatio="none" class="mr-mesh-lines" [attr.viewBox]="viewBox" aria-hidden="true">
+    @for (y of layout().separators; track y) {
+      <svg:line x1="0" x2="720" [attr.y1]="y" [attr.y2]="y" class="separator" />
+    }
     @for (line of lines(); track line.key) {
       @if (line.kind === 'path') {
         <svg:path

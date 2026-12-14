@@ -3,6 +3,7 @@ import { Component, computed, input, output } from '@angular/core';
 import { mentionSegments, type TaskStatus } from '@domain/collab';
 import { repoRef, safeHref, type Block, type Inline, type RepoRef, type TableAlign } from '@domain/markdown';
 import type { Participant } from '@domain/room';
+import { Formula } from './formula';
 import { Check } from '../check/check';
 import { Icon } from '../icon/icon';
 import type { IconName } from '../icon/icons';
@@ -63,6 +64,7 @@ function scanInlinesForHints(nodes: readonly Inline[], out: BlockHints): void {
       case 'link':
         scanInlinesForHints(node.children, out);
         break;
+      case 'formula':
       case 'code':
       case 'br':
         break;
@@ -152,6 +154,7 @@ function resolveTaskRef(ctx: TaskRenderContext, ref: string): MarkdownTaskRef | 
 }
 
 export type RenderInline =
+  | { readonly type: 'formula'; readonly plain: ''; readonly text: string; readonly display: boolean }
   | { readonly type: 'text'; readonly plain: string }
   | { readonly type: 'mark'; readonly plain: ''; readonly text: string }
   | {
@@ -412,6 +415,9 @@ function toRenderInline(
           children: toRenderInline(node.children, participants, viewerLower, taskCtx, highlight),
         });
         break;
+      case 'formula':
+        out.push({ type: 'formula', plain: '', text: node.text, display: node.display });
+        break;
       case 'code': {
         const spans = splitWithPattern(node.text, highlight);
         out.push({ type: 'code', plain: '', text: node.text, ...(spans ? { spans } : {}) });
@@ -562,6 +568,7 @@ function detectInlineDirection(nodes: readonly RenderInline[]): 'ltr' | 'rtl' | 
       case 'link':
         dir = node.bareLabel ? detectTextDirection(node.bareLabel) : detectInlineDirection(node.children);
         break;
+      case 'formula':
       case 'br':
         break;
     }
@@ -617,7 +624,7 @@ function detectBlocksDirection(blocks: readonly RenderBlock[]): 'ltr' | 'rtl' | 
 
 @Component({
   selector: 'div[mrMarkdown]',
-  imports: [NgTemplateOutlet, Check, Icon, Tooltip],
+  imports: [NgTemplateOutlet, Check, Formula, Icon, Tooltip],
   templateUrl: './markdown.html',
   styleUrl: './markdown.css',
   host: {

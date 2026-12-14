@@ -157,7 +157,7 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
       if (await admit.isVisible().catch(() => false)) {
         await admit.click();
       }
-      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
       if (isCoarse) await expectTouchTargets(page, 44);
 
       await room.openMesh();

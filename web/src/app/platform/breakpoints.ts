@@ -22,6 +22,8 @@ export const COARSE_POINTER = '(pointer: coarse)';
  */
 export const COMPACT_VIEWPORT = `${NARROW_VIEWPORT}, (max-height: 500px) and ${COARSE_POINTER}`;
 export const HOVER_NONE = '(hover: none)';
+export const MOTION_OK = '(prefers-reduced-motion: no-preference)';
+export const ROOM_PANEL_ICONS = 'room-header (max-width: 1180px)';
 export const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 export const DARK_SCHEME = '(prefers-color-scheme: dark)';
 

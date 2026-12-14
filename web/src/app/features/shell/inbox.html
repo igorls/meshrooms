@@ -1,48 +1,75 @@
-<button
-  #trigger
-  #origin="cdkOverlayOrigin"
-  cdkOverlayOrigin
-  type="button"
-  class="mr-inbox__btn mr-focus-ring"
-  [class.has-items]="total() > 0"
-  [class.is-open]="open()"
-  aria-haspopup="dialog"
-  [attr.aria-expanded]="open()"
-  [attr.aria-label]="surface() === 'tab' ? null : label()"
-  [mrTooltip]="open() ? null : label()"
-  mrTooltipPlacement="bottom"
-  mrTooltipAria="none"
-  data-inbox
-  (click)="toggle()"
->
-  <span class="mr-inbox__icon">
-    <svg mrIcon name="bell" [size]="surface() === 'tab' ? 22 : 18" [stroke]="surface() === 'tab' ? 1.7 : 1.8"></svg>
-    @if (total() > 0) {
-      <span class="mr-inbox__badge mr-tabular" [attr.aria-hidden]="surface() === 'tab' ? null : 'true'">{{ badge() }}</span>
+@if (surface() === 'workspace') {
+  @if (loaded()) {
+    <button
+      type="button"
+      #trigger
+      class="inbox-link mr-focus-ring" [attr.aria-label]="own().inbox + (total() ? ' · ' + label() : '')" [mrTooltip]="own().inbox" mrTooltipPlacement="end"
+      [attr.aria-current]="active() ? 'page' : null"
+      [attr.aria-expanded]="active()"
+      (click)="workspaceRequested.emit()"
+    >
+      <svg mrIcon name="inbox" [size]="17" /><span class="link-label">{{ own().inbox }}</span>
+      @if (total()) {
+        <span class="count mr-tabular">{{ badge() }}</span>
+      }
+    </button>
+  }
+} @else {
+  <button
+    #trigger
+    #origin="cdkOverlayOrigin"
+    cdkOverlayOrigin
+    type="button"
+    class="mr-inbox__btn mr-focus-ring"
+    [class.has-items]="total() > 0"
+    [class.is-open]="open()"
+    [attr.aria-haspopup]="surface() === 'launcher' ? null : 'dialog'"
+    [attr.aria-expanded]="open()"
+    [attr.aria-label]="surface() === 'tab' ? null : label()"
+    [mrTooltip]="open() ? null : label()"
+    mrTooltipPlacement="bottom"
+    mrTooltipAria="none"
+    data-inbox
+    (click)="surface() === 'launcher' ? workspaceRequested.emit() : toggle()"
+  >
+    <span class="mr-inbox__icon">
+      <svg
+        mrIcon
+        [name]="surface() === 'launcher' ? 'inbox' : 'bell'"
+        [size]="surface() === 'tab' ? 22 : 18"
+        [stroke]="surface() === 'tab' ? 1.7 : 1.8"
+      ></svg>
+      @if (total() > 0) {
+        <span
+          class="mr-inbox__badge mr-tabular"
+          [attr.aria-hidden]="surface() === 'tab' ? null : 'true'"
+          >{{ badge() }}</span
+        >
+      }
+    </span>
+    @if (surface() === 'tab') {
+      <span class="mr-inbox__label">{{ text().shell.needsYou }}</span>
     }
-  </span>
-  @if (surface() === 'tab') {
-    <span class="mr-inbox__label">{{ text().shell.needsYou }}</span>
-  }
-</button>
+  </button>
 
-<ng-template
-  mrPopover
-  placement="below-end"
-  layer="global"
-  [origin]="origin"
-  [open]="open()"
-  (dismissed)="close()"
->
-  @defer (on immediate) {
-    <mr-inbox-panel
-      [roomId]="roomId()"
-      [roomTitle]="roomTitle()"
-      (openMessage)="openMessage.emit($event)"
-      (openThread)="openThread.emit($event)"
-      (openDecision)="openDecision.emit($event)"
-      (openTask)="openTask.emit($event)"
-      (closed)="close($event)"
-    />
-  }
-</ng-template>
+  <ng-template
+    mrPopover
+    placement="below-end"
+    layer="global"
+    [origin]="origin"
+    [open]="open()"
+    (dismissed)="close()"
+  >
+    @defer (on immediate) {
+      <mr-inbox-panel
+        [roomId]="roomId()"
+        [roomTitle]="roomTitle()"
+        (openMessage)="openMessage.emit($event)"
+        (openThread)="openThread.emit($event)"
+        (openDecision)="openDecision.emit($event)"
+        (openTask)="openTask.emit($event)"
+        (closed)="close($event)"
+      />
+    }
+  </ng-template>
+}

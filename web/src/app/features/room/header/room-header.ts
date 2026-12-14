@@ -97,7 +97,7 @@ export class RoomHeader {
   readonly inviteRequested = output<'person'>();
   readonly connectPhoneRequested = output();
   readonly meshRequested = output();
-  /** Find in the conversation, picked from the phone's actions menu (wide layouts keep the Find button over the transcript). */
+  readonly findButton = viewChild<ElementRef<HTMLButtonElement>>('findButton');
   readonly findRequested = output();
   /** Add to desktop app, picked from the header's menu. */
   readonly addToApp = output();
@@ -107,6 +107,11 @@ export class RoomHeader {
   readonly openMessage = output<string>();
   readonly openThread = output<string>();
   readonly openDecision = output<string>();
+  protected readonly wide = this.layout.paneBeside;
+  readonly overviewOpen = input(false);
+  readonly history = input(false);
+  readonly overviewRequested = output();
+  readonly inboxRequested = output();
   readonly openTask = output<string>();
 
   /** Single compact layout decision (`<= 760px` viewport OR `< 600px` room pane). */

@@ -12,6 +12,7 @@
 
   /* Surfaces & page */
   --color-surface: #ffffff;
+  --color-workspace-side: #f6f7fb;
   --color-surface-2: #f8fafc;
   --color-surface-soft: #f5f7fa;
   --color-surface-switch: #e7ebf0;
@@ -189,6 +190,7 @@
   --font-mono-code: 'Cascadia Code', Consolas, monospace;
   --font-mono-ui: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
+  --text-reader: clamp(1.45rem, 2.7cqi, 2rem);
   --text-display: 1.625rem;
   --text-heading: 1.375rem;
   --text-title: 1.0625rem;
@@ -299,50 +301,51 @@
   :root:not([data-theme='light']) {
     color-scheme: dark;
 
-    --color-text: #e6edf5;
-    --color-text-muted: #98a6b8;
-    --color-text-subtle: #b1bdd0;
-    --color-text-secondary: #a7b6c9;
-    --color-text-placeholder: #7f8ea3;
-    --color-text-inactive-tab: #98a6b8;
+    --color-text: #f4f4fa;
+    --color-text-muted: #a4a9bd;
+    --color-text-subtle: #bebed2;
+    --color-text-secondary: #b2b4c9;
+    --color-text-placeholder: #9395ac;
+    --color-text-inactive-tab: #a4a9bd;
     --color-text-on-accent: #ffffff;
 
-    --color-surface: #111926;
-    --color-surface-2: #162131;
-    --color-surface-soft: #1b283b;
-    --color-surface-switch: #253449;
-    --color-page: #111926;
+    --color-surface: #181a20;
+    --color-workspace-side: #15161c;
+    --color-surface-2: #1f222b;
+    --color-surface-soft: #242630;
+    --color-surface-switch: #323543;
+    --color-page: #181a20;
 
-    --color-border: #223146;
-    --color-border-field: #3c4f69;
-    --color-border-field-hover: #5a7090;
+    --color-border: #30323e;
+    --color-border-field: #505365;
+    --color-border-field-hover: #777991;
     --field-halo-mix: 36%;
-    --color-border-control: #2b3c54;
-    --color-border-popover: #3d516c;
+    --color-border-control: #3b3e4d;
+    --color-border-popover: #505367;
 
-    --color-accent: #3263e0;
-    --color-accent-hover: #2956ca;
-    --color-accent-ink: #8ab0ff;
-    --color-accent-tint: #1d2f4e;
-    --color-accent-pressed: #253b61;
-    --color-accent-pressed-line: #3b5a8e;
-    --color-accent-line: #35538a;
-    --color-accent-soft: #16243d;
-    --color-highlight: #1c2c48;
+    --color-accent: #6254be;
+    --color-accent-hover: #5043aa;
+    --color-accent-ink: #bab6ff;
+    --color-accent-tint: #302f48;
+    --color-accent-pressed: #3a365b;
+    --color-accent-pressed-line: #6b6298;
+    --color-accent-line: #625c94;
+    --color-accent-soft: #252538;
+    --color-highlight: #322f48;
     --color-find-mark-bg: #5c4314;
     --color-find-mark-text: #fef08a;
-    --color-find-active-bg: #1b2f52;
-    --color-find-active-ring: #5b85f2;
-    --color-focus: #7ba1ff;
+    --color-find-active-bg: #332f55;
+    --color-find-active-ring: #a299ff;
+    --color-focus: #b5afff;
 
-    --color-rail: #0c121b;
-    --color-rail-active: #203146;
-    --color-rail-text: #edf3f9;
-    --color-rail-secondary: #a8b9cb;
+    --color-rail: #121318;
+    --color-rail-active: #2a2d3f;
+    --color-rail-text: #f2f2f8;
+    --color-rail-secondary: #adb0c4;
 
-    --color-tooltip: #212b39;
-    --color-tooltip-text: #edf3f9;
-    --color-tooltip-secondary: #a8b9cb;
+    --color-tooltip: #2d303b;
+    --color-tooltip-text: #f2f2f8;
+    --color-tooltip-secondary: #adb0c4;
     --color-tooltip-border: #ffffff26;
 
     --color-rail-mono-0-bg: #1f3b4d;
@@ -388,7 +391,7 @@
     --color-live: #4ba994;
     --color-offline: #687689;
     --color-path-direct: #4ab28a;
-    --color-path-turn: #7ba1ff;
+    --color-path-turn: #b5afff;
     --color-path-relay: #687689;
 
     --color-agent: #4db89d;
@@ -431,50 +434,51 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --color-text: #e6edf5;
-  --color-text-muted: #98a6b8;
-  --color-text-subtle: #b1bdd0;
-  --color-text-secondary: #a7b6c9;
-  --color-text-placeholder: #7f8ea3;
-  --color-text-inactive-tab: #98a6b8;
+  --color-text: #f4f4fa;
+  --color-text-muted: #a4a9bd;
+  --color-text-subtle: #bebed2;
+  --color-text-secondary: #b2b4c9;
+  --color-text-placeholder: #9395ac;
+  --color-text-inactive-tab: #a4a9bd;
   --color-text-on-accent: #ffffff;
 
-  --color-surface: #111926;
-  --color-surface-2: #162131;
-  --color-surface-soft: #1b283b;
-  --color-surface-switch: #253449;
-  --color-page: #111926;
+  --color-surface: #181a20;
+  --color-workspace-side: #15161c;
+  --color-surface-2: #1f222b;
+  --color-surface-soft: #242630;
+  --color-surface-switch: #323543;
+  --color-page: #181a20;
 
-  --color-border: #223146;
-  --color-border-field: #3c4f69;
-  --color-border-field-hover: #5a7090;
+  --color-border: #30323e;
+  --color-border-field: #505365;
+  --color-border-field-hover: #777991;
   --field-halo-mix: 36%;
-  --color-border-control: #2b3c54;
-  --color-border-popover: #3d516c;
+  --color-border-control: #3b3e4d;
+  --color-border-popover: #505367;
 
-  --color-accent: #3263e0;
-  --color-accent-hover: #2956ca;
-  --color-accent-ink: #8ab0ff;
-  --color-accent-tint: #1d2f4e;
-  --color-accent-pressed: #253b61;
-  --color-accent-pressed-line: #3b5a8e;
-  --color-accent-line: #35538a;
-  --color-accent-soft: #16243d;
-  --color-highlight: #1c2c48;
+  --color-accent: #6254be;
+  --color-accent-hover: #5043aa;
+  --color-accent-ink: #bab6ff;
+  --color-accent-tint: #302f48;
+  --color-accent-pressed: #3a365b;
+  --color-accent-pressed-line: #6b6298;
+  --color-accent-line: #625c94;
+  --color-accent-soft: #252538;
+  --color-highlight: #322f48;
   --color-find-mark-bg: #5c4314;
   --color-find-mark-text: #fef08a;
-  --color-find-active-bg: #1b2f52;
-  --color-find-active-ring: #5b85f2;
-  --color-focus: #7ba1ff;
+  --color-find-active-bg: #332f55;
+  --color-find-active-ring: #a299ff;
+  --color-focus: #b5afff;
 
-  --color-rail: #0c121b;
-  --color-rail-active: #203146;
-  --color-rail-text: #edf3f9;
-  --color-rail-secondary: #a8b9cb;
+  --color-rail: #121318;
+  --color-rail-active: #2a2d3f;
+  --color-rail-text: #f2f2f8;
+  --color-rail-secondary: #adb0c4;
 
-  --color-tooltip: #212b39;
-  --color-tooltip-text: #edf3f9;
-  --color-tooltip-secondary: #a8b9cb;
+  --color-tooltip: #2d303b;
+  --color-tooltip-text: #f2f2f8;
+  --color-tooltip-secondary: #adb0c4;
   --color-tooltip-border: #ffffff26;
 
   --color-rail-mono-0-bg: #1f3b4d;
@@ -520,7 +524,7 @@
   --color-live: #4ba994;
   --color-offline: #687689;
   --color-path-direct: #4ab28a;
-  --color-path-turn: #7ba1ff;
+  --color-path-turn: #b5afff;
   --color-path-relay: #687689;
 
   --color-agent: #4db89d;

@@ -94,6 +94,7 @@ export class RoomNav {
   readonly shortcutLabel = input<string>('');
   readonly shortcutKeys = input<string>('');
   /** Drawn under the open room's row while the rail is wide: that room's own part of the rail. */
+  readonly inboxRail = input<TemplateRef<unknown> | null>(null);
   readonly roomRail = input<TemplateRef<unknown> | null>(null);
   /** Pending operator-only private requests across rooms. */
   readonly pendingRequests = input<number>(0);
@@ -117,6 +118,7 @@ export class RoomNav {
     return `${t.sortRoomsLabel} · ${this.sortModeLabel(this.sortMode())}`;
   });
 
+  readonly roomSelected = output();
   readonly jumpRequested = output();
   /** Create a room was pressed: the shell opens its dialog. */
   readonly createRequested = output();

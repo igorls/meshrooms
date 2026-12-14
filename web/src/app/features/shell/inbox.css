@@ -202,3 +202,45 @@
     border: 1px solid CanvasText;
   }
 }
+
+:host(.mr-inbox--workspace) {
+  display: block;
+}
+.inbox-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--color-rail-text);
+  padding: var(--space-4) var(--space-6);
+  width: 100%;
+  border-radius: var(--radius-control);
+  font-weight: 550;
+  font-size: var(--text-ui);
+  cursor: pointer;
+}
+.inbox-link:hover,
+.inbox-link[aria-expanded='true'] {
+  background: var(--color-rail-active);
+}
+.inbox-link .count {
+  margin-inline-start: auto;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-control);
+  font-size: var(--text-label);
+  color: var(--color-rail);
+  background: var(--color-rail-mono-2-fg);
+}
+
+:host-context(mr-room-nav.is-collapsed) .inbox-link {
+  position: relative;
+  justify-content: center;
+  padding-inline: 0;
+}
+:host-context(mr-room-nav.is-collapsed) .link-label { display: none; }
+:host-context(mr-room-nav.is-collapsed) .count {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-start: 0;
+  padding: 0 var(--space-1);
+  font-size: var(--text-micro);
+}

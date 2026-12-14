@@ -159,6 +159,7 @@ export class Transcript {
   private readonly timeline = viewChild.required(Timeline);
 
   readonly roomId = input.required<string>();
+  readonly reading = input(true);
 
   readonly replyRequested = output<string>();
   readonly openTaskRequested = output<string>();
@@ -174,7 +175,7 @@ export class Transcript {
   private readonly detachedNewCount = signal(0);
   private readonly pageVisible = signal(this.doc.visibilityState === 'visible');
   private readonly windowFocused = signal(true);
-  private readonly pageActive = computed(() => this.pageVisible() && this.windowFocused());
+  private readonly pageActive = computed(() => this.reading() && this.pageVisible() && this.windowFocused());
   private lastMarkedReadId: string | null = null;
   private activeRoomId = '';
   private boundRoomId = '';

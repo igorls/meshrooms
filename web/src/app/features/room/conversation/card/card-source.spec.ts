@@ -50,6 +50,15 @@ describe('reading a card', () => {
     expect(await readCardHtml(ref(1), 'blob:app/1', failing)).toEqual({ problem: 'unavailable' });
   });
 
+  it('reads a dashboard table with nested cell content and an implicit row group', async () => {
+    const cells = '<td><div><div><small>Active</small><small>Today</small></div></div></td>'.repeat(2);
+    const table = '<table>' + ('<tr>' + cells + '</tr>').repeat(5) + '</table>';
+    const html = '<main><section><div><div>' + table + '</div></div></section></main>';
+    const data = text(html);
+    const card = await readCardHtml(ref(data.length), 'blob:app/1', serving(data));
+    expect('problem' in card ? card.problem : 'ok').toBe('ok');
+  });
+
   it('refuses markup with more elements, or deeper nesting, than a card may have', async () => {
     const many = text('<p>x</p>'.repeat(20_000));
     expect(await readCardHtml(ref(many.byteLength), 'blob:app/1', serving(many))).toEqual({ problem: 'too-heavy' });

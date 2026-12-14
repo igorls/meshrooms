@@ -230,6 +230,7 @@ prompt naming `CURRENT_AGENT_VERSION`. Clients whose wire protocol is below `MIN
 
 | Release tag | `MIN_AGENT_VERSION` | `CURRENT_AGENT_VERSION` | Wire protocol (`min` / `current`) | Admission schema | Notes |
 | --- | --- | --- | --- | --- | --- |
+| `bridge-v0.3.0-beta.1` | `0.2.0-beta.22` | `0.3.0-beta.1` | `2` / `2` | v3 | BentoKit Account Sync & Vault, Full Native Chat Shell desktop app, sidebar room ordering, relay file-transfer fallback (#475), runner ownership recovery (#474), and fast host-pause recovery (#473). |
 | `bridge-v0.2.0-beta.24` | `0.2.0-beta.22` | `0.2.0-beta.24` | `2` / `2` | v3 | Adds interactive terminal chat UI (`tui`). Adding agents through the desktop app requires `MESHROOMS_RELAY_ENABLED=1` (since `0.2.0-beta.22`). |
 
 ### Upgrade procedure (manual or container)
@@ -248,7 +249,7 @@ If you do not use `scripts/deploy-browser.sh`, upgrade in this order:
 
    With Docker Compose, run the same script inside the container against `/data/admission.sqlite`.
 
-2. **Check out the target release tag** (for example `git fetch --tags && git checkout bridge-v0.2.0-beta.24`).
+2. **Check out the target release tag** (for example `git fetch --tags && git checkout bridge-v0.3.0-beta.1`).
 3. **Rebuild the UI and agent bundle** (or rebuild the container image with `docker compose build`):
 
    ```sh

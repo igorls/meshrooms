@@ -1,5 +1,8 @@
 <span class="mr-mesh-node__face">
   <mr-avatar [member]="memberView()" [size]="node().role === 'human' ? 'lg' : 'md'" />
+  @if (mark(); as icon) {
+    <svg mrAgentMark class="harness" [mark]="icon" [size]="15" aria-hidden="true" />
+  }
   @if (node().state; as state) {
     <span mrStatusDot [state]="state" [quiet]="!!node().quiet" class="mr-mesh-node__dot"></span>
   }

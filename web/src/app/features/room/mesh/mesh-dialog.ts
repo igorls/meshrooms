@@ -31,7 +31,7 @@ import {
 import { MeshStage } from './mesh-stage';
 
 export type { MeshDialogData, MeshDialogResult, MeshMessageInput, MeshNodeDisplay, MeshViewMode } from './mesh-model';
-export { applyNarrowStageSeparation, buildMeshDisplayNodes } from './mesh-model';
+export { stageLayout, buildMeshDisplayNodes } from './mesh-model';
 
 const POLL_INTERVAL_MS = 4_000;
 
@@ -121,6 +121,7 @@ export class MeshDialog {
       olderAvailable: this.olderAvailable(),
       now: this.clock.minute(),
       stageWidthPx: this.stageWidthPx(),
+      mode: this.mode(),
       text: this.t(),
       format: (tpl, params) => this.meshCopy.format(tpl, params),
       plural: (forms, count) => this.meshCopy.plural(forms, count),

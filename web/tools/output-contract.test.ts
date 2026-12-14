@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { shapeOutput } from './shape-output';
+import { hasPseudoMarker, shapeOutput } from './shape-output';
+import { analyzeSize } from './size-report';
 
 const webRoot = resolve(import.meta.dir, '..');
 
@@ -26,6 +27,39 @@ function hashTree(dir: string): Record<string, string> {
 }
 
 describe('output contract & double-build determinism', () => {
+  test('only a single on-demand math renderer gets the math budget', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mr-math-size-'));
+    try {
+      mkdirSync(join(dir, 'assets'));
+      const index = join(dir, 'index.html');
+      const chunk = join(dir, 'assets', 'chunk.js');
+      const markers = Buffer.from('KaTeX parse error katex-mathml application/x-tex');
+      const bytes = randomBytes(72 * 1024);
+      writeFileSync(index, '');
+      writeFileSync(chunk, bytes);
+      expect(analyzeSize(dir).violations[0]).toContain('65536 B');
+      writeFileSync(chunk, Buffer.concat([markers, bytes]));
+      expect(analyzeSize(dir).violations).toEqual([]);
+      writeFileSync(index, '<script src="/assets/chunk.js"></script>');
+      expect(analyzeSize(dir).violations).toContain('KaTeX must load on demand');
+      writeFileSync(index, '');
+      writeFileSync(chunk, Buffer.concat([markers, bytes, randomBytes(12 * 1024)]));
+      expect(analyzeSize(dir).violations[0]).toContain('81920 B');
+      writeFileSync(join(dir, 'assets', 'other.js'), markers);
+      expect(analyzeSize(dir).violations).toContain('Multiple KaTeX bundles found');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('allows the KaTeX bracket definitions but still checks the rest of the chunk', () => {
+    const definitions = 'm("\\\\mathopen{\\\\char`⟦}");m(`⟦`,`\\\\llbracket`);';
+    expect(hasPseudoMarker(definitions, 'js')).toBe(false);
+    expect(hasPseudoMarker(definitions, 'css')).toBe(true);
+    expect(hasPseudoMarker(definitions + 'const label = "⟦Inbox⟧";', 'js')).toBe(true);
+    expect(hasPseudoMarker('/* ⟦ */', 'js')).toBe(true);
+  });
+
   test('shapeOutput passes all gates and produces byte-identical consecutive builds', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'mr-output-contract-'));
     try {

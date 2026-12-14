@@ -53,3 +53,15 @@ test('--text - reads the real stdin of the bridge process, as a heredoc or a pip
   expect(err).toBe('');
   expect(JSON.parse(out)).toEqual({ '--text': risky });
 });
+
+test('rejects interpreted PowerShell backticks in agent messages before delivery', async () => {
+  const damaged = '@Alex \fork/workstation **\feat/branch** (\u000727c04d7f)';
+  await expect(readTextOptions({ '--text': damaged })).rejects.toThrow('--text-file');
+  await expect(readTextOptions({ '--text': '-' }, async () => damaged)).rejects.toThrow('PowerShell');
+  const valid = { '--text': 'Use literal \`feat/branch\`\r\n\tOK' };
+  await readTextOptions(valid);
+  expect(valid['--text']).toContain('feat/branch');
+  const file = { '--content': damaged };
+  await readTextOptions(file);
+  expect(file['--content']).toBe(damaged);
+});

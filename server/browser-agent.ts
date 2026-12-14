@@ -4255,7 +4255,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   const relayFileChannel = (targetId: string) => ({
     get readyState() { return relayClient?.isConnected() ? 'open' : 'closed'; },
-    get bufferedAmount() { return relayClient?.currentFileInFlightBytes ?? 0; },
+    get bufferedAmount() { return relayClient?.currentFileBufferedBytes ?? 0; },
     send(data: string) {
       try { sendViaRelay(JSON.parse(data), 'file', [targetId]); } catch { /* Ignore unparseable data. */ }
     },
@@ -4263,6 +4263,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const transfers = new FileTransfers({
     roomId: agent.roomId,
     store: agent.files,
+    relayPeer: id => Boolean(relayClient?.isConnected() && verifiedRoster && trust.has(id)),
     referenced: (sha, peer) => {
       if (!peer) return referenced().get(sha);
       // Attachments follow message visibility: serve only when referenced by a message `peer` is authorized to see.
@@ -4464,6 +4465,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let lastTickWall = Date.now();
   let lastTickMono = performance.now();
   let lastStallRelayReconnectAt = 0;
+  let forceStatusPoll = false;
+  let onHostPause: ((pausedMs: number) => void) | undefined;
   /**
    * Detect a host pause / freeze and exclude ONLY the paused duration from both `loopAt` and in-flight step ages.
    * Compares wall time against `performance.now()` (with the 60 s wall-clock backstop in `pauseExcess`) so local
@@ -4482,11 +4485,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const running = steps.map;
       if (running) for (const entry of running.values()) entry.since += paused;
       agent.useFreshConnection(t);
+      forceStatusPoll = true;
+      pollBackoff = 0;
       if (t >= relayDeniedUntil) {
         lastStallRelayReconnectAt = t;
         relayClient?.reconnect();
       }
       log(`host clock jumped ${Math.round(paused / 1000)} s; not counting it as stuck time`);
+      onHostPause?.(paused);
       return paused;
     }
     if (t < lastTickWall && loopPausedAt > t) loopPausedAt = 0;
@@ -6367,7 +6373,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           canvasLastHaveSentAt.delete(id);
           canvasPeerSettledHash.delete(id);
           canvasPeerFullBackoff.delete(id);
-          transfers.closed(id); heard.delete(id); historyInFlight.delete(id); historyRetryAt.delete(id);
+          if (relayClient?.isConnected() && trust.has(id)) transfers.resetChannel(id);
+          else transfers.closed(id);
+          heard.delete(id); historyInFlight.delete(id); historyRetryAt.delete(id);
           if (stateSent) {
             vfsSyncTracker.removePeer(id);
             relayVfsSynced.delete(id);
@@ -6403,8 +6411,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       if (state === 'closed') {
         if (peers.get(id) === peer && peer.fileChannel === channel) {
           peer.fileChannel = undefined;
-          transfers.closed(id);
-          if (peer.channel?.readyState === 'open') transfers.opened(id);
+          if (peer.channel?.readyState === 'open') {
+            transfers.resetChannel(id);
+            transfers.opened(id);
+          } else if (relayClient?.isConnected() && trust.has(id)) {
+            transfers.resetChannel(id);
+          } else {
+            transfers.closed(id);
+          }
         }
         return;
       }
@@ -6525,7 +6539,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     canvasHelloDeadlines.delete(peer);
     if (peers.get(id) === peer) {
       const wasLiveWebRtc = hasLiveWebRtc(id);
-      peers.delete(id); transfers.closed(id); heard.delete(id);
+      peers.delete(id);
+      if (relayClient?.isConnected() && trust.has(id)) transfers.resetChannel(id);
+      else transfers.closed(id);
+      heard.delete(id);
       if (wasLiveWebRtc || !relayClient?.isConnected()) {
         canvasCapablePeers.delete(id);
         canvasLastHaveSentAt.delete(id);
@@ -6548,6 +6565,20 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         void retire(id, peer);
       }
     }
+  };
+  /**
+   * After a host freeze or sleep, every existing WebRTC connection's DTLS/ICE state and TURN allocations are stale.
+   * Drop them immediately instead of waiting on timeouts, and let the forced status poll refresh TURN credentials
+   * and renegotiate cleanly (#473).
+   */
+  onHostPause = () => {
+    const stale = [...peers];
+    if (stale.length) {
+      log(`host clock jumped: retiring ${stale.length} stale peer connection(s) for immediate renegotiation`);
+      for (const [id, peer] of stale) void retire(id, peer);
+    }
+    firstOffer.clear();
+    gatheringNoted.clear();
   };
   /** Every peer, as the room closes or runner stops; waits for the closes at most `deadlines.close`. */
   const retireAll = async () => {
@@ -6642,7 +6673,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     try {
       complete = await within(applying, gatherDeadlineMs);
       if (complete) await applying;
-      else applying.catch(error => log(`gathering for ${id.slice(0, 8)} failed after its description was sent: ${error instanceof Error ? error.message : String(error)}`));
+      else applying.catch(error => {
+        if (peers.get(id) === peer && !isClosed()) log(`gathering for ${id.slice(0, 8)} failed after its description was sent: ${error instanceof Error ? error.message : String(error)}`);
+      });
     } finally { (watching as { unSubscribe?: () => void } | undefined)?.unSubscribe?.(); }
     if (complete && gatherMs > 0) await new Promise(r => setTimeout(r, gatherMs)); // werift gathers host/srflx candidates quickly.
     if (peers.get(id) !== peer || isClosed()) return;
@@ -7965,7 +7998,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
               syncHistoryViaRelay();
               syncVfsViaRelay();
               drainVfsRelayQueue();
+              transfers.relayReady();
               flush();
+            } else if (state === 'disconnected') {
+              transfers.relayClosed();
             }
             userRelayOpts?.onStateChange?.(state);
           },
@@ -8054,13 +8090,18 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       const connecting = [...peers.entries()].some(([id, p]) => p.pc.signalingState === 'have-local-offer'
         && setupAt - (firstOffer.get(`${id}:${p.session}`) ?? p.started) < CONNECTING_POLL_MS);
       // A service without the relay has no socket to push over: polling is all there is, at the rate it always had.
-      const due = !status?.memberId || !status.relayUrl || failingSince !== undefined || connecting || passesSincePoll + 1 >= idlePollEvery
+      const forced = forceStatusPoll;
+      if (forced) {
+        forceStatusPoll = false;
+        pushed = undefined;
+      }
+      const due = forced || !status?.memberId || !status.relayUrl || failingSince !== undefined || connecting || passesSincePoll + 1 >= idlePollEvery
         || Date.now() - (polledAt ?? 0) >= IDLE_POLL_MS;
-      if (live && pushed) {
+      if (!forced && live && pushed) {
         next = pushed; pushed = undefined; passesSincePoll = 0;
         polledAt = Date.now(); failingSince = undefined; failure = undefined; failureStatus = undefined; upgradeRequired = false; pollBackoff = 0;
         deniedSince = undefined;
-      } else if (status && (live || !due)) {
+      } else if (!forced && status && (live || !due)) {
         // Nothing new: the pass does its own work (outbox, peers, decisions) on what the room last said. Its signals were
         // handled already, as an idle poll would leave them out.
         next = { ...status, signals: [] }; passesSincePoll++;

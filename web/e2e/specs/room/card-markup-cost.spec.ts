@@ -11,7 +11,7 @@ import { CARD_MAX_WEIGHT, boundCardMarkup, isCardMarkupTooHeavy } from '../../..
  * A card with no script still costs the page its time: the frame is laid out on the page's own thread. The page here
  * embeds the real shell and a real card document, and a timer in the page records the longest stretch it was kept
  * from running. Each card below is the heaviest of its kind that the limit in card-markup.ts lets through, at one
- * depth of nesting; the page must stay close to a tenth of a second. The kinds are the layouts found to cost most
+ * depth of nesting; the page must stay responsive. The kinds are the layouts found to cost most
  * when nested: in WebKit a grid or a column flex box inside another costs about 1.8 times more per level, which is
  * where the limit's own 1.8 comes from.
  *
@@ -126,6 +126,21 @@ if (sweep.length === 0) {
         expect(ms).toBeLessThan(400);
       });
     }
+  }
+
+  // Single-child chains above exercise the original budget. Measure the extra layout cost
+  // of sibling labels on a shared branch at the compact limit on the slowest layout types.
+  for (const name of ['columnFlex', 'grid', 'inlineGrid']) {
+    test(`compact card with shared ${name} wrappers stays responsive`, { tag: ['@documents', '@cross'] }, async ({ page, browserName }) => {
+      const branch = KINDS[name](10).replace('>x<', '>' + '<span>x</span>'.repeat(4) + '<');
+      const html = heaviest(() => branch, 11);
+      const size = boundCardMarkup(html)!;
+      expect(size.weight).toBeGreaterThan(CARD_MAX_WEIGHT);
+      expect(isCardMarkupTooHeavy(html)).toBe(false);
+      const ms = await held(page, html);
+      console.log(`MEASURE ${browserName} compact ${name} weight=${Math.round(size.weight)} held=${ms}ms`);
+      expect(ms).toBeLessThan(400);
+    });
   }
 }
 

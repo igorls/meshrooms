@@ -266,3 +266,15 @@
   position: static;
   padding-block-start: var(--space-3);
 }
+
+.original {
+  color: var(--color-text-secondary);
+  font-size: var(--text-label);
+  margin-block: var(--space-4);
+}
+.original summary { cursor: pointer; }
+.original pre {
+  padding-block: var(--space-4);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

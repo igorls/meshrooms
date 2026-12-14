@@ -92,19 +92,24 @@
 /* Beside the conversation, every panel (tasks, decisions, documents, room details) is the same width: the one the
    person set with the handle, within the board's bounds. Switching between them leaves the conversation where it is. */
 @media (min-width: 1151px) {
+  .mr-room-workspace {
+    --room-panel-width: clamp(300px, var(--board-width, 380px), min(70vw, calc(100% - 360px - var(--resize-gutter))));
+  }
+
   .mr-room-workspace
-    > :is(mr-task-board, mr-decision-list, mr-documents-panel, mr-canvas-panel, mr-side-pane, .mr-room-workspace__panel-slot):not(
+    > :is(mr-room-overview, mr-task-board, mr-decision-list, mr-documents-panel, mr-canvas-panel, mr-side-pane, .mr-room-workspace__panel-slot):not(
       [hidden],
       :has(> aside[hidden])
     ) {
     flex: none;
-    inline-size: clamp(300px, var(--board-width, 380px), min(70vw, calc(100% - 360px)));
+    min-inline-size: 0;
+    inline-size: var(--room-panel-width);
     --panel-width: 100%;
     --details-width: 100%;
   }
 
   .mr-room-workspace:has(> mr-canvas-panel.is-maximized:not([hidden]))
-    > .mr-room-workspace__conversation {
+    > :is(.mr-room-workspace__conversation, .mr-resize-handle) {
     display: none;
   }
 
@@ -118,5 +123,17 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-room-entry {
     margin-block: var(--space-7);
+  }
+}
+
+.room-surface, .stream-surface { display: contents; }
+.is-away { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mr-room-workspace > mr-room-overview {
+    animation: reveal-overview var(--dur-quick) var(--ease-out);
+  }
+  @keyframes reveal-overview {
+    from { opacity: 0; transform: translateX(6px); }
   }
 }

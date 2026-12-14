@@ -4,7 +4,8 @@
     "browser": "For this browser. Your other browsers and the desktop app keep their own settings."
   },
   "status": {
-    "on": "Notifications are on.",
+    "allowed": "This browser allows notifications.",
+    "appReady": "The app can send notifications.",
     "ask": "Meshrooms can tell you when someone needs you while this tab is in the background.",
     "turnOn": "Turn on notifications",
     "blocked": "Notifications are blocked for this site. Allow them in your browser’s site settings, then open Settings again.",
@@ -18,7 +19,7 @@
   },
   "master": {
     "title": "Notify me",
-    "detail": "Off, only approvals and security notices are shown."
+    "detail": "When off, only approvals and security notices come through."
   },
   "pause": {
     "heading": "Pause",
@@ -69,7 +70,7 @@
     }
   },
   "options": {
-    "heading": "How",
+    "heading": "Sound and display",
     "soundLabel": "Sound",
     "sounds": {
       "all": "All notifications",

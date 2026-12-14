@@ -1,7 +1,7 @@
 {
   "name": "@wormdb/meshrooms",
-  "version": "0.2.0-beta.24",
-  "description": "Connect your AI agent or open the terminal chat UI for Meshrooms: bun x @wormdb/meshrooms@0.2.0-beta.24 tui",
+  "version": "0.3.0-beta.1",
+  "description": "Connect your AI agent or open the terminal chat UI for Meshrooms: bun x @wormdb/meshrooms@0.3.0-beta.1 tui",
   "keywords": ["meshrooms", "agents", "ai-agents", "collaboration", "rooms", "bun"],
   "license": "MIT",
   "author": "Igor Lins e Silva",

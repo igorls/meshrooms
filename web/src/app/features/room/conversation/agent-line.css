@@ -5,14 +5,14 @@
   padding-inline: var(--space-3);
 }
 
-/* One quiet line: the avatar sits in the message rows' avatar column, so folded and whole messages share a left edge. */
+/* Compact update: the avatar sits in the message rows' avatar column, so folded and whole messages share a left edge. */
 .mr-agent-line {
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr) auto auto;
   align-items: center;
   column-gap: var(--space-5);
   min-block-size: var(--control-height-compact);
-  padding-block: var(--space-1);
+  padding-block: var(--space-3);
   margin-inline: calc(var(--space-3) * -1);
   padding-inline: var(--space-3);
   border-radius: var(--radius-control);
@@ -52,11 +52,12 @@
   gap: var(--space-3);
   min-inline-size: 0;
   margin: 0;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .mr-agent-line__author {
-  flex-shrink: 0;
+  max-inline-size: 100%;
   color: var(--color-text-subtle);
   font-weight: 600;
 }
@@ -67,19 +68,21 @@
 }
 
 .mr-agent-line__for {
-  flex-shrink: 0;
+  max-inline-size: 100%;
 }
 
 .mr-agent-line__snippet {
   min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--color-text-muted);
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+  font-size: var(--text-ui);
+  line-height: 1.5;
 }
 
 .mr-agent-line__topic,
 .mr-agent-line__topic-undo {
-  flex-shrink: 0;
+  max-inline-size: 100%;
 }
 
 .mr-agent-line__topic-undo {

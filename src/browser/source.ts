@@ -289,6 +289,11 @@ export interface LocalControl {
   remove(device: string): Promise<void>;
 }
 export interface RoomSource {
+  /** Read only a selected Inbox conversation, without connecting a second foreground room. */
+  inboxHistory?(deviceId: string, roomId: string, memberId: string, messageId: string, signal: AbortSignal): Promise<{
+    messages: readonly SavedMessage[];
+    members?: RoomStatus['members'];
+  }>;
   /** The page the desktop app serves: the person device does the work. */
   readonly isLocal: boolean;
   /** The person's other computers, controlled through the person device: only the local page (the hosted site holds its own socket). */
@@ -402,6 +407,10 @@ const commandFlow = () => import('./command-flow');
 /** The hosted site: this browser is the device. Its behaviour is the browser rooms' as they were, moved here. */
 export class BrowserSource implements RoomSource {
   readonly isLocal = false;
+  async inboxHistory(deviceId: string, roomId: string) {
+    const [{ readArray }, { isSavedMessage }] = await Promise.all([import('./storage'), import('./peers')]);
+    return { messages: await readArray(`messages:${deviceId}:${roomId}`, (v): v is SavedMessage => isSavedMessage(v, roomId)) };
+  }
   readonly label = 'Browser preview';
   /**
    * `pollMs`: how often status is polled while waiting to be admitted or setting up a peer connection, without pushed
@@ -1172,6 +1181,10 @@ export class BrowserSource implements RoomSource {
           exportOperatorAuditJsonl: () => peers.exportOperatorAuditJsonl(),
           stop: () => { digest?.stop(); void closeCanvas(); void closeVfs(); peers.stop(); },
         });
+        // Fetch the first status while IndexedDB loads. Only consume it in the normal
+        // loop under the room lock, after local trust records and history are ready.
+        let firstStatus = disposed ? undefined : api.command('status', urlRoom, { session, cursor, epoch }, abort.signal);
+        void firstStatus?.catch(() => undefined);
         await engine.load();
         const stored = await readPosition(deviceId, urlRoom, latest.map(m => m.packet.body), fence);
         if (!disposed) roomEvents.position(stored);
@@ -1187,7 +1200,9 @@ export class BrowserSource implements RoomSource {
           try {
             // Pushed over the relay socket while it lasts; polled only without it (see FALLBACK_POLL_MS).
             const pushed = engine.statusLive() ? engine.takePushedStatus() : undefined;
-            let next = pushed ?? await api.command('status', urlRoom, { session, cursor, epoch }, abort.signal);
+            const initial = firstStatus;
+            firstStatus = undefined;
+            let next = pushed ?? await (initial ?? api.command('status', urlRoom, { session, cursor, epoch }, abort.signal));
             if (disposed) break;
             backoff = 0;
             // A push may still carry signals handled before its ack reached the service: each is applied once.

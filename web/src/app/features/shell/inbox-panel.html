@@ -1,114 +1,386 @@
 @let t = text();
-<section
-  #panel
-  class="mr-inbox__panel mr-popover-surface"
-  role="dialog"
-  tabindex="-1"
-  [attr.aria-label]="label()"
-  (keydown)="onKeydown($event)"
->
-  <header class="mr-inbox__head">
-    <h2 class="mr-inbox__title">{{ title() }}</h2>
-    @if (total() > 0) {
-      <span class="mr-inbox__total mr-tabular" aria-hidden="true">{{ badge() }}</span>
-    }
-  </header>
-
-  @for (room of groups(); track room.id) {
-    <section class="mr-inbox__room" [attr.aria-labelledby]="'mr-inbox-room-' + room.id">
-      <header class="mr-inbox__room-head">
-        <mr-room-glyph class="mr-inbox__mono" [tone]="room.tone" />
-        <h3 class="mr-inbox__room-title" [id]="'mr-inbox-room-' + room.id" dir="auto">
-          {{ room.title }}
-        </h3>
-        @if (room.current) {
-          <span class="mr-inbox__here">{{ t.thisRoom }}</span>
-        }
-        @if (room.current || room.marks.length > 0) {
+@if (workspace()) {
+  <section
+    #workspaceRoot
+    class="workspace"
+    tabindex="-1"
+    [attr.aria-label]="t.inbox"
+    [class.is-reading]="reading() && !!current()"
+    (keydown)="key($event)"
+  >
+    <div class="index">
+      <header>
+        <button type="button" class="exit" (click)="closed.emit(true)" [attr.aria-label]="t.close">
+          <svg mrIcon name="chevron-left" />
+        </button>
+        <h1>{{ t.inbox }}</h1>
+        <button
+          type="button"
+          [attr.aria-pressed]="archive()"
+          (click)="archive.set(!archive()); selected.set(null); filter.set('all')"
+        >
+          <svg mrIcon name="history" [size]="15" />{{ t.completed }}
+        </button>
+      </header>
+      <nav>
+        @for (tab of filters; track tab) {
           <button
             type="button"
-            class="mr-inbox__clear mr-focus-ring"
-            [mrTooltip]="t.clearTitle"
-            (click)="clear(room)"
+            [attr.aria-pressed]="filter() === tab"
+            (click)="filter.set(tab); selected.set(null)"
           >
-            {{ t.clear }}
+            {{ t[tab] }}
+            @if (tab === 'all') {
+              {{ allRows().length }}
+            }
           </button>
         }
-      </header>
-
-      @for (section of room.sections; track section.topic) {
-        @if (section.topic) {
-          <h4 class="mr-inbox__topic" dir="auto">{{ section.topic }}</h4>
-        }
-        <ul class="mr-inbox__items">
-          @for (item of section.items; track item.key) {
-            <li>
-              @if (item.run) {
-                <button
-                  type="button"
-                  class="mr-inbox__item mr-focus-ring-inset"
-                  [attr.data-kind]="item.kind"
-                  data-inbox-item
-                  (click)="activate(item, room.id)"
-                >
-                  <ng-container
-                    [ngTemplateOutlet]="row"
-                    [ngTemplateOutletContext]="{ $implicit: item }"
-                  />
-                </button>
-              } @else if (fullPageRooms) {
-                <a
-                  class="mr-inbox__item mr-focus-ring-inset"
-                  [attr.data-kind]="item.kind"
-                  data-inbox-item
-                  [href]="'/r/' + room.id"
-                >
-                  <ng-container
-                    [ngTemplateOutlet]="row"
-                    [ngTemplateOutletContext]="{ $implicit: item }"
-                  />
-                </a>
-              } @else {
-                <a
-                  class="mr-inbox__item mr-focus-ring-inset"
-                  [attr.data-kind]="item.kind"
-                  data-inbox-item
-                  [routerLink]="['/r', room.id]"
-                  (click)="activate(item, room.id)"
-                >
-                  <ng-container
-                    [ngTemplateOutlet]="row"
-                    [ngTemplateOutletContext]="{ $implicit: item }"
-                  />
-                </a>
+      </nav>
+      <div class="queue mr-scrollbar-slim">
+        @for (row of rows(); track row.key) {
+          <button
+            type="button"
+            class="mr-focus-ring-inset"
+            (click)="select(row.key)"
+            [attr.aria-pressed]="row.key === current()?.key"
+          >
+            <span class="context"
+              ><mr-room-glyph [tone]="row.room.tone" />
+              <span class="truncate">{{ row.room.title }}</span><time>{{
+                row.item.time
+              }}</time></span
+            >
+            <strong class="subject" dir="auto">{{ row.key === current()?.key && damagedSource() ? heading() : row.subject }}</strong>
+            <span class="context">
+              @if (row.author) {
+                <span class="portrait" aria-hidden="true">{{ row.author.slice(0, 1) }}</span>
+                <span class="truncate" dir="auto">{{ row.author }}</span>
+                @if (row.mark; as mark) {
+                  <svg mrAgentMark [mark]="mark" [size]="14" />
+                }
               }
-            </li>
-          }
-        </ul>
-      }
-    </section>
-  } @empty {
-    <div class="mr-inbox__empty">
-      <svg mrIcon name="check" [size]="22" [stroke]="2" class="mr-inbox__empty-icon"></svg>
-      <p class="mr-inbox__empty-title">{{ t.empty }}</p>
-      <p class="mr-inbox__empty-body">{{ t.emptyBody }}</p>
+              <span class="category" [attr.data-kind]="row.item.kind">
+                <svg
+                  mrIcon
+                  [name]="row.item.kind === 'task' ? 'eye' : row.item.icon"
+                  [size]="14"
+                />{{ row.category }}
+              </span>
+            </span>
+          </button>
+        } @empty {
+          <div class="empty">
+            <svg mrIcon name="inbox" [size]="26" />
+            <strong>{{
+              allRows().length ? t.emptyFilter : archive() ? t.archiveEmpty : t.empty
+            }}</strong>
+            @if (!archive() && !allRows().length) {
+              <p>{{ t.emptyBody }}</p>
+            }
+          </div>
+        }
+      </div>
     </div>
-  }
-</section>
+    @if (current(); as row) {
+      @let item = row.item;
+      @let liveBallot = item.ballot && !item.ballot.multiSelect && row.room.current;
+      <div class="detail">
+        <ng-template #link let-label>
+          @if (item.run) {
+            <button type="button" (click)="activate(item, row.room.id)">
+              <ng-container [ngTemplateOutlet]="caption" />
+            </button>
+          } @else if (fullPageRooms) {
+            <a [href]="'/r/' + row.room.id"><ng-container [ngTemplateOutlet]="caption" /></a>
+          } @else {
+            <a [routerLink]="['/r', row.room.id]" (click)="activate(item, row.room.id)"
+              ><ng-container [ngTemplateOutlet]="caption"
+            /></a>
+          }
+          <ng-template #caption>
+            @if (!label) {
+              <mr-room-glyph [tone]="row.room.tone" />
+            }
+            <strong class="truncate">{{ label || row.room.title }}</strong>
+            <svg class="out" mrIcon name="arrow-up" [size]="15" />
+          </ng-template>
+        </ng-template>
+        <header>
+          <button class="back" type="button" [attr.aria-label]="t.back" (click)="back()">
+            <svg mrIcon name="chevron-left" />
+          </button>
+          <ng-container [ngTemplateOutlet]="link" />
+          <button
+            class="prev"
+            type="button"
+            [attr.aria-label]="t.previous"
+            [disabled]="index() <= 0"
+            (click)="step(-1)"
+          >
+            <svg mrIcon name="chevron-up" [size]="16" />
+          </button>
+          <button
+            type="button"
+            [attr.aria-label]="t.next"
+            [disabled]="index() + 1 >= rows().length"
+            (click)="step(1)"
+          >
+            <svg mrIcon name="chevron-down" [size]="16" />
+          </button>
+          @if (item.marks.length && !archive()) {
+            <button
+              type="button"
+              class="done"
+              [mrTooltip]="draft() ? t.clearDraft : t.dismissHint"
+              [disabled]="pending() || !!draft()"
+              [attr.aria-label]="t.done"
+              (click)="dismiss(row.room, item)"
+            >
+              <svg mrIcon name="check" [size]="16" /><span>{{ t.done }}</span>
+            </button>
+          }
+        </header>
+        <article #reader tabindex="-1" class="mr-scrollbar-slim">
+          <div class="paper">
+            <h2 dir="auto">{{ heading() }}</h2>
+            @if (damagedSource(); as original) {
+              <details class="original">
+                <summary>{{ t.inferred }}</summary>
+                <pre dir="auto">{{ original }}</pre>
+              </details>
+            }
+            <div class="byline">
+              <span class="category" [attr.data-kind]="item.kind">
+                <svg mrIcon [name]="item.kind === 'task' ? 'eye' : item.icon" [size]="16" />{{
+                  row.category
+                }}</span
+              >
+              @if (row.topic) {
+                {{ row.topic }}
+              }
+              @if (row.author) {
+                <span class="portrait" aria-hidden="true">{{ row.author.slice(0, 1) }}</span>
+                <strong dir="auto">{{ row.author }}</strong>
+                @if (row.mark; as mark) {
+                  <svg mrAgentMark [mark]="mark" [size]="16" />
+                }
+              }
+              <time>{{ item.time }}</time>
+            </div>
+            @if (loading()) {
+              <p role="status">{{ t.loading }}</p>
+            } @else if (body().length) {
+              <div mrMarkdown [blocks]="body()"></div>
+            } @else if (item.messageId && !lines().length) {
+              <p class="muted">{{ t.readFull }}</p>
+            } @else if (item.detail && !item.choices?.length && !item.messageId) {
+              <p>{{ item.detail }}</p>
+            }
+            @if (item.choices?.length) {
+              <h3 class="ballot-title">{{ liveBallot ? t.chooseVote : t.results }}</h3>
+              <div class="choices" [class.results]="!liveBallot">
+                @for (choice of item.choices; track $index) {
+                  @let option = item.ballot?.options?.[$index];
+                  @if (liveBallot && option) {
+                    <button
+                      type="button"
+                      [attr.aria-pressed]="picked() === option.id"
+                      (click)="picked.set(option.id)"
+                    >
+                      <span class="radio"></span>{{ choice.label }}<strong>{{ choice.n }}</strong>
+                    </button>
+                  } @else {
+                    <div>
+                      {{ choice.label }}<strong>{{ choice.n }}</strong>
+                    </div>
+                  }
+                }
+              </div>
+            }
+            @if (!liveBallot && !(row.room.current && (lines().length || loading()))) {
+              <div class="primary">
+                <ng-container
+                  [ngTemplateOutlet]="link"
+                  [ngTemplateOutletContext]="{ $implicit: actionLabel(item.kind, row.room.title) }"
+                />
+              </div>
+            }
+            @if (discussion().length) {
+              <section class="discussion">
+                <h3>
+                  {{ t.discussion }} <span>{{ discussion().length }}</span>
+                </h3>
+                @for (message of discussion(); track $index) {
+                  <div class="byline">
+                    <span class="portrait" [class.agent]="message.agent" aria-hidden="true">{{
+                      message.author.slice(0, 1)
+                    }}</span>
+                    <strong dir="auto">{{ message.author }}</strong>
+                    @if (message.mark; as mark) {
+                      <svg mrAgentMark [mark]="mark" [size]="15" />
+                    }
+                    @if (message.harness) {
+                      <span class="harness">{{ message.harness }}</span>
+                    }
+                    <time>{{ message.at }}</time>
+                  </div>
+                  <div mrMarkdown [blocks]="message.blocks"></div>
+                }
+              </section>
+            }
+          </div>
+        </article>
+        <footer>
+          @if (volatileDraft()) {
+            <p role="status">{{ t.sessionOnly }}</p>
+          }
+          @if (failed()) {
+            <p role="alert">{{ t.failed }}</p>
+          }
+          @if (liveBallot || (row.room.current && lines().length)) {
+            @let prompt = liveBallot ? t.comment : t.replyIn + ' ' + row.room.title;
+            <div class="compose">
+              <textarea
+                #reply
+                rows="2"
+                [disabled]="pending()"
+                [value]="draft()"
+                [placeholder]="prompt"
+                [attr.aria-label]="prompt"
+                (input)="changeDraft(reply.value)"
+                (keydown.control.enter)="submit()"
+              ></textarea>
+              <button
+                type="button"
+                [disabled]="pending() || (liveBallot ? !picked() : !draft().trim())"
+                [attr.aria-label]="liveBallot ? t.cast : t.send"
+                (click)="submit()"
+              >
+                @if (liveBallot) {
+                  {{ t.cast }}
+                }
+                <svg mrIcon name="send" [size]="16" />
+              </button>
+            </div>
+          }
+        </footer>
+      </div>
+    } @else {
+      <div class="blank"><svg mrIcon name="inbox" [size]="44" /></div>
+    }
+  </section>
+} @else {
+  <section
+    #panel
+    class="mr-inbox__panel mr-popover-surface"
+    role="dialog"
+    tabindex="-1"
+    [attr.aria-label]="label()"
+    (keydown)="onKeydown($event)"
+  >
+    <header class="mr-inbox__head">
+      <h2 class="mr-inbox__title">{{ title() }}</h2>
+      @if (total() > 0) {
+        <span class="mr-inbox__total mr-tabular" aria-hidden="true">{{ badge() }}</span>
+      }
+    </header>
 
-<ng-template #row let-item>
-  <span class="mr-inbox__icon" aria-hidden="true">
-    <svg mrIcon [name]="item.icon" [size]="15" [stroke]="1.9"></svg>
-  </span>
-  <span class="mr-inbox__text">
-    <span class="mr-inbox__line">
-      <span class="mr-inbox__what" dir="auto">{{ item.title }}</span>
-      @if (item.time) {
-        <span class="mr-inbox__time mr-tabular">{{ item.time }}</span>
+    @for (room of groups(); track room.id) {
+      <section class="mr-inbox__room" [attr.aria-labelledby]="'mr-inbox-room-' + room.id">
+        <header class="mr-inbox__room-head">
+          <mr-room-glyph class="mr-inbox__mono" [tone]="room.tone" />
+          <h3 class="mr-inbox__room-title" [id]="'mr-inbox-room-' + room.id" dir="auto">
+            {{ room.title }}
+          </h3>
+          @if (room.current) {
+            <span class="mr-inbox__here">{{ t.thisRoom }}</span>
+          }
+          @if (room.current || room.marks.length > 0) {
+            <button
+              type="button"
+              class="mr-inbox__clear mr-focus-ring"
+              [mrTooltip]="t.clearTitle"
+              (click)="clear(room)"
+            >
+              {{ t.clear }}
+            </button>
+          }
+        </header>
+
+        @for (section of room.sections; track section.topic) {
+          @if (section.topic) {
+            <h4 class="mr-inbox__topic" dir="auto">{{ section.topic }}</h4>
+          }
+          <ul class="mr-inbox__items">
+            @for (item of section.items; track item.key) {
+              <li>
+                @if (item.run) {
+                  <button
+                    type="button"
+                    class="mr-inbox__item mr-focus-ring-inset"
+                    [attr.data-kind]="item.kind"
+                    data-inbox-item
+                    (click)="activate(item, room.id)"
+                  >
+                    <ng-container
+                      [ngTemplateOutlet]="row"
+                      [ngTemplateOutletContext]="{ $implicit: item }"
+                    />
+                  </button>
+                } @else if (fullPageRooms) {
+                  <a
+                    class="mr-inbox__item mr-focus-ring-inset"
+                    [attr.data-kind]="item.kind"
+                    data-inbox-item
+                    [href]="'/r/' + room.id"
+                  >
+                    <ng-container
+                      [ngTemplateOutlet]="row"
+                      [ngTemplateOutletContext]="{ $implicit: item }"
+                    />
+                  </a>
+                } @else {
+                  <a
+                    class="mr-inbox__item mr-focus-ring-inset"
+                    [attr.data-kind]="item.kind"
+                    data-inbox-item
+                    [routerLink]="['/r', room.id]"
+                    (click)="activate(item, room.id)"
+                  >
+                    <ng-container
+                      [ngTemplateOutlet]="row"
+                      [ngTemplateOutletContext]="{ $implicit: item }"
+                    />
+                  </a>
+                }
+              </li>
+            }
+          </ul>
+        }
+      </section>
+    } @empty {
+      <div class="mr-inbox__empty">
+        <svg mrIcon name="check" [size]="22" [stroke]="2" class="mr-inbox__empty-icon"></svg>
+        <p class="mr-inbox__empty-title">{{ t.empty }}</p>
+        <p class="mr-inbox__empty-body">{{ t.emptyBody }}</p>
+      </div>
+    }
+  </section>
+
+  <ng-template #row let-item>
+    <span class="mr-inbox__icon" aria-hidden="true">
+      <svg mrIcon [name]="item.icon" [size]="15" [stroke]="1.9"></svg>
+    </span>
+    <span class="mr-inbox__text">
+      <span class="mr-inbox__line">
+        <span class="mr-inbox__what" dir="auto">{{ item.title }}</span>
+        @if (item.time) {
+          <span class="mr-inbox__time mr-tabular">{{ item.time }}</span>
+        }
+      </span>
+      @if (item.detail) {
+        <span class="mr-inbox__detail" dir="auto">{{ item.detail }}</span>
       }
     </span>
-    @if (item.detail) {
-      <span class="mr-inbox__detail" dir="auto">{{ item.detail }}</span>
-    }
-  </span>
-</ng-template>
+  </ng-template>
+}

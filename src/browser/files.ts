@@ -164,6 +164,8 @@ type Options = {
   changed?: () => void; now?: () => number;
   /** Says in the hello that this device takes direct files (docs/flows/direct-files.md), and hears others say it. */
   direct?: { hello: (peer: string, direct: boolean) => void };
+  /** True when `peer` is reachable over the E2E relay (all relay-capable verified-roster peers support files v1). */
+  relayPeer?: (peer: string) => boolean;
   /** Global in-flight RAM cap across all partial and verifying downloads (defaults to MAX_INFLIGHT_BYTES). */
   maxInflightBytes?: number;
 };
@@ -215,6 +217,35 @@ export class FileTransfers {
   }
   /** Announce support on a new channel; only announced peers are asked for files. */
   opened(peer: string) { if (this.send(peer, { kind: 'files', roomId: this.o.roomId, version: 1, ...(this.o.direct ? { direct: 1 as const } : {}) })) this.announced.add(peer); }
+  /** Transport switched (e.g. WebRTC channel closed while relay stays connected): abort active uploads on the old channel and re-pump without dropping capability. */
+  resetChannel(peer: string) {
+    for (const [key, upload] of this.uploads) if (key.startsWith(`${peer}:`)) { upload.cancelled = true; upload.wake?.(); }
+    const at = this.now();
+    for (const item of this.incoming.values()) if (item.source === peer) { item.source = undefined; item.disconnectedAt = at; }
+    this.releaseIdleBuffers(0);
+    this.pump();
+  }
+  /** Relay connected or reconnected: retry wanted files against relay-reachable peers immediately. */
+  relayReady() {
+    for (const item of this.incoming.values()) {
+      for (const peer of [...item.tried]) {
+        if (this.o.relayPeer?.(peer)) item.tried.delete(peer);
+      }
+    }
+    this.pump();
+  }
+  /** Relay disconnected: abort any in-flight transfers whose peer has no open fallback channel. */
+  relayClosed() {
+    const affected = new Set<string>();
+    for (const key of this.uploads.keys()) {
+      const peer = key.slice(0, key.indexOf(':'));
+      if (peer && this.o.channel(peer)?.readyState !== 'open') affected.add(peer);
+    }
+    for (const item of this.incoming.values()) {
+      if (item.source && this.o.channel(item.source)?.readyState !== 'open') affected.add(item.source);
+    }
+    for (const peer of affected) this.closed(peer);
+  }
   closed(peer: string) {
     this.capable.delete(peer); this.announced.delete(peer);
     for (const [key, upload] of this.uploads) if (key.startsWith(`${peer}:`)) { upload.cancelled = true; upload.wake?.(); }
@@ -276,7 +307,9 @@ export class FileTransfers {
   }
   private pump() {
     let active = [...this.incoming.values()].filter(i => i.source || i.verifying).length;
-    const open = this.o.peers().filter(peer => this.capable.has(peer) && this.o.channel(peer)?.readyState === 'open');
+    const open = this.o.peers().filter(peer =>
+      (this.capable.has(peer) || Boolean(this.o.relayPeer?.(peer))) && this.o.channel(peer)?.readyState === 'open'
+    );
     for (const [sha, item] of this.incoming) {
       if (active >= PARALLEL) break;
       if (item.source || item.verifying) continue;

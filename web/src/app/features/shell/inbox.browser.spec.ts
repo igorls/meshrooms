@@ -1,3 +1,4 @@
+import { InboxPanel } from './inbox-panel';
 import { Component, computed, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
@@ -29,6 +30,10 @@ function createStubPlane(): DataPlane {
     setView: () => undefined,
     page: async () => ({ ops: [], window: { hasOlder: false, hasNewer: false, newerUnread: 0 } }),
     command: async () => ({}),
+    inboxLines: async (_room, _member, id, authorId) => [
+      { id, authorId, at: NOW, text: '@Igor Can we ship ' + id + '? All tests passed.' },
+      { id: 'reply', authorId: 'm-sol', at: NOW, text: 'Verified.' },
+    ],
     session: async () => undefined as never,
     avatars: { acquire: () => '', release: () => undefined },
     livePort: async () => new MessageChannel().port1,
@@ -58,15 +63,16 @@ const attentionStub = {
 };
 
 const roomStub = {
+  memberId: signal('m-igor'),
   members: signal([
     { id: 'm-igor', name: 'Igor', role: 'human' },
-    { id: 'm-sol', name: 'Sol', role: 'agent' },
+    { id: 'm-sol', name: 'Sol', role: 'agent', harness: 'codex' },
   ]),
 };
 
 /** The bell inside a room: the room's own stores are in reach, as they are under the room page. */
 @Component({
-  imports: [Inbox],
+  imports: [Inbox, InboxPanel],
   providers: [
     { provide: AttentionStore, useValue: attentionStub },
     { provide: RoomStore, useValue: roomStub },
@@ -74,15 +80,29 @@ const roomStub = {
   template: `
     <mr-inbox
       [roomId]="roomId"
+      [surface]="surface()"
+      [active]="reader()"
+      (workspaceRequested)="reader.set(true)"
       roomTitle="Core Team"
       (openMessage)="opened.push('message:' + $event)"
       (openThread)="opened.push('thread:' + $event)"
       (openDecision)="opened.push('decision:' + $event)"
       (openTask)="opened.push('task:' + $event)"
     />
+    @if (reader()) {
+      <mr-inbox-panel
+        [workspace]="true"
+        [roomId]="roomId"
+        roomTitle="Core Team"
+        (openMessage)="opened.push('message:' + $event)"
+        (closed)="reader.set(false)"
+      />
+    }
   `,
 })
 class InRoomHost {
+  readonly reader = signal(false);
+  readonly surface = signal<'page' | 'workspace'>('page');
   readonly roomId = ROOM_A;
   readonly opened: string[] = [];
 }
@@ -147,6 +167,119 @@ describe('mr-inbox', () => {
   function bell(): HTMLButtonElement {
     return (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-inbox]')!;
   }
+
+  it('previews a message in the workspace without clearing it until requested', async () => {
+    attention.set({
+      messages: [{ id: 'm1', memberId: 'm-sol', how: 'mention', at: NOW }],
+      decisions: [],
+      tasks: [],
+    });
+    const view = await mount(InRoomHost);
+    view.componentInstance.surface.set('workspace');
+    await view.whenStable();
+    const el = view.nativeElement as HTMLElement;
+    el.querySelector<HTMLButtonElement>('.inbox-link')!.click();
+    await expect.poll(() => el.querySelector('.workspace article')).not.toBeNull();
+    expect(el.querySelector('dialog')).toBeNull();
+    expect(seen).toHaveLength(0);
+    el.querySelector<HTMLButtonElement>('.done')!.click();
+    expect(seen).toHaveLength(1);
+    expect(view.componentInstance.opened).toEqual([]);
+    el.querySelector<HTMLButtonElement>('.detail header button:not(.back)')!.click();
+    expect(view.componentInstance.opened).toEqual(['message:m1']);
+  });
+
+  it('shows a readable request and discloses the exact escaped source without changing it', async () => {
+    const text = '@Igor \fork/workstation is at **abc123**:\n- **\feat/branch** (\u000727c04d7f)\n- Track \reclaim_admit';
+    const plane = TestBed.inject(DATA_PLANE);
+    plane.inboxLines = async () => [{ id: 'report', authorId: 'm-sol', at: NOW, text }];
+    attention.set({
+      messages: [{ id: 'report', memberId: 'm-sol', how: 'mention', at: NOW }],
+      decisions: [], tasks: [],
+    });
+    const view = await mount(InRoomHost);
+    view.componentInstance.reader.set(true);
+    const el = view.nativeElement as HTMLElement;
+    await expect.poll(() => el.querySelector('.paper h2')?.textContent).toBe('fork/workstation is at abc123:');
+    expect(el.querySelector('.queue .subject')?.textContent).toBe('fork/workstation is at abc123:');
+    expect(el.querySelector('.paper li strong')?.textContent).toBe('feat/branch');
+    expect(el.querySelector('.paper li')?.textContent).toContain('a27c04d7f');
+    expect(el.querySelector('.paper .mr-markdown')?.textContent).toContain('reclaim_admit');
+    expect(el.querySelector('.paper .mr-markdown')?.textContent).not.toContain('fork/workstation');
+    expect(el.querySelector('.paper details pre')?.textContent).toContain('\\u000cork/workstation');
+  });
+
+  it('restores a draft only on its own request across navigation and closing the workspace', async () => {
+    attention.set({
+      messages: [
+        { id: 'first', memberId: 'm-sol', how: 'mention', at: NOW },
+        { id: 'second', memberId: 'm-sol', how: 'mention', at: NOW - 1000 },
+      ],
+      decisions: [],
+      tasks: [],
+    });
+    const view = await mount(InRoomHost);
+    view.componentInstance.surface.set('workspace');
+    await view.whenStable();
+    const el = view.nativeElement as HTMLElement;
+    const open = () => el.querySelector<HTMLButtonElement>('.inbox-link')!.click();
+    const reply = () => el.querySelector<HTMLTextAreaElement>('.compose textarea');
+    const type = (text: string) => {
+      reply()!.value = text;
+      reply()!.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    open();
+    await expect.poll(reply).not.toBeNull();
+    expect(el.querySelector('.paper h2')?.textContent).toBe('Can we ship first?');
+    expect(el.querySelector('.discussion .harness')?.textContent).toContain('codex');
+    type('Only for first');
+    await view.whenStable();
+    expect(el.querySelector<HTMLButtonElement>('.done')!.disabled).toBe(true);
+    el.querySelectorAll<HTMLButtonElement>('.queue button')[1].click();
+    await expect.poll(() => el.querySelector('.paper h2')?.textContent).toBe('Can we ship second?');
+    expect(reply()!.value).toBe('');
+    view.componentInstance.reader.set(false);
+    await view.whenStable();
+    open();
+    await expect.poll(() => reply()?.value).toBe('Only for first');
+    expect(seen).toEqual([]);
+    type('');
+  });
+
+  it('gives a decision in another room a separate voting link without dismissing it', async () => {
+    const rooms = TestBed.inject(RoomsStore);
+    rooms.applyRecent([{ id: ROOM_B, title: 'Skaldheim' }]);
+    rooms.applyDigests({
+      [ROOM_B]: {
+        memberId: 'me',
+        items: [
+          {
+            kind: 'decision',
+            key: 'm-wren:d1',
+            question: 'Ship Friday?',
+            at: NOW,
+            closesAt: null,
+            choices: [
+              { label: 'Ship Friday', n: 2 },
+              { label: 'Wait', n: 1 },
+            ],
+          },
+        ],
+      },
+    });
+    const view = await mount(InRoomHost);
+    view.componentInstance.reader.set(true);
+    await view.whenStable();
+    const el = view.nativeElement as HTMLElement;
+    expect(el.querySelector('.choices button')).toBeNull();
+    expect(el.querySelector('.choices.results')?.textContent).toContain('Ship Friday');
+    const link = el.querySelector<HTMLAnchorElement>('.primary a')!;
+    expect(link.textContent).toContain('Vote in Skaldheim');
+    link.click();
+    await view.whenStable();
+    expect(rooms.openTarget()).toEqual({ roomId: ROOM_B, kind: 'decision', key: 'm-wren:d1' });
+    expect(rooms.needs()[ROOM_B]).toHaveLength(1);
+  });
 
   it('is quiet with nothing waiting, and says so when opened', async () => {
     await mount(HomeHost);

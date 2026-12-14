@@ -211,7 +211,7 @@ async function createSeededRoom(
   if (await admit.isVisible().catch(() => false)) {
     await admit.click();
   }
-  await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
 
   // Seed sample repo, decision, and task so Shared, Decisions, Work, and TaskBoard look realistic.
   await room.detailsToggle().click();

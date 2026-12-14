@@ -4,6 +4,27 @@ import { RoomDrafts, type RoomDraft } from '@domain/browser/drafts';
 @Service()
 export class DraftStore {
   private readonly drafts = new RoomDrafts(() => sessionStorage);
+  // An Inbox reply belongs to a single item. Never populate the ordinary room composer with it.
+  private readonly unsavedInbox = new Map<string, string>();
+
+  inboxInMemory(key: string): boolean {
+    return this.unsavedInbox.has(key);
+  }
+
+  readInbox(key: string): string {
+    return this.unsavedInbox.get(key) ?? this.drafts.read('inbox', key).text;
+  }
+
+  saveInbox(key: string, text: string): boolean {
+    if (this.drafts.save('inbox', key, { text })) {
+      this.unsavedInbox.delete(key);
+      return true;
+    }
+    // A quota error or disabled session storage still allows switching away and back.
+    this.unsavedInbox.set(key, text);
+    return false;
+  }
+
   private readonly _revision = signal(0);
   private readonly _saveFailed = signal(false);
 

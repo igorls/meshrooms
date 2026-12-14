@@ -28,7 +28,7 @@ async function connectOneAgent(page: import('@playwright/test').Page, room: Room
     await admit.click();
   }
   await page.locator('dialog[mrDialog] button.mr-btn--close').click().catch(() => undefined);
-  await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
 }
 
 test.describe('Mesh Connections switch & local-page visibility @F10 @F11 @F34 @mobile', () => {
@@ -72,7 +72,7 @@ test.describe('Mesh Connections switch & local-page visibility @F10 @F11 @F34 @m
 
       const localRoom = new RoomPageObject(localPerson.page);
       const localMesh = new MeshDialogPageObject(localPerson.page);
-      await expect(localPerson.page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+      await expect(localPerson.page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
       await localRoom.openMesh();
       await expect(localMesh.dialog()).toBeVisible();
       await expect(localMesh.viewSwitch()).toHaveCount(0);

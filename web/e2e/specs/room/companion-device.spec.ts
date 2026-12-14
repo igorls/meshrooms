@@ -40,14 +40,14 @@ test.describe('M2 companion device profile handoff & new-device confirmation lob
     await expect(secondRoom.title()).toHaveText('Companion Sync', { timeout: 15_000 });
     await expect(secondTranscript.messageByText('From tab one')).toBeVisible({ timeout: 10_000 });
 
-    // Separate context requesting via "Use my existing identity" shows confirmation code & unlinked request
+    // Separate context requesting via "Use my existing identity" shows confirmation code;
+    // unlinked companion requests are hidden from the host's waiting banner until linked via device code.
     const phoneLobby = new LobbyPage(phone.page);
     await phone.page.goto(`${coordinator.origin}/r/${roomId}`);
     await phoneLobby.existingIdentityButton().click();
     await expect(phoneLobby.companionCode()).toBeVisible({ timeout: 15_000 });
 
-    await expect(secondRoom.requestRow('Companion')).toBeVisible({ timeout: 15_000 });
-    await expect(secondRoom.requestRow('Companion')).toContainText(/Waiting for identity confirmation/i);
+    await expect(secondRoom.requestRow('Companion')).toHaveCount(0);
     await expect(secondRoom.admitButton('Companion')).toHaveCount(0);
 
     await adaGuards.assertClean();

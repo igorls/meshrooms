@@ -1,3 +1,5 @@
+import { AgentMark } from '../../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../../ui/agent-mark/agent-marks';
 import { Component, computed, inject, input, output } from '@angular/core';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
 import { StatusDot } from '../../../ui/status-dot/status-dot';
@@ -6,7 +8,7 @@ import { MESH_HEIGHT, MESH_WIDTH, type MeshNodeDisplay, type MeshViewMode } from
 
 @Component({
   selector: 'button[mrMeshNode]',
-  imports: [Avatar, StatusDot],
+  imports: [Avatar, StatusDot, AgentMark],
   templateUrl: './mesh-node.html',
   styleUrl: './mesh-node.css',
   host: {
@@ -45,8 +47,9 @@ export class MeshNodeButton {
 
   protected readonly leftPct = computed(() => (this.node().point.x / MESH_WIDTH) * 100);
   protected readonly topPct = computed(() => (this.node().point.y / MESH_HEIGHT) * 100);
-  protected readonly delayCss = computed(() => `${String(this.node().index * 40 + 60)}ms`);
+  protected readonly delayCss = computed(() => `${String(Math.min(this.node().index * 22, 150))}ms`);
 
+  protected readonly mark = computed(() => agentMarkFor(this.node().harness));
   protected readonly showsTag = computed(() => {
     const n = this.node();
     return this.mode() === 'links' && !!n.pathTag && !!n.path && n.path !== 'none';

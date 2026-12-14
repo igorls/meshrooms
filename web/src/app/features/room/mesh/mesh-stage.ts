@@ -11,7 +11,7 @@ import {
   output,
   signal,
 } from '@angular/core';
-import type { MeshLayout } from '@domain/browser/mesh';
+import type { StageLayout } from './mesh-model';
 import { Visibility } from '../../../platform/visibility';
 import { MeshCopy } from './mesh-copy';
 import {
@@ -37,6 +37,7 @@ export class MeshOperatesPath {
 
 @Component({
   selector: 'mr-mesh-stage',
+  host: { '[style.--stage-height.px]': 'layout().height' },
   imports: [MeshNodeButton, MeshOperatesPath],
   templateUrl: './mesh-stage.html',
   styleUrl: './mesh-stage.css',
@@ -51,7 +52,7 @@ export class MeshStage {
   protected readonly t = this.meshCopy.text;
 
   readonly nodes = input.required<readonly MeshNodeDisplay[]>();
-  readonly layout = input.required<MeshLayout>();
+  readonly layout = input.required<StageLayout>();
   readonly mode = input.required<MeshViewMode>();
   readonly selectedId = input<string | undefined>(undefined);
 
@@ -102,24 +103,7 @@ export class MeshStage {
       return result;
     }
 
-    const livePairs = nodes.flatMap(n =>
-      n.answering
-        .filter(target => layout.points.has(target))
-        .map(target => ({ from: n.id, to: target }))
-    );
-
-    for (const { from, to } of layout.shares) {
-      const a = layout.points.get(from);
-      const b = layout.points.get(to);
-      if (!a || !b) continue;
-      result.push({
-        key: `s-${from}-${to}`,
-        d: buildCurvePath(a, b),
-        kind: 'share',
-        lit: touches(from, to),
-        delayMs: 0,
-      });
-    }
+    const livePairs = this.livePairs();
 
     let opIdx = 0;
     for (const { from, to } of layout.operates) {
@@ -127,12 +111,15 @@ export class MeshStage {
       const a = layout.points.get(from);
       const b = layout.points.get(to);
       if (!a || !b) continue;
+      const rail = b.y - (48 * MESH_HEIGHT) / layout.height;
+      const bend = Math.min(18, (10 * MESH_HEIGHT) / layout.height);
       result.push({
-        key: `o-${to}`,
-        d: buildCurvePath(a, b),
+        key: 'o-' + to,
+        d: ['M', a.x, a.y, 'C', a.x + 60, a.y, a.x + 45, rail, a.x + 95, rail,
+          'H', b.x - 14, 'Q', b.x, rail, b.x, rail + bend, 'V', b.y].join(' '),
         kind: 'operates',
         lit: touches(from, to),
-        delayMs: 150 + opIdx * 40,
+        delayMs: Math.min(140, opIdx * 24),
       });
       opIdx++;
     }
@@ -188,7 +175,7 @@ export class MeshStage {
     if (lit === node.id) return false;
 
     const nodes = this.nodes();
-    const byId = new Map(nodes.map(n => [n.id, n]));
+
     const mode = this.mode();
     const you = nodes.find(n => n.you);
 
@@ -205,8 +192,7 @@ export class MeshStage {
     const connectedByLive = this.livePairs().some(
       l => touches(l.from, l.to) && (l.from === node.id || l.to === node.id)
     );
-    const bothHumans = node.role === 'human' && byId.get(lit)?.role === 'human';
-    return !(connectedByOp || connectedByLive || bothHumans);
+    return !(connectedByOp || connectedByLive);
   }
 
   protected onHoverChange(id: string, hovering: boolean): void {

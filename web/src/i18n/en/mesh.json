@@ -183,8 +183,8 @@
     },
     "mentionAction": "Mention",
     "detailsAction": "Room details",
-    "hintAgents": "Lines join each agent to the person who runs it. An amber line moves from an agent to whoever it is answering. Pick anyone to see what they’re doing.",
-    "hintLinks": "Lines run from you to each member: green when your devices talk directly, blue through a TURN relay, grey through the room service’s relay. Direct links carry files with no server in between.",
+    "hintAgents": "Select a person or agent for details. Amber lines show who an agent is answering.",
+    "hintLinks": "Select a member to see how you’re connected. Direct links transfer files without a server.",
     "kindPerson": "Person",
     "kindHost": "host",
     "kindDevices": {

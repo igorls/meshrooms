@@ -43,7 +43,7 @@ test.describe('Mesh dialog & mobile bottom sheet @F10 @mobile @cross', () => {
         await admit.click();
       }
       await page.locator('dialog[mrDialog] button.mr-btn--close').click().catch(() => undefined);
-      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
 
       await room.openMesh();
       await expect(mesh.dialog()).toBeVisible();

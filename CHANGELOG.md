@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bridge `0.3.0-beta.1` and Desktop `0.2.0-alpha.1` ship BentoKit Account Sync & encrypted Vault across web and desktop, the Full Native Chat Shell desktop app with integrated slide-over panels (Bridges, Review agents, Approvals, Remote control), sidebar room pinning/sorting/drag-to-reorder, PWA unread scroll & history baseline fixes, relay file-transfer fallback & backpressure fixes (#475), live runner ownership recovery (#474), and immediate stale-peer retirement & TURN refresh after host pauses (#473). The room service continues to accept beta 22+ bridges.
+
 - Bridge `0.2.0-beta.24` adds the interactive terminal chat UI (`tui`, or bare `bun x @wormdb/meshrooms@0.2.0-beta.24` in an interactive TTY when the local daemon is running). Includes a collapsible room rail and `Ctrl+K` switcher, live long-poll sync with optimistic sends, inline Kitty/Sixel/half-block images with a full-viewport lightbox, theme modes (`/theme auto|dark|light`), host join-request admission, and drawers for Needs You, Decisions, Tasks, Members, and Files. The room service continues to accept beta 22+ bridges.
 
 - Bridge `0.2.0-beta.23` adds GitHub Copilot CLI to Agent apps. You can start a new session or bind an existing one to a room. The room service continues to accept beta 22 bridges.

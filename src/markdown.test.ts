@@ -242,3 +242,23 @@ describe('parseMarkdown DoS defenses', () => {
     expect(performance.now() - started).toBeLessThan(500);
   });
 });
+
+describe('room formulas', () => {
+  test('keeps TeX commands and underscores intact within lists and display equations', () => {
+    const inline = String.raw`$\mathbf{u}=-\frac{1}{\mu_0}\mathbf{K}\nabla P$`;
+    const blocks = parseMarkdown('- Fluxo ' + inline + '\n\n$$\nx_1 + x_2\n$$');
+    expect(blocks[0]).toMatchObject({type:'list',items:[[{type:'paragraph', children:[
+      {type:'text',text:'Fluxo '}, {type:'formula',text:inline,display:false},
+    ]}]]});
+    expect(blocks[1]).toEqual({type:'paragraph',children:[{type:'formula',text:'$$\nx_1 + x_2\n$$',display:true}]});
+  });
+  test('recognizes bracket delimiters and leaves prices, code and unmatched delimiters alone', () => {
+    const [block] = parseMarkdown(String.raw`\(x^2\) and \[y\]`);
+    expect(block).toMatchObject({children:[{type:'formula',display:false},{type:'text'},{type:'formula',display:true}]});
+    const text = 'Pay $5 and $10, then `$x$` or \\$x\\$ and $unclosed';
+    expect(parseMarkdown(text)).toEqual([{type:'paragraph',children:[
+      {type:'text',text:'Pay $5 and $10, then '},{type:'code',text:'$x$'},{type:'text',text:' or $x$ and $unclosed'},
+    ]}]);
+    expect(parseMarkdown('```tex\n$x$\n```')).toEqual([{type:'code',lang:'tex',text:'$x$'}]);
+  });
+});

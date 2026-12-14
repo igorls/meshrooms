@@ -4,7 +4,8 @@
     "browser": "Para este navegador. Seus outros navegadores e o aplicativo de desktop têm as próprias configurações."
   },
   "status": {
-    "on": "As notificações estão ativas.",
+    "allowed": "Este navegador permite notificações.",
+    "appReady": "O aplicativo pode enviar notificações.",
     "ask": "O Meshrooms pode avisar quando alguém precisa de você enquanto esta aba está em segundo plano.",
     "turnOn": "Ativar notificações",
     "blocked": "As notificações estão bloqueadas para este site. Permita nas configurações de site do navegador e abra as Configurações de novo.",
@@ -18,7 +19,7 @@
   },
   "master": {
     "title": "Me avisar",
-    "detail": "Desativado, só aparecem aprovações e avisos de segurança."
+    "detail": "Se desativar esta opção, você só receberá aprovações e avisos de segurança."
   },
   "pause": {
     "heading": "Pausar",
@@ -69,7 +70,7 @@
     }
   },
   "options": {
-    "heading": "Como",
+    "heading": "Som e exibição",
     "soundLabel": "Som",
     "sounds": {
       "all": "Todas as notificações",

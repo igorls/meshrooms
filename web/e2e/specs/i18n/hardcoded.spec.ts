@@ -254,7 +254,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       await scripted.connect(match![0]);
       const admit = room.admitButton(FIXTURE_AGENT).first();
       if (await admit.isVisible().catch(() => false)) await admit.click();
-      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
 
       // MeshDialog
       await room.openMesh();
@@ -406,7 +406,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       await scripted.connect(match![0]);
       const admit = room.admitButton(FIXTURE_AGENT).first();
       if (await admit.isVisible().catch(() => false)) await admit.click();
-      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
 
       await room.openMesh();
       await expect(mesh.dialog()).toBeVisible();

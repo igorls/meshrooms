@@ -1,5 +1,6 @@
 :host {
   display: block;
+  container: room-header / inline-size;
   flex-shrink: 0;
   border-block-end: 1px solid var(--color-border);
   background: var(--color-surface);
@@ -313,7 +314,7 @@
 
 /* Where a side pane covers the conversation, the room has less width than the switcher's words: the panels keep their
    icons and counts, and say their names in a tooltip and to assistive tech, so the bar stays on one row beside the name. */
-@media (max-width: 1150px) {
+@container room-header (max-width: 1180px) {
   .mr-room-header__panel-label {
     position: absolute;
     inline-size: 1px;
@@ -330,4 +331,39 @@
   .mr-room-header__actions {
     gap: var(--space-3);
   }
+}
+
+@media (min-width: 1151px) {
+  .mr-room-header__bar { padding-inline: var(--space-8); min-height: 67px; flex-wrap: nowrap; }
+  .mr-room-header__heading { display: flex; align-items: center; gap: var(--space-5); min-width: 0; }
+  .mr-room-header__title { min-width: 0; font-weight: 750; }
+  .mr-room-header__actions { flex: none; flex-wrap: nowrap; gap: var(--space-3); }
+  .find-toggle, .mesh-toggle { color: var(--color-text-secondary); padding: var(--space-3); cursor: pointer; border-radius: var(--radius-control); }
+  .find-toggle:hover, .mesh-toggle:hover, .mr-room-header__panel.is-active { color: var(--color-accent-ink); background: var(--color-accent-soft); }
+  .crumb { border-inline-start: 1px solid var(--color-border); padding-inline-start: var(--space-5); color: var(--color-text-secondary); white-space: nowrap; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mr-room-header__panel svg:first-child,
+  .mesh-toggle svg {
+    transition: transform var(--dur-feedback) var(--ease-out);
+  }
+  .mr-room-header__panel:active svg:first-child,
+  .mesh-toggle:active svg {
+    transform: scale(0.88);
+  }
+}
+
+@container room-header (max-width: 1180px) {
+  .mr-room-header__bar:has(.overview-toggle) {
+    padding-inline: var(--space-6);
+    column-gap: var(--space-6);
+  }
+  .mr-room-header__bar:has(.overview-toggle) .mr-room-header__tone {
+    margin-inline-end: calc(var(--space-3) - var(--space-6));
+  }
+  .mr-room-header__bar:has(.overview-toggle) .mr-room-header__title {
+    font-size: var(--text-title);
+  }
+  .crumb { display: none; }
 }

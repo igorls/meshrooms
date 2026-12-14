@@ -547,6 +547,18 @@ export class TimelineStore {
     }
   }
 
+  watchMap(id: string, notify: () => void): () => void {
+    return this.plane.watchRoomMap?.(id, notify) ?? (() => undefined);
+  }
+
+  mapSnapshot(id: string) {
+    return this.plane.roomMap?.(id) ?? { entries: [], more: false };
+  }
+
+  async loadMapPage(id: string): Promise<void> {
+    await this.plane.loadMapPage?.(id);
+  }
+
   async find(query: string): Promise<readonly FindMatch[]> {
     this._findQuery.set(query);
     if (!this.roomId || !query.trim() || !this.plane.searchLoaded) {

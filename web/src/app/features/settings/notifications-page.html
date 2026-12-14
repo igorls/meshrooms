@@ -1,9 +1,15 @@
+@let s = settings();
+@let scope = ready() ? text().scope : null;
+<mr-settings-header
+  [title]="home().settingsPages.notifications"
+  icon="bell"
+  [description]="scope ? (isDesktop ? scope.desktop : scope.browser) : ''"
+  [tone]="reach() === 'blocked' ? 'warning' : reach() === 'on' && s.enabled && !store.pausedUntil() ? 'positive' : 'neutral'"
+  (closeRequested)="closeRequested.emit()"
+/>
 @if (ready()) {
   @let t = text();
-  @let s = settings();
   <div class="mr-notify" [attr.aria-busy]="store.state() === 'loading'">
-    <p class="mr-muted">{{ isDesktop ? t.scope.desktop : t.scope.browser }}</p>
-
     @if (store.state() === 'error') {
       <div mrNotice tone="error" live="alert" class="mr-notify__notice" data-notify-read-error>
         <p>{{ t.state.readError }}</p>
@@ -17,7 +23,10 @@
       <section class="mr-notify__reach" [attr.data-notify-reach]="reach()">
         @switch (reach()) {
           @case ('on') {
-            <p class="mr-notify__on">{{ t.status.on }}</p>
+            <p class="mr-notify__on">
+              <svg mrIcon name="check" [size]="18" />
+              {{ isDesktop ? t.status.appReady : t.status.allowed }}
+            </p>
             <div class="mr-notify__actions">
               <button
                 mrButton
@@ -40,9 +49,9 @@
             </p>
           }
           @case ('ask') {
-            <p>{{ t.status.ask }}</p>
+            <p class="mr-muted">{{ t.status.ask }}</p>
             <div class="mr-notify__actions">
-              <button mrButton variant="primary" type="button" data-notify-turn-on (click)="turnOn()">
+              <button mrButton variant="primary" size="compact" type="button" data-notify-turn-on (click)="turnOn()">
                 {{ t.status.turnOn }}
               </button>
             </div>
@@ -97,8 +106,13 @@
 
       @for (group of groups(); track group.tier) {
         <section class="mr-notify__group" [attr.data-notify-tier]="group.tier">
-          <h3 class="mr-notify__heading">{{ group.title }}</h3>
-          <p class="mr-muted">{{ group.hint }}</p>
+          <div class="mr-notify__heading">
+            <span><svg mrIcon [name]="group.tier === 'urgent' ? 'clock' : group.tier === 'for-you' ? 'at' : 'info'" [size]="20" /></span>
+            <div>
+              <h4>{{ group.title }}</h4>
+              <p class="mr-muted">{{ group.hint }}</p>
+            </div>
+          </div>
           <div class="mr-notify__rows">
             @for (row of group.rows; track row.kind) {
               <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
@@ -118,8 +132,13 @@
       }
 
       <section class="mr-notify__group" data-notify-rooms>
-        <h3 class="mr-notify__heading">{{ t.rooms.heading }}</h3>
-        <p class="mr-muted">{{ t.rooms.hint }}</p>
+        <div class="mr-notify__heading">
+          <span><svg mrIcon name="rooms" [size]="20" /></span>
+          <div>
+            <h4>{{ t.rooms.heading }}</h4>
+            <p class="mr-muted">{{ t.rooms.hint }}</p>
+          </div>
+        </div>
         @if (roomRows().length === 0) {
           <p class="mr-muted">{{ t.rooms.empty }}</p>
         } @else {
@@ -141,7 +160,10 @@
       </section>
 
       <section class="mr-notify__group">
-        <h3 class="mr-notify__heading">{{ t.options.heading }}</h3>
+        <div class="mr-notify__heading">
+          <span><svg mrIcon name="settings" [size]="20" /></span>
+          <h4>{{ t.options.heading }}</h4>
+        </div>
         <div class="mr-notify__sound">
           <span class="mr-notify__label">{{ t.options.soundLabel }}</span>
           <mr-select

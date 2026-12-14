@@ -205,7 +205,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         if (await admit.isVisible().catch(() => false)) {
           await admit.click();
         }
-        await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
+        await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
         await expectNoHorizontalOverflow(page);
         await assertControlsNotClipped(page, 'Room with AgentStrip');
 

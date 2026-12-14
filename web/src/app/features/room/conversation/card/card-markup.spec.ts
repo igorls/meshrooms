@@ -21,7 +21,7 @@ function parsed(html: string): { elements: number; depth: number; weight: number
 
 /** The scan's answer with the weight rounded, to compare with the parser's sum of the same powers. */
 const rounded = (size: { elements: number; depth: number; weight: number } | null) =>
-  size && { ...size, weight: Math.round(size.weight * 1000) / 1000 };
+  size && { elements: size.elements, depth: size.depth, weight: Math.round(size.weight * 1000) / 1000 };
 
 /** A small seeded generator, so a failure can be run again. */
 function random(seed: number): () => number {
@@ -76,6 +76,16 @@ describe('the size of a card, read from its markup', () => {
     const html = '<div class="ui-card"><h2>Build 412</h2><p>Passed <b>all</b> checks.</p><ul><li>one</li><li>two</li></ul><img src="data:,"><br></div>';
     const real = parsed(html);
     expect(rounded(boundCardMarkup(html))).toEqual(rounded(real));
+  });
+
+  it('keeps sibling cells and rows at their real depth when a cell contains a block', () => {
+    const cells = '<td><div></div></td>'.repeat(6);
+    for (const group of ['', 'tbody', 'thead', 'tfoot']) {
+      const rows = ('<tr>' + cells + '</tr>').repeat(4);
+      const html = '<table>' + (group ? '<' + group + '>' + rows + '</' + group + '>' : rows) + '</table>';
+      expect(rounded(boundCardMarkup(html))).toEqual(rounded(parsed(html)));
+      expect(isCardMarkupTooHeavy(html)).toBe(false);
+    }
   });
 
   it('counts an inline chart as the parser does, self-closed shapes included', () => {
@@ -188,6 +198,18 @@ describe('the size of a card, read from its markup', () => {
     const chart = `<div class="ui-card"><svg viewBox="0 0 500 100"><g>${'<circle cx="1" cy="1" r="1"/>'.repeat(500)}</g></svg></div>`;
     const page = `<!doctype html><html><head><title>t</title><style>p{}</style></head><body><main><section><h1>t</h1>${'<div class="row"><p>text <b>bold</b></p><ul><li>one</li><li>two</li></ul></div>'.repeat(20)}</section></main></body></html>`;
     for (const html of [table, chart, page]) expect(isCardMarkupTooHeavy(html)).toBe(false);
+  });
+
+  it('allows compact dashboards while bounding large, deep and very dense layouts', () => {
+    const group = (levels: number, count: number) =>
+      '<div>'.repeat(levels) + '<span>x</span>'.repeat(count) + '</div>'.repeat(levels);
+    expect(isCardMarkupTooHeavy(group(9, 50))).toBe(false);
+    // Repeating independent deep chains has no shared layout and keeps the original budget.
+    expect(isCardMarkupTooHeavy(group(10, 1).repeat(15))).toBe(true);
+    // More than the compact element limit, too deep, or above even the compact weight limit.
+    expect(isCardMarkupTooHeavy(group(7, 250))).toBe(true);
+    expect(isCardMarkupTooHeavy(group(11, 14))).toBe(true);
+    expect(isCardMarkupTooHeavy(group(9, 70))).toBe(true);
   });
 
   it('stops reading once it is past the limit', () => {

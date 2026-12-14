@@ -4,6 +4,11 @@ export interface IconDef {
 }
 
 export const ICONS = {
+  bookmark: { paths: ['M6 3h12v18l-6-4-6 4z'] },
+  overview: { paths: ['M3 4h18v16H3zM15 4v16'] },
+  pulse: { paths: ['M2 18v-4m3 4V9m3 9V5m3 13v-7m3 7v-3m3 3V8m3 10V4m3 14v-8'] },
+  history: { paths: ['M3 4v6h6','M3 10a9 9 0 1 1 2 8','M12 7v5l3 2'] },
+  inbox: { paths: ['M3 14 6.5 4h11L21 14v6H3z','M3 14h5l1.5 3h5l1.5-3h5'] },
   close: { paths: ['M18 6 6 18', 'M6 6l12 12'] },
   'chevron-down': { paths: ['m6 9 6 6 6-6'] },
   'chevron-up': { paths: ['m18 15-6-6-6 6'] },
@@ -34,6 +39,17 @@ export const ICONS = {
   terminal: { paths: ['m5 8 4 4-4 4', 'M12 17h7'] },
   phone: { paths: ['M9.5 2.5h5A2.5 2.5 0 0 1 17 5v14a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 19V5a2.5 2.5 0 0 1 2.5-2.5z', 'M11 18.5h2'] },
   shield: { paths: ['M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'] },
+  'shield-check': { paths: ['M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', 'm8.5 12 2.3 2.3 4.7-5'] },
+  fingerprint: {
+    paths: [
+      'M4.5 6A10 10 0 0 1 20 7',
+      'M2 13q0-2 .7-4M22 10q.3 2-.2 4',
+      'M5 16q1-2 1-4a6 6 0 1 1 12 0q0 4-1.5 8',
+      'M8 19q1-2 1.2-4M9.3 12a2.7 2.7 0 1 1 5.4 0q0 5-2 10M12 12q0 3-.7 5M20.8 17l-.5 1',
+    ],
+  },
+  key: { paths: ['M10 12a6 6 0 1 1 3 3l-2 2H8v3H5v2H2v-4z', 'M17 7h.01'] },
+  'monitor-down': { paths: ['M3 4h18v12H3z', 'M8 20h8M12 16v4', 'M12 7v6m-3-3 3 3 3-3'] },
   link: { paths: ['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'] },
   attach: { paths: ['M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48'] },
   reply: { paths: ['M9 17 4 12l5-5', 'M20 18v-2a4 4 0 0 0-4-4H4'], mirrored: true },

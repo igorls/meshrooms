@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { messagesForYou } from '@domain/browser/attention';
 import type { TaskBody } from '@domain/browser/board';
 import { analyzeHistory, canonicalMessageKeys } from '@domain/browser/history-sync';
@@ -466,6 +466,59 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message scaling
     expect(newest.ops[0]?.op === 'reset' ? newest.ops[0].rows.length : 0).toBe(WINDOW_CAP);
   });
 
+  it('keeps agent identity with background Inbox replies and ignores stale or mismatched requests', async () => {
+    const fake = makeFakeRoomSource({ isLocal: true });
+    fake.source.inboxHistory = async () => ({
+      members: [{ id: 'bot', role: 'agent', name: 'Nova', harness: 'codex' }],
+      messages: [
+        makeSavedMessage({ id: 'lead', memberId: 'alex', text: 'Ship?' }),
+        makeSavedMessage({ id: 'reply', memberId: 'bot', replyTo: 'lead', text: 'Tests passed.' }),
+        makeSavedMessage({ id: 'deleted', memberId: 'bot', replyTo: 'lead', retracted: true }),
+      ],
+    });
+    const plane = new InThreadDataPlane(fake.source);
+    await plane.start(ENTRY_FIXTURE);
+    const ctrl = new AbortController();
+    const read = (author: string) => plane.inboxLines('room-2', 'me', 'lead', author, ctrl.signal);
+    const lines = await read('alex');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatchObject({ name: 'Nova', agent: true, harness: 'codex' });
+    expect(await read('different')).toEqual([]);
+    ctrl.abort();
+    expect(await read('alex')).toEqual([]);
+  });
+
+  it('pages the map once per request, watches loaded history, and omits deleted messages', async () => {
+    const fake = makeFakeRoomSource({ isLocal: true });
+    const plane = new InThreadDataPlane(fake.source);
+    await plane.start(ENTRY_FIXTURE);
+    await plane.open('room-1', DEFAULT_TIMELINE_VIEW);
+    fake.getEvents()?.status(makeRoomStatus());
+    const latest = makeSavedMessage({ id: 'new', text: '$x$', at: 3 });
+    const earlier = makeSavedMessage({ id: 'old', text: 'Earlier', at: 1 });
+    const removed = makeSavedMessage({ id: 'deleted', text: 'Private', at: 2, retracted: true });
+    let changes = 0;
+    const stop = plane.watchRoomMap('room-1', () => {
+      changes++;
+    });
+    fake.getEvents()?.messages([latest], []);
+    let loads = 0;
+    fake.session.hasOlder = () => true;
+    fake.session.loadOlder = async () => {
+      loads++;
+      await Promise.resolve();
+      fake.getEvents()?.messages([earlier, removed, latest], []);
+      return false;
+    };
+    await Promise.all([plane.loadMapPage('room-1'), plane.loadMapPage('room-1')]);
+    expect(loads).toBe(1);
+    expect(changes).toBeGreaterThan(1);
+    expect(plane.roomMap('room-1').entries.map((m) => m.text)).toEqual(['Earlier', '$x$']);
+    stop();
+    await plane.close('room-1');
+    expect(plane.roomMap('room-1').entries).toEqual([]);
+  });
+
   it('5,000 messages: ingests them and a live one after, and searchLoaded finds a match outside the window and opens around it', async () => {
     const msgs = build5000Messages();
     const status = makeRoomStatus({
@@ -495,6 +548,9 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message scaling
     const matches = await plane.searchLoaded('room-1', 'needle golden');
     expect(matches).toHaveLength(1);
     expect(matches[0].messageId).toBe('msg-01234');
+    const map = plane.roomMap('room-1');
+    expect(map.entries).toHaveLength(5001);
+    expect(map.entries.some((m) => m.key === matches[0].key)).toBe(true);
 
     // Jump to the out-of-window match at msg-01234
     const around = await plane.page('room-1', { around: matches[0].key });
@@ -1275,5 +1331,112 @@ describe('statusPartsOf trust', () => {
     const divider = rows[dividerIdx] as Extract<TimelineRowView, { readonly kind: 'unread-divider' }>;
     expect(divider.unreadCount).toBe(2);
     expect(divider.firstUnreadKey).toBe('dev-other:msg-away-1');
+  });
+});
+
+describe('browser room switches', () => {
+  async function setup(local = false) {
+    const fake = makeFakeRoomSource({ isLocal: local });
+    const original = fake.source.open.bind(fake.source);
+    const sessions = new Map<string, Parameters<typeof original>[2]>();
+    const opened: string[] = [];
+    const disposed: string[] = [];
+    fake.source.open = (id, device, events) => {
+      sessions.set(id, events);
+      opened.push(id);
+      const handle = original(id, device, events);
+      return { done: handle.done, dispose: () => { disposed.push(id); handle.dispose(); } };
+    };
+    const plane = new InThreadDataPlane(fake.source);
+    await plane.start({ ...ENTRY_FIXTURE, isLocal: local });
+    const open = async (id: string) => {
+      await plane.open(id, DEFAULT_TIMELINE_VIEW);
+      const events = sessions.get(id)!;
+      events.status(makeRoomStatus({ roomId: id }));
+      events.messages([makeSavedMessage({ id, text: id })], []);
+      return events;
+    };
+    return { plane, opened, disposed, open };
+  }
+
+  it('resumes a live room including changes since departure without leaking deltas or replaying alerts', async () => {
+    const { plane, open, opened, disposed } = await setup();
+    try {
+      const a = await open('a');
+      expect(plane.park('a', 'b')).toBe(true);
+      await open('b');
+      const seen: DataEvent[] = [];
+      const stop = plane.events(events => seen.push(...events));
+      a.messages([makeSavedMessage({ id: 'latest', text: 'while away' })], ['d1']);
+      a.status(makeRoomStatus({ roomId: 'a', title: 'New name' }));
+      expect(plane.roomMap('a').entries).toEqual([]);
+      expect(seen).toEqual([]);
+      expect(plane.park('b', 'a')).toBe(true);
+      await plane.open('a', DEFAULT_TIMELINE_VIEW);
+      expect(opened).toEqual(['a', 'b']);
+      expect(disposed).toEqual([]);
+      expect(plane.roomMap('a').entries.map(e => e.text)).toEqual(['while away']);
+      expect(seen.some(e => e.t === 'room.status' && e.parts.title === 'New name')).toBe(true);
+      expect(seen.some(e => e.t === 'timeline.delta')).toBe(true);
+      expect(seen.some(e => e.t === 'presence')).toBe(true);
+      stop();
+    } finally { plane.dispose(); }
+  });
+
+  it('keeps the incoming room during a three-way rotation, evicts the oldest on a fourth and clears hidden tabs', async () => {
+    const { plane, open, opened, disposed } = await setup();
+    try {
+      for (const [id, next] of [['a', 'b'], ['b', 'c'], ['c', 'a'], ['a', 'd']]) {
+        await open(id);
+        expect(plane.park(id, next)).toBe(true);
+      }
+      expect(opened).toEqual(['a', 'b', 'c']);
+      expect(disposed).toEqual(['b']);
+      plane.setVisibility('hidden');
+      expect(disposed.sort()).toEqual(['a', 'b', 'c']);
+    } finally { plane.dispose(); }
+  });
+
+  it('drops parked rooms on lost membership, network failure, closure and tab takeover', async () => {
+    const { plane, open, opened, disposed } = await setup();
+    try {
+      for (const failure of ['lost', 'closed', 'identity', 'network']) {
+        const events = await open('a');
+        expect(plane.park('a', 'b')).toBe(true);
+        if (failure === 'lost') events.lost();
+        if (failure === 'closed') events.closed('closed');
+        if (failure === 'identity') events.status(makeRoomStatus({ memberId: 'another' }));
+        if (failure === 'network') events.network('offline');
+        expect(disposed.length).toBe(opened.length);
+      }
+      expect(opened.length).toBe(4);
+    } finally { plane.dispose(); }
+  });
+
+  it('hands a dormant connection back after 90 seconds and cancels expiry on resume', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { plane, open, disposed } = await setup();
+    try {
+      await open('a');
+      expect(plane.park('a', 'b')).toBe(true);
+      vi.advanceTimersByTime(89_000);
+      await open('a');
+      vi.advanceTimersByTime(2_000);
+      expect(disposed).toEqual([]);
+      expect(plane.park('a', 'b')).toBe(true);
+      vi.advanceTimersByTime(90_000);
+      expect(disposed).toEqual(['a']);
+    } finally { plane.dispose(); vi.useRealTimers(); }
+  });
+
+  it('does not retain local daemon rooms or pending admissions', async () => {
+    for (const local of [true, false]) {
+      const { plane, open } = await setup(local);
+      try {
+        const events = await open('a');
+        if (!local) events.status(makeRoomStatus({ memberId: undefined }));
+        expect(plane.park('a', 'b')).toBe(false);
+      } finally { plane.dispose(); }
+    }
   });
 });

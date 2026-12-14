@@ -1,3 +1,4 @@
+import type { RoomMapEntry } from './protocol.model';
 import {
   AGENT_CHAIN_LIMIT,
   loopGuardLimits,
@@ -219,6 +220,7 @@ function isPlainMarkdown(text: string, trimmed: string): boolean {
     }
     if (
       c === 35 ||
+      c === 36 ||
       c === 42 ||
       c === 62 ||
       c === 91 ||
@@ -1418,6 +1420,7 @@ export interface TimelineProjectionSnapshot {
   readonly threads: ThreadsSnapshot;
   readonly topics: TopicsSnapshot;
   readonly away: SinceYouWereAwaySummary;
+  roomMap(): readonly RoomMapEntry[];
   search(query: string): readonly FindMatch[];
   materialize(start: number, end: number): readonly TimelineRowView[];
   countUnreadAfterSlot(slotIndex: number, viewerId: string | undefined): number;
@@ -3833,6 +3836,47 @@ export class TimelineProjector {
       },
       get away() {
         return ensureAwaySummary();
+      },
+      // Only project history when the map is requested. Bypass topic/zoom filtering, never retraction.
+      roomMap: () => {
+        const entries: RoomMapEntry[] = [];
+        for (const m of messages) {
+          if (isRetracted(m) || m.conflict) continue;
+          const b = m.packet.body;
+          entries.push({
+            key: messageKey(b.deviceId, b.id),
+            at: b.at,
+            text: shownText(b) || b.attachments?.map((file) => file.name).join(', ') || '',
+            author: ctx.memberMap.get(b.memberId)?.name ?? '',
+            authorId: b.memberId,
+            harness: ctx.memberMap.get(b.memberId)?.harness,
+            agent: ctx.memberMap.get(b.memberId)?.role === 'agent',
+            filename: b.attachments?.[0]?.name,
+            topic: effectiveTagFor(topicCuration, 'message', b.id, b.topicTag),
+            threadId: b.threadId,
+            file: !!(b.attachments?.length || b.offers?.length),
+            mentioned:
+              !!viewerId &&
+              b.memberId !== viewerId &&
+              b.text.includes('@') &&
+              fastMentionedIds(b.text, ctx, true).includes(viewerId),
+            outcome: b.surface === 'outcome',
+          });
+        }
+        for (const d of decisions) {
+          entries.push({
+            key: 'decision:' + d.key,
+            decision: d.key,
+            at: d.createdAt,
+            author: ctx.memberMap.get(d.createdBy)?.name ?? '',
+            authorId: d.createdBy,
+            harness: ctx.memberMap.get(d.createdBy)?.harness,
+            agent: ctx.memberMap.get(d.createdBy)?.role === 'agent',
+            text: d.question,
+            topic: effectiveDecisionTag(topicCuration, d),
+          });
+        }
+        return entries;
       },
       search: (query: string): readonly FindMatch[] =>
         this.runSearch(query, streamEntries, members, ctx.memberMap),

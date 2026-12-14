@@ -1,19 +1,31 @@
+import { readableMessage, escapedMessage } from '@domain/message-display';
 import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   ElementRef,
   Injector,
   afterNextRender,
+  effect,
+  untracked,
   computed,
   inject,
   input,
   output,
+  signal,
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { finishOf, messageMark, taskMark, type DigestItem } from '@domain/browser/attention';
 import type { UnreadCount, Waiting } from '@domain/browser/unread';
 import { formatTopicDisplay } from '@domain/browser/work-topics';
+import { parseMarkdown } from '@domain/markdown';
+import { DraftStore } from '../../state/prefs/draft-store';
+import { messagePreview } from '../../ui/markdown/message-preview';
+import { Markdown } from '../../ui/markdown/markdown';
+import { DATA_PLANE } from '../../data-plane/data-plane';
+import type { InboxLine } from '../../data-plane/protocol.model';
+import { AgentMark } from '../../ui/agent-mark/agent-mark';
+import { agentMarkFor } from '../../ui/agent-mark/agent-marks';
 import { Copy } from '../../platform/i18n/copy';
 import { Formatters } from '../../platform/i18n/formatters';
 import { RoomTones } from '../../state/prefs/room-tones';
@@ -65,9 +77,10 @@ function sectionsOf(rows: readonly Row[]): InboxSection[] {
  */
 @Component({
   selector: 'mr-inbox-panel',
-  imports: [NgTemplateOutlet, RouterLink, Icon, RoomGlyph, Tooltip],
+  host: { '[class.reader-host]': 'workspace()' },
+  imports: [Markdown, AgentMark, NgTemplateOutlet, RouterLink, Icon, RoomGlyph, Tooltip],
   templateUrl: './inbox-panel.html',
-  styleUrl: './inbox-panel.css',
+  styleUrls: ['./inbox-panel.css', './inbox-workspace.css'],
 })
 export class InboxPanel {
   private readonly injector = inject(Injector);
@@ -97,12 +110,330 @@ export class InboxPanel {
   /** The panel should close; `true` when the focus should go back to the bell. */
   readonly closed = output<boolean>();
 
+  readonly workspace = input(false);
+  private readonly plane = inject(DATA_PLANE, { optional: true });
+  protected readonly filters = ['all', 'messages', 'votes', 'work'] as const;
+  protected readonly filter = signal<(typeof this.filters)[number]>('all');
+  protected readonly selected = signal<string | null>(null);
+  protected readonly archive = signal(false);
+  protected readonly reading = signal(false);
+  private readonly reader = viewChild<ElementRef<HTMLElement>>('reader');
+  private readonly workspaceRoot = viewChild<ElementRef<HTMLElement>>('workspaceRoot');
+  protected readonly allRows = computed(() => {
+    const clock = this.formatters.current().time;
+    const groups = this.archive()
+      ? this.rooms.recent().map((r) => ({
+          id: r.id,
+          title: r.title,
+          tone: this.tones.tone(r.id),
+          current: false,
+          marks: [],
+          count: 0,
+          sections: sectionsOf(
+            (this.rooms.completed()[r.id] ?? []).map((d) => ({
+              item: this.digestItem(r.id, d, clock),
+              topic: d.topicTag ?? null,
+            })),
+          ),
+        }))
+      : this.groups();
+    return groups
+      .flatMap((room) =>
+        room.sections.flatMap((section) =>
+          section.items.map((item) => {
+            const member =
+              room.id === this.roomId()
+                ? this.room?.members().find((m) => m.id === item.authorId)
+                : undefined;
+            const author = member?.name || item.author || '';
+            const mark = agentMarkFor(member?.harness);
+            const kind = item.kind;
+            const text = this.text();
+            const category =
+              kind === 'decision'
+                ? text.decisionLabel
+                : kind === 'task'
+                  ? text.reviewLabel
+                  : kind === 'mention'
+                    ? text.mentionLabel
+                    : kind === 'reply'
+                      ? text.replyLabel
+                      : text.title;
+            const subject =
+              item.subject ||
+              (item.messageId && messagePreview(item.detail ?? '').title) ||
+              item.title;
+            return {
+              key: room.id + '|' + item.key,
+              room,
+              item,
+              topic: section.topic,
+              author,
+              mark,
+              category,
+              subject,
+            };
+          }),
+        ),
+      )
+      .sort((a, b) => (b.item.at ?? 0) - (a.item.at ?? 0));
+  });
+  protected readonly rows = computed(() =>
+    this.allRows().filter(({ item }) => {
+      switch (this.filter()) {
+        case 'messages':
+          return !!item.messageId || item.kind === 'for-you';
+        case 'votes':
+          return item.kind === 'decision';
+        case 'work':
+          return item.kind === 'task';
+        default:
+          return true;
+      }
+    }),
+  );
+  protected readonly current = computed(
+    () => this.rows().find((row) => row.key === this.selected()) ?? this.rows().at(0),
+  );
+  protected readonly index = computed(() =>
+    this.rows().findIndex((r) => r.key === this.current()?.key),
+  );
+  protected readonly lines = signal<readonly InboxLine[]>([]);
+  protected readonly loading = signal(false);
+  protected readonly message = computed(() => readableMessage(this.lines().at(0)?.text ?? ''));
+  protected readonly damagedSource = computed(() => {
+    const text = this.lines().at(0)?.text;
+    return text && text !== this.message() ? escapedMessage(text) : '';
+  });
+  protected readonly heading = computed(() => {
+    const row = this.current();
+    const message = this.message();
+    return (message && messagePreview(message).title) || row?.subject;
+  });
+  protected readonly body = computed(() => {
+    const item = this.current()?.item;
+    const raw = (item?.messageId ? this.message() : item?.body) || '';
+    const title = this.heading();
+    // A complete formatted first line may already be displayed in the heading.
+    const end = raw.indexOf('\n');
+    if (item?.messageId && end > 0 && end <= 1000 && title) {
+      const first = raw.slice(0, end);
+      const preview = messagePreview(first);
+      if (!preview.excerpt && preview.title === title && !/[\[<`]/.test(first)) {
+        return parseMarkdown(raw.slice(end + 1).trimStart());
+      }
+    }
+    const lead = raw.trimStart().replace(/^(?:@[^\s,]+\s*,?\s*)+[-–—,: ]*/u, '');
+    return parseMarkdown(
+      item?.messageId && title && lead.startsWith(title)
+        ? lead.slice(title.length).trimStart()
+        : raw,
+    );
+  });
+  protected readonly discussion = computed(() => {
+    const row = this.current();
+    const names = row?.room.id === this.roomId() ? this.memberNames() : null;
+    const clock = this.formatters.current().time;
+    const byId = new Map((names ? this.room?.members() : [])?.map((m) => [m.id, m]));
+    const identity = (id: string, line?: InboxLine) => {
+      const member = byId.get(id);
+      const harness = member?.harness ?? line?.harness;
+      return {
+        harness,
+        mark: agentMarkFor(harness),
+        agent: member ? member.role === 'agent' : line?.agent,
+      };
+    };
+    return [
+      ...this.lines()
+        .slice(1)
+        .map((line) => ({
+          ...identity(line.authorId, line),
+          author: names?.get(line.authorId) || line.name || this.text().formerMember,
+          at: clock.format(line.at),
+          blocks: parseMarkdown(line.text),
+        })),
+      ...(row?.item.ballot?.votes ?? [])
+        .filter((v) => v.comment)
+        .map((v) => ({
+          ...identity(v.memberId),
+          author: names?.get(v.memberId) || this.text().formerMember,
+          at: clock.format(v.at),
+          blocks: parseMarkdown(v.comment),
+        })),
+    ];
+  });
+  private readonly drafts = inject(DraftStore);
+  private readonly draftKey = computed(() => {
+    const row = this.current();
+    if (!row?.room.current) return null;
+    const member = this.room?.memberId();
+    return member
+      ? JSON.stringify([this.rooms.deviceId(), member, row.room.id, row.item.key])
+      : null;
+  });
+  protected readonly volatileDraft = signal(false);
+  protected actionLabel(kind: InboxItem['kind'], room: string): string {
+    const t = this.text();
+    if (this.archive()) return t.go;
+    return kind === 'decision'
+      ? this.copy.format(t.voteIn, { room })
+      : kind === 'task'
+        ? this.copy.format(t.reviewIn, { room })
+        : t.go;
+  }
+  protected readonly draft = signal('');
+  protected readonly pending = signal(false);
+  protected readonly failed = signal(false);
+  protected readonly picked = signal<string | null>(null);
+  protected changeDraft(text: string): void {
+    const key = this.draftKey();
+    if (key) this.volatileDraft.set(!this.drafts.saveInbox(key, text));
+    if (text && !this.selected()) this.selected.set(this.current()?.key ?? null);
+    this.draft.set(text);
+  }
+
+  private readonly selectionKey = computed(() => this.current()?.key);
+  private readonly loadPreview = effect((onCleanup) => {
+    if (!this.workspace()) return;
+    const key = this.selectionKey();
+    this.reading.set(!!key && untracked(this.selected) === key);
+    this.failed.set(false);
+    this.picked.set(null);
+    const draftKey = this.draftKey();
+    this.volatileDraft.set(!!draftKey && this.drafts.inboxInMemory(draftKey));
+    this.draft.set(draftKey ? this.drafts.readInbox(draftKey) : '');
+    this.reader()?.nativeElement.scrollTo(0, 0);
+    this.lines.set([]);
+    this.loading.set(false);
+    const row = untracked(this.current);
+    if (!row?.item.messageId || !row.item.authorId || !this.plane?.inboxLines) return;
+    const viewer =
+      row.room.id === this.roomId()
+        ? this.room?.memberId()
+        : (this.rooms.digests()[row.room.id] as { memberId: string } | undefined)?.memberId;
+    if (!viewer) return;
+    const controller = new AbortController();
+    onCleanup(() => {
+      controller.abort();
+    });
+    this.loading.set(true);
+    void this.plane
+      .inboxLines(row.room.id, viewer, row.item.messageId, row.item.authorId, controller.signal)
+      .then((lines) => {
+        if (!controller.signal.aborted) this.lines.set(lines);
+      })
+      .catch(() => {
+        /* A disconnected room can still be opened explicitly. */
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) this.loading.set(false);
+      });
+  });
+
+  protected select(key: string): void {
+    this.selected.set(key);
+    this.reading.set(true);
+    afterNextRender(
+      () => {
+        this.workspaceRoot()
+          ?.nativeElement.querySelector('.queue [aria-pressed="true"]')
+          ?.scrollIntoView({ block: 'nearest' });
+        this.reader()?.nativeElement.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
+
+  protected step(by: number): void {
+    const i = this.index() + by;
+    const row = i >= 0 ? this.rows().at(i) : undefined;
+    if (row) this.select(row.key);
+  }
+
+  protected key(event: KeyboardEvent): void {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      if (this.reading() && (this.workspaceRoot()?.nativeElement.clientWidth ?? 730) < 700)
+        this.back();
+      else this.closed.emit(true);
+    } else if (
+      !(event.target instanceof HTMLTextAreaElement) &&
+      ['j', 'k', 'ArrowUp', 'ArrowDown'].includes(event.key)
+    ) {
+      event.preventDefault();
+      this.step(event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1);
+    }
+  }
+
+  protected back(): void {
+    this.reading.set(false);
+    afterNextRender(
+      () =>
+        this.workspaceRoot()
+          ?.nativeElement.querySelector<HTMLElement>('.queue [aria-pressed="true"]')
+          ?.focus(),
+      { injector: this.injector },
+    );
+  }
+
+  protected dismiss(room: InboxRoom, item: InboxItem): void {
+    const next =
+      this.rows().at(this.index() + 1) ??
+      (this.index() ? this.rows().at(this.index() - 1) : undefined);
+    if (room.current) this.attention?.markSeen(item.marks);
+    else this.rooms.markSeen(room.id, item.marks);
+    this.selected.set(next?.key ?? null);
+  }
+
+  protected async submit(): Promise<void> {
+    const row = this.current(),
+      text = this.draft().trim(),
+      line = this.lines().at(0),
+      option = this.picked();
+    if (!row || !this.plane || !row.room.current || this.pending()) return;
+    const draftKey = this.draftKey(),
+      submitted = this.draft();
+    const decision = row.item.ballot;
+    if (decision && (decision.multiSelect || !decision.options.some((o) => o.id === option)))
+      return;
+    const call =
+      decision && option
+        ? { kind: 'vote' as const, decision, optionId: option, comment: text }
+        : line && text
+          ? {
+              kind: 'send' as const,
+              text,
+              replyTo: line.id,
+              threadId: line.threadId,
+              topicTag: line.topicTag,
+            }
+          : null;
+    if (!call) return;
+    this.pending.set(true);
+    this.failed.set(false);
+    try {
+      await this.plane.session(row.room.id, call);
+      if (draftKey && this.drafts.readInbox(draftKey) === submitted)
+        this.drafts.saveInbox(draftKey, '');
+      if (this.current()?.key === row.key) {
+        this.draft.set('');
+        this.dismiss(row.room, row.item);
+      }
+    } catch {
+      if (this.current()?.key === row.key) this.failed.set(true);
+    } finally {
+      this.pending.set(false);
+    }
+  }
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
 
   constructor() {
     // On the page: focus goes into the panel, so Escape and the arrow keys work at once.
     afterNextRender(
       () => {
+        this.workspaceRoot()?.nativeElement.focus({ preventScroll: true });
         this.panel()?.nativeElement.focus({ preventScroll: true });
       },
       { injector: this.injector },
@@ -147,6 +478,12 @@ export class InboxPanel {
         item: {
           key: `decision:${d.key}`,
           kind: 'decision',
+          subject: d.question,
+          at: d.createdAt,
+          authorId: d.createdBy,
+          body: d.context,
+          ballot: d,
+          choices: d.options.map((o) => ({ label: o.label, n: d.tally.tally[o.id] ?? 0 })),
           icon: 'vote',
           title: this.copy.format(t.vote, { question: d.question }),
           detail: t.voteDetail,
@@ -154,7 +491,7 @@ export class InboxPanel {
           run: () => {
             this.openDecision.emit(d.key);
           },
-          marks: [],
+          marks: this.workspace() ? ['decision:' + d.key] : [],
           target: null,
         },
       });
@@ -169,6 +506,10 @@ export class InboxPanel {
         item: {
           key: `task:${task.id}`,
           kind: 'task',
+          subject: task.title,
+          body: task.notes,
+          at: Date.parse(finish.at),
+          authorId: finish.by,
           icon: 'check',
           title: this.copy.format(t.review, { title: task.title }),
           detail: this.copy.format(t.reviewDetail, { name: nameOf(finish.by) }),
@@ -177,7 +518,7 @@ export class InboxPanel {
             store.markSeen([taskMark(task)]);
             this.openTask.emit(task.id);
           },
-          marks: [],
+          marks: [taskMark(task)],
           target: null,
         },
       });
@@ -267,7 +608,7 @@ export class InboxPanel {
       item.run();
       return;
     }
-    this.rooms.markSeen(roomId, item.marks);
+    if (item.kind !== 'decision') this.rooms.markSeen(roomId, item.marks);
     if (item.target) this.rooms.requestOpen(item.target);
   }
 
@@ -306,6 +647,10 @@ export class InboxPanel {
       m.how === 'needs-human' ? t.needsInput : m.how === 'mention' ? t.mention : t.reply;
     return {
       key: `message:${m.id}`,
+      messageId: m.id,
+      author: name,
+      authorId: m.memberId,
+      at: m.at,
       kind: m.how === 'needs-human' ? 'needs-input' : m.how,
       icon: m.how === 'needs-human' ? 'alert' : m.how === 'mention' ? 'at' : 'reply',
       title: this.copy.format(template, { name }),
@@ -316,7 +661,7 @@ export class InboxPanel {
         if (m.threadId) this.openThread.emit(m.threadId);
         else this.openMessage.emit(m.id);
       },
-      marks: [],
+      marks: [messageMark(m.id)],
       target: null,
     };
   }
@@ -329,12 +674,17 @@ export class InboxPanel {
       return {
         key: `decision:${d.key}`,
         kind: 'decision',
+        author: d.name,
+        subject: d.question,
+        body: d.context,
+        choices: d.choices,
+        at: d.at,
         icon: 'vote',
         title: this.copy.format(t.vote, { question: d.question }),
         detail: t.voteDetail,
         time,
         run: null,
-        marks: [],
+        marks: this.workspace() ? ['decision:' + d.key] : [],
         target: { roomId, kind: 'decision', key: d.key },
       };
     }
@@ -343,6 +693,11 @@ export class InboxPanel {
       return {
         key: `task:${d.id}`,
         kind: 'task',
+        author: name,
+        authorId: d.memberId,
+        subject: d.title,
+        body: d.notes,
+        at: d.at,
         icon: 'check',
         title: this.copy.format(t.review, { title: d.title }),
         detail: this.copy.format(t.reviewDetail, { name }),
@@ -356,6 +711,10 @@ export class InboxPanel {
       d.how === 'needs-human' ? t.needsInput : d.how === 'mention' ? t.mention : t.reply;
     return {
       key: `message:${d.id}`,
+      messageId: d.id,
+      author: name,
+      authorId: d.memberId,
+      at: d.at,
       kind: d.how === 'needs-human' ? 'needs-input' : d.how,
       icon: d.how === 'needs-human' ? 'alert' : d.how === 'mention' ? 'at' : 'reply',
       title: this.copy.format(template, { name }),

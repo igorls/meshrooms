@@ -370,6 +370,8 @@ export const DEFAULT_MAX_AGENT_WAKES_PER_HOUR = 30;
 
 export type RunResult = { at: number; durationMs: number; exitCode: number | null; timedOut?: boolean; progress: boolean; replied: boolean;
   sessionId?: string; denied?: string[]; error?: string; busy?: boolean; tools?: string[]; coordination?: string;
+  /** A busy Codex thread was left alone. The result belongs to the ephemeral room wake. */
+  codexRoomOnly?: true;
   /** What became of a needs-owner signal the wake raised. */
   needsOwner?: NeedsOwnerOutcome };
 export type WatchState = {
@@ -588,7 +590,7 @@ export type Invocation = { file: string; args: string[]; stdin?: string; cwd?: s
 /** A path to keep a wake from reading, and whether it is a folder. */
 export type ReadDeny = { path: string; dir: boolean };
 /** What a wake is kept from reading, and how Codex's profile builds on the operator's own. Computed before every wake. */
-export type WakeContext = { denyRead: ReadDeny[]; codexExtends?: string; codexMcpServers?: string[]; codexEnvGlobs?: string[] };
+export type WakeContext = { codexRoomOnly?: boolean; denyRead: ReadDeny[]; codexExtends?: string; codexMcpServers?: string[]; codexEnvGlobs?: string[] };
 /** Codex features a wake never gets: acting outside the sandbox (computer and browser use), plugins, apps, subagents, images. */
 export const CODEX_DISABLED = ['computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access', 'in_app_browser', 'plugins', 'remote_plugin', 'apps',
   'image_generation', 'multi_agent'];
@@ -799,7 +801,10 @@ export function harnessInvocation(config: WatchConfig, prompt: string, promptFil
     const tomlKey = (id: string) => /^[A-Za-z0-9_-]+$/.test(id) ? id : JSON.stringify(id);
     const filesystem: [string, string][] = [...context.denyRead.map(d => [d.path, 'deny'] as [string, string]), ...(context.codexEnvGlobs ?? []).map(glob => [glob, 'deny'] as [string, string]),
       ...WAKE_WRITABLE.map(sub => [join(config.roomDir, sub), 'write'] as [string, string])];
-    return { file, stdin: prompt, args: [...prefix, 'exec', 'resume', ...(config.session ? [config.session] : ['--last']), '--skip-git-repo-check',
+    // Keep the two launches on exactly the same permission profile. The fallback never
+    // resumes --last, forks the private transcript or leaves a new thread in the session list.
+    const target = context.codexRoomOnly ? ['--ephemeral'] : ['resume', config.session ?? '--last'];
+    return { file, stdin: prompt, args: [...prefix, 'exec', ...target, '--skip-git-repo-check',
       '-c', `default_permissions="${CODEX_PROFILE}"`, '-c', `permissions.${CODEX_PROFILE}.extends=${JSON.stringify(context.codexExtends ?? ':read-only')}`,
       '-c', `permissions.${CODEX_PROFILE}.filesystem=${tomlPaths(filesystem)}`, '-c', `permissions.${CODEX_PROFILE}.network.enabled=false`,
       '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
@@ -926,7 +931,7 @@ export function hermesToolsProblem(listing: string, expected: readonly string[] 
 }
 
 /** What a finished run printed that the watcher records: the session it ran in, and tool calls the harness refused. */
-export function readHarnessOutput(harness: Harness, stdout: string, stderr: string, exitCode: number | null = 0, serverName: string = HERMES_TOOLSET, toolsSeen: string[] = [], vfsEnabled = DEFAULT_VFS_ENABLED): { sessionId?: string; denied?: string[]; error?: string; summary?: string; busy?: boolean; tools?: string[]; confinementBroken?: boolean; approvalWall?: boolean; coordination?: string } {
+export function readHarnessOutput(harness: Harness, stdout: string, stderr: string, exitCode: number | null = 0, serverName: string = HERMES_TOOLSET, toolsSeen: string[] = [], vfsEnabled = DEFAULT_VFS_ENABLED): { sessionId?: string; denied?: string[]; error?: string; summary?: string; busy?: boolean; codexBusyThread?: string; tools?: string[]; confinementBroken?: boolean; approvalWall?: boolean; coordination?: string } {
   const summary = (text: string) => text.trim() ? { summary: text.trim().replace(/\s+/g, ' ').slice(-500) } : {};
   // The harness's session-ownership records are broken (Hermes raises ActiveSessionRegistryError): a coordination
   // failure, which fails closed (watchLoop halts) rather than being retried as a busy session. Only its own error line on
@@ -1085,7 +1090,17 @@ export function readHarnessOutput(harness: Harness, stdout: string, stderr: stri
   // An exec command reports a session held elsewhere the same way: a line on stderr that is SESSION_NOT_OWNED (or starts
   // with it), and a failed exit.
   const busy = exitCode !== 0 && (harness === 'exec' ? stderr.split('\n').some(l => /^(?:hermes-refusal-reason:\s*)?SESSION_NOT_OWNED\b/.test(l.trim())) : /already has an active writer/.test(stderr));
-  return { ...(sessionId ? { sessionId } : {}), ...(error ? { error: error.slice(0, 300) } : {}), ...(busy ? { busy } : {}), ...summary(stdout) };
+  // Only the CLI's startup refusal for the pinned thread may trigger a second launch.
+  // A generic busy signal, a started turn, tool output or an error quoted by a model cannot.
+  let codexBusyThread: string | undefined;
+  if (harness === 'codex' && busy && exitCode === 1 && !stdout && !sessionId && !toolsSeen.length && stderr.length < 16_000) {
+    const lines = stderr.trim().split(/\r?\n/);
+    const id = /^(?:Error|ERROR): thread\/resume: (?:thread\/resume failed: )?thread ([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}) already has an active writer(?: \(code -32600\))?$/.exec(lines.pop()!)?.[1];
+    if (id && lines.every(line => /^\S+ ERROR codex_core::session(?:::session)?: /.test(line)
+      && line.endsWith('thread-store conflict: thread ' + id + ' already has an active writer'))) codexBusyThread = id;
+  }
+  return { ...(sessionId ? { sessionId } : {}), ...(error ? { error: error.slice(0, 300) } : {}), ...(busy ? { busy } : {}),
+    ...(codexBusyThread ? { codexBusyThread } : {}), ...summary(stdout) };
 }
 
 /**
@@ -1910,7 +1925,7 @@ export type WatchDeps = {
    */
   answered?(items: WorkItem[], since: number): string[];
   /** One harness run; `onStart` receives its pid as soon as it runs. `offer`: what it is offered, and what is already answered. */
-  run(onStart: (pid: number, identity?: RunIdentity) => void, offer?: { items: WorkItem[]; answered: string[] }): Promise<RunOutcome>;
+  run(onStart: (pid: number, identity?: RunIdentity) => void, offer?: { items: WorkItem[]; answered: string[] }, codexRoomOnly?: { timeoutMs: number }): Promise<RunOutcome>;
   /** Starts the bridge's runner if it isn't running, so room messages keep arriving. */
   /** `pauseSince` and `pausedBetween` exclude detected host pauses from stuck/stale checks without forgiving hung time. */
   ensureRunner(pauseSince?: number, pausedBetween?: PausedBetween): Promise<unknown>;
@@ -1951,6 +1966,8 @@ export type WatchDeps = {
   needsOwner?: NeedsOwnerDeps;
 };
 export type RunOutcome = { exitCode: number | null; timedOut?: boolean; sessionId?: string; denied?: string[]; error?: string; busy?: boolean;
+  /** The specific Codex thread refused before a turn began, as identified by readHarnessOutput. */
+  codexBusyThread?: string;
   /** The wake reached outside the room (a stray tool) or hit an approval wall. HARD: pauses, never retried. */
   confinementBroken?: boolean; approvalWall?: boolean;
   /** The wake did not run: its operating-system confinement no longer holds (why). HARD, like a breach: bind again. */
@@ -1981,7 +1998,7 @@ export const HALTED_NOTE = 'wakeup halted: needs its operator';
  * answered ones are named in the prompt to skip, and a reply carries a request id fixed per message (replyRequestId),
  * so a retried reply is never sent twice. Past that budget an item stays in `obligations`, flagged, never dropped.
  */
-export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'maxAgentWakesPerHour' | 'harness' | 'generation'> & Partial<Pick<WatchConfig, 'needsOwner'>>, deps: WatchDeps, timing = WATCH_TIMING): Promise<'stopped'> {
+export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'maxAgentWakesPerHour' | 'harness' | 'generation'> & Partial<Pick<WatchConfig, 'needsOwner' | 'session' | 'codexDelivery'>>, deps: WatchDeps, timing = WATCH_TIMING): Promise<'stopped'> {
   const stopped = () => !!deps.stopped?.();
   const pauses = createPauseGrace();
   /** The sleep this loop asked for, compared against monotonic time so local stalls are not read as host pauses. */
@@ -2221,7 +2238,26 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
       void deps.ensureRunner(pauses.since(0, now), pauses.pausedBetween).catch(error => deps.log(`runner: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { checking = false; });
     }, timing.heartbeatMs);
     let outcome: RunOutcome;
-    try { const answered = deps.answered?.(items, since) ?? []; outcome = await deps.run((pid, identity) => { state.activeRun = { pid, startedAt: started, ...identity }; save(); claim.started(pid); deps.live?.started(pid); }, { items, answered }); }
+    let codexRoomOnly = false;
+    try {
+      const offer = { items, answered: deps.answered?.(items, since) ?? [] };
+      const onStart: Parameters<WatchDeps['run']>[0] = (pid, identity) => {
+        state.activeRun = { pid, startedAt: started, ...identity }; save(); claim.started(pid); deps.live?.started(pid);
+      };
+      outcome = await deps.run(onStart, offer);
+      // The app owns the thread but no turn began. Keep the same live lease, session
+      // claim, offer, deadline and wake budget. No retries inside the second launch.
+      const remaining = timing.runTimeoutMs - Math.max(0, deps.now() - started);
+      if (config.harness === 'codex' && config.codexDelivery !== 'desktop' && config.session
+        && outcome.codexBusyThread === config.session.toLowerCase() && outcome.busy && outcome.exitCode === 1
+        && !outcome.timedOut && !outcome.confinementDrift && !outcome.confinementBroken && !outcome.approvalWall
+        && !outcome.coordination && !outcome.needsOwner && remaining > 0 && !stopped() && !deps.fenced?.()
+        && deps.cursor() === before && deps.ownActions() === acted && deps.peek().work) {
+        codexRoomOnly = true;
+        deps.log('Codex refused the pinned thread before starting. Using one sandboxed room-only wake.');
+        outcome = await deps.run(onStart, offer, { timeoutMs: remaining });
+      }
+    }
     catch (error) { outcome = { exitCode: null, error: error instanceof Error ? error.message : String(error) }; }
     finally { clearInterval(ticking); deps.live?.end(); }
     // A runner that stopped during the run is repaired now, not a minute later.
@@ -2243,7 +2279,7 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
       return 'stopped';
     }
     state.activeRun = undefined;
-    state.lastResult = { at: ended, durationMs: ended - started, exitCode: outcome.exitCode, ...(outcome.timedOut ? { timedOut: true } : {}), progress, replied: handled,
+    state.lastResult = { at: ended, durationMs: ended - started, exitCode: outcome.exitCode, ...(codexRoomOnly ? { codexRoomOnly: true } : {}), ...(outcome.timedOut ? { timedOut: true } : {}), progress, replied: handled,
       ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}), ...(outcome.denied?.length ? { denied: outcome.denied } : {}), ...(outcome.error ? { error: outcome.error } : {}),
       ...(outcome.busy ? { busy: true } : {}), ...(outcome.coordination ? { coordination: outcome.coordination } : {}) };
     // What the live session's next listen learns about this run: facts the bridge itself knows, never the harness's own
@@ -2264,7 +2300,7 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
       state.offer = undefined;
       state.busy = true; state.backoffUntil = ended + timing.busyRetryMs; save();
       note(BUSY_NOTE);
-      deps.log(`the session is open elsewhere (${config.harness === 'hermes' ? 'the operator has it open in a window or the TUI' : 'in the Codex app, switch to another thread'}); trying again in ${Math.round(timing.busyRetryMs / 60_000)} min`);
+      deps.log(`the session is open elsewhere (${config.harness}); trying again in ${Math.round(timing.busyRetryMs / 60_000)} min`);
       continue;
     }
     state.busy = false;

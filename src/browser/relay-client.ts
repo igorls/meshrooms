@@ -400,6 +400,13 @@ export class RelayClient {
     return this.fileInFlightBytes + (this.httpsInFlight?.find(b => b.item.lane === 'file')?.wireBytes ?? 0);
   }
 
+  /** In-flight plus queued file-lane bytes, for `FileTransfers` backpressure (`bufferedAmount`). */
+  get currentFileBufferedBytes(): number {
+    let queued = 0;
+    for (const item of this.fileQueue) queued += item.wireBytes ?? 64 * 1024;
+    return this.currentFileInFlightBytes + queued;
+  }
+
   /**
    * Asks the service to push this room's status over the socket, as the lobby session `session` (the one this device
    * polls status as), from signal cursor `cursor` in `epoch`. Kept across reconnects; sent once the socket is ready.

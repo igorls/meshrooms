@@ -7,6 +7,7 @@
  * Opening a message or a task from the strip marks it seen on this device, and Clear marks all of it seen (decisions
  * included); voting clears a decision anywhere.
  */
+import { readableMessage } from '../message-display';
 import { mentionedIds, type Task } from '../collab';
 import type { Participant } from '../room';
 import { voteOptionIds, type Decision } from './decisions';
@@ -151,9 +152,9 @@ export function markSeen(roomId: string, current: ReadonlySet<string>, marks: st
  * time and drops what this device has marked seen (`digestNow`), so a digest stays right while only time passes.
  */
 export type DigestMessage = { kind: 'message'; id: string; memberId: string; name: string; how: ForYou['how']; at: number; threadId?: string; topicTag?: string; excerpt?: string };
-export type DigestDecision = { kind: 'decision'; key: string; question: string; at: number; closesAt: number | null; topicTag?: string };
+export type DigestDecision = { name?: string; context?: string; choices?: { label: string; n: number }[]; kind: 'decision'; key: string; question: string; at: number; closesAt: number | null; topicTag?: string };
 /** `mark` is the task's seen mark (it names the finish), `name` who finished it. */
-export type DigestTask = { kind: 'task'; id: string; title: string; mark: string; memberId: string; name: string; at: number; topicTag?: string };
+export type DigestTask = { notes?: string; kind: 'task'; id: string; title: string; mark: string; memberId: string; name: string; at: number; topicTag?: string };
 export type DigestItem = DigestMessage | DigestDecision | DigestTask;
 export type AttentionDigest = { memberId: string; items: DigestItem[] };
 export type DigestInput = Viewer & {
@@ -169,7 +170,7 @@ const EXCERPT_MAX = 160, FORMER = '';
 
 /** A message's opening on one line: enough to recognise it in a list. */
 export function excerptOf(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim();
+  const line = readableMessage(text).replace(/\s+/g, ' ').trim();
   return line.length > EXCERPT_MAX ? `${line.slice(0, EXCERPT_MAX - 1).trimEnd()}…` : line;
 }
 
@@ -185,11 +186,13 @@ export function digestOf(input: DigestInput, now: number): AttentionDigest {
       ...(m.threadId ? { threadId: m.threadId } : {}), ...(full?.topicTag ? { topicTag: full.topicTag } : {}), ...(excerpt ? { excerpt } : {}) };
   });
   const decisions: DigestDecision[] = a.decisions.slice(0, DIGEST_MAX_EACH).map(d => ({
-    kind: 'decision', key: d.key, question: d.question, at: d.createdAt, closesAt: d.closesAt, ...(d.topicTag ? { topicTag: d.topicTag } : {}),
+    kind: 'decision', key: d.key, question: d.question,
+    name: nameOf(d.createdBy), context: d.context.slice(0, 2048),
+    choices: d.options.map(o => ({ label: o.label, n: d.tally.tally[o.id] ?? 0 })), at: d.createdAt, closesAt: d.closesAt, ...(d.topicTag ? { topicTag: d.topicTag } : {}),
   }));
   const tasks: DigestTask[] = a.tasks.slice(-DIGEST_MAX_EACH).map(t => {
     const finish = finishOf(t);
-    return { kind: 'task', id: t.id, title: t.title, mark: taskMark(t), memberId: finish.by, name: nameOf(finish.by), at: Date.parse(finish.at),
+    return { kind: 'task', id: t.id, title: t.title, notes: t.notes.slice(0, 2048), mark: taskMark(t), memberId: finish.by, name: nameOf(finish.by), at: Date.parse(finish.at),
       ...(t.topicTag ? { topicTag: t.topicTag } : {}) };
   });
   return { memberId: input.memberId, items: [...messages, ...decisions, ...tasks] };
@@ -221,7 +224,9 @@ export function isDigest(value: unknown): value is AttentionDigest {
   return d.items.every((i: DigestItem | null) => {
     if (!i || typeof i !== 'object' || !time(i.at) || !optStr(i.topicTag)) return false;
     if (i.kind === 'message') return str(i.id, 100) && str(i.memberId, 100) && str(i.name, 200) && (i.how === 'mention' || i.how === 'reply' || i.how === 'needs-human') && optStr(i.threadId) && optStr(i.excerpt);
-    if (i.kind === 'decision') return str(i.key, 200) && str(i.question) && (i.closesAt === null || time(i.closesAt));
-    return i.kind === 'task' && str(i.id, 100) && str(i.title) && str(i.mark, 200) && str(i.memberId, 100) && str(i.name, 200);
+    if (i.kind === 'decision') return optStr(i.name) && (i.context === undefined || str(i.context, 2048))
+      && (i.choices === undefined || (Array.isArray(i.choices) && i.choices.length <= 100 && i.choices.every(c => c && str(c.label) && Number.isSafeInteger(c.n) && c.n >= 0)))
+      && str(i.key, 200) && str(i.question) && (i.closesAt === null || time(i.closesAt));
+    return i.kind === 'task' && (i.notes === undefined || str(i.notes, 2048)) && str(i.id, 100) && str(i.title) && str(i.mark, 200) && str(i.memberId, 100) && str(i.name, 200);
   });
 }

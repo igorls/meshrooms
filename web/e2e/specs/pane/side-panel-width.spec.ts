@@ -67,6 +67,13 @@ test.describe('One side panel width @F22 @F24', () => {
       await open(page, panel);
       await expect(handle).toHaveAttribute('aria-controls', panel.id);
       await expect(handle).toHaveAttribute('aria-label', 'Resize the side panel');
+      // The scroll thumb owns the last pixels of the conversation, even when drawn as an overlay.
+      const gap = await handle.evaluate(el => {
+        const chat = document.querySelector('.mr-room-workspace__conversation')!.getBoundingClientRect();
+        const grip = el.getBoundingClientRect();
+        return Math.max(grip.left - chat.right, chat.left - grip.right);
+      });
+      expect(gap).toBeGreaterThanOrEqual(4);
       seen.push(await widths(page, panel));
     }
     for (const w of seen) {

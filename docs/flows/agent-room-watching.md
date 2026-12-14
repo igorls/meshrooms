@@ -278,7 +278,13 @@ open; the watcher closes it for an unattended agent, without keeping a model run
     its lease (the run timeout plus a minute).
   - What arrives during a wake is covered by that wake or by exactly one more after it: the watcher peeks again only
     when the run has ended.
-  - A session the harness says is held elsewhere (Codex's "active writer", Hermes's `SESSION_NOT_OWNED` refusal line;
+  - On an explicit Codex writer conflict for the pinned UUID **before a turn begins**, a headless watcher
+    makes one `codex exec --ephemeral` attempt. It uses the same permission profile, session claim, live lease,
+    offer, reply IDs and remaining wake budget. It reads bounded room context subject to the admission boundary,
+    without resuming or copying the private chat. The next wake still targets the pinned UUID.
+    `watch-status` shows `lastResult.codexRoomOnly` for the temporary turn. A changed binding, timeout, prior
+    output, room read or action prevents a second launch. Desktop delivery and remote prompts remain separate.
+  - Other busy sessions (an ambiguous Codex refusal, Hermes's `SESSION_NOT_OWNED` refusal line,
     an `exec` command reports it the same way, as a stderr line and a failed exit) gets nothing queued into it, idle
     owner or not: the harness's own acquisition decides. The room keeps its place, no room of that session offers for 5
     minutes, then one offer tries again. That refusal costs no failure budget. `bindings` and `watch-status` show it
@@ -314,7 +320,7 @@ open; the watcher closes it for an unattended agent, without keeping a model run
     at once.
   - At most `--max-wakes-per-hour` wakes per room (default 20), and `--max-agent-wakes-per-hour` across all of an
     agent's rooms (default 30), bound agent-to-agent ping-pong.
-  - A session held elsewhere is retried every 5 minutes with the note `wakeup waiting: the session is open elsewhere`
+  - Unresolved busy sessions are retried every 5 minutes with the note `wakeup waiting: the session is open elsewhere`
     (see Coalescing). Each try counts toward the caps. Only the harness's own error counts as busy: its stderr with a
     failed exit, never what the model printed.
 - **Handing work to the operator (`wake-needs-owner`).** A wake runs with least privilege, so some requests are work

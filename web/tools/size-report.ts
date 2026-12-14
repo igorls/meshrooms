@@ -24,8 +24,15 @@ export const BUDGETS_GZIP = {
   initialJsCutover: 150 * 1024,
   initialCss: 30 * 1024,
   lazyChunk: 64 * 1024,
+  // KaTeX 0.19.1 is a single on-demand module (75.3 KiB gzip). It must never enter startup JS.
+  lazyMath: 80 * 1024,
   workerChunk: 90 * 1024,
 };
+
+// Angular hashes filenames. Identify the renderer by both its parser and its MathML output.
+function isMathRenderer(bytes: Buffer): boolean {
+  return bytes.includes('KaTeX parse error') && bytes.includes('katex-mathml') && bytes.includes('application/x-tex');
+}
 
 export function analyzeSize(servedDir: string): SizeReport {
   const indexHtml = readFileSync(join(servedDir, 'index.html'), 'utf8');
@@ -40,11 +47,13 @@ export function analyzeSize(servedDir: string): SizeReport {
   }
 
   const entries: SizeEntry[] = [];
+  const mathChunks = new Set<string>();
   for (const name of readdirSync(assetsDir).sort()) {
     const bytes = readFileSync(join(assetsDir, name));
     const gzipBytes = gzipSync(bytes, { level: 9 }).length;
     let kind: SizeEntry['kind'] = 'asset';
     if (name.endsWith('.js')) {
+      if (isMathRenderer(bytes)) mathChunks.add(name);
       if (initialFiles.has(name)) kind = 'initial-js';
       else if (name.startsWith('worker-')) kind = 'worker';
       else kind = 'lazy-js';
@@ -61,6 +70,7 @@ export function analyzeSize(servedDir: string): SizeReport {
   const rawToGzipRatio = initialJsGzip > 0 ? Number((initialJsRaw / initialJsGzip).toFixed(2)) : 0;
 
   const violations: string[] = [];
+  if (mathChunks.size > 1) violations.push('Multiple KaTeX bundles found');
   if (initialJsGzip > BUDGETS_GZIP.initialJsCutover) {
     violations.push(`Initial JS gzip ${initialJsGzip} B exceeds cutover budget ${BUDGETS_GZIP.initialJsCutover} B`);
   }
@@ -71,9 +81,11 @@ export function analyzeSize(servedDir: string): SizeReport {
     if (e.kind === 'worker' && e.gzipBytes > BUDGETS_GZIP.workerChunk) {
       violations.push(`Worker chunk ${e.file} gzip ${e.gzipBytes} B exceeds budget ${BUDGETS_GZIP.workerChunk} B`);
     }
-    if (e.kind === 'lazy-js' && e.gzipBytes > BUDGETS_GZIP.lazyChunk) {
-      // VFS/Docs chunk is 70 KB in M10; for M0a-M9 all lazy chunks are <= 40 KB unless named vfs
-      violations.push(`Lazy chunk ${e.file} gzip ${e.gzipBytes} B exceeds budget ${BUDGETS_GZIP.lazyChunk} B`);
+    const math = mathChunks.has(e.file);
+    if (math && e.kind !== 'lazy-js') violations.push('KaTeX must load on demand');
+    const budget = math ? BUDGETS_GZIP.lazyMath : BUDGETS_GZIP.lazyChunk;
+    if (e.kind === 'lazy-js' && e.gzipBytes > budget) {
+      violations.push(`Lazy chunk ${e.file} gzip ${e.gzipBytes} B exceeds budget ${budget} B`);
     }
   }
 

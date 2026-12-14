@@ -82,6 +82,15 @@ export class RoomsStore {
    * What needs the person in each room that has a digest, right now: inside its window and not marked seen on this
    * device. It is the same list the room's own Needs you strip shows once the room is open.
    */
+  readonly digests = this._digests.asReadonly();
+  readonly completed = computed(() => {
+    this.prefs.attentionSeenRev();
+    const now = this.clock.minute();
+    return Object.fromEntries(Object.entries(this._digests()).map(([id, digest]) => {
+      const pending = new Set(this.needs()[id]);
+      return [id, digestNow(digest, new Set(), now).filter(item => !pending.has(item))];
+    }));
+  });
   readonly needs = computed<Readonly<Record<string, readonly DigestItem[]>>>(() => {
     const now = this.clock.minute();
     this.prefs.attentionSeenRev();

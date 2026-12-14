@@ -4,7 +4,7 @@ export class AgentStripPageObject {
   constructor(private readonly page: Page) {}
 
   root(): Locator {
-    return this.page.locator('mr-agent-strip');
+    return this.page.locator('mr-agent-strip:not(.roster-only)');
   }
 
   cards(): Locator {
@@ -16,7 +16,7 @@ export class AgentStripPageObject {
   }
 
   stackButton(): Locator {
-    return this.root().locator('button.mr-agent-strip__roster');
+    return this.page.locator('mr-agent-strip button.mr-agent-strip__roster').first();
   }
 
   zoomButtons(): Locator {

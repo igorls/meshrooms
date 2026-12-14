@@ -201,8 +201,8 @@
     },
     "mentionAction": "Mencionar",
     "detailsAction": "Detalhes da sala",
-    "hintAgents": "As linhas ligam cada agente à pessoa que o opera. Uma linha âmbar se move de um agente até quem ele está respondendo. Escolha alguém para ver o que está fazendo.",
-    "hintLinks": "As linhas vão de você até cada membro: verde quando seus dispositivos falam diretamente, azul via relay TURN, cinza pelo relay do serviço da sala. Links diretos enviam arquivos sem servidor no meio.",
+    "hintAgents": "Selecione uma pessoa ou um agente para ver os detalhes. As linhas âmbar indicam a quem um agente está respondendo.",
+    "hintLinks": "Selecione alguém para ver a conexão. Conexões diretas transferem arquivos sem passar por um servidor.",
     "kindPerson": "Pessoa",
     "kindHost": "anfitrião",
     "kindDevices": {

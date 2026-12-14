@@ -1,13 +1,18 @@
 import { parseMarkdown } from '@domain/markdown';
-import { firstSentence } from './agent-line';
+import { agentSummary, firstSentence } from './agent-line';
 import { outcomeEvidence, shownCommitShas } from './outcome-card';
 
 describe('firstSentence', () => {
   it('reads the first sentence as plain text, without markdown marks or code', () => {
-    expect(firstSentence('**Fixed:** the build passes now. Details below.')).toBe('Fixed:');
+    expect(firstSentence('**Fixed:** the build passes now. Details below.')).toBe('Fixed: the build passes now.');
     expect(firstSentence('Ran `bun test` and [the suite](https://x.test) passed. Next up')).toBe('Ran bun test and the suite passed.');
     expect(firstSentence('## Plan\n- step one')).toBe('Plan step one');
     expect(firstSentence('```\ncode\n```\nAfter the block.')).toBe('After the block.');
+  });
+
+  it('keeps a short report intact, including the qualification and code identifiers', () => {
+    expect(agentSummary('**48 prompts passed.** Two failed on build_id_v2.')).toBe('48 prompts passed. Two failed on build_id_v2.');
+    expect(agentSummary('**Result:** 48 passed. ' + 'progress '.repeat(80))).toBe('Result: 48 passed.');
   });
 
   it('cuts a long sentence with an ellipsis', () => {

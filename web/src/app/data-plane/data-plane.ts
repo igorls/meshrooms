@@ -50,6 +50,9 @@ export interface DataPlane {
   open(roomId: string, view: TimelineView): Promise<void>;
   close(roomId: string): Promise<void>;
   leave(roomId: string): void;
+  /** Detach the view while retaining an already admitted connection for a room switch. */
+  park?(roomId: string, nextRoomId: string): boolean;
+  clearParked?(): void;
   setForeground?(roomId: string): void;
   forget(roomId: string): Promise<readonly RecentRoom[]>;
   /**
@@ -59,6 +62,14 @@ export interface DataPlane {
   rememberJoined?(roomId: string, status: { readonly memberId?: unknown; readonly title?: unknown }): Promise<boolean>;
   setView(roomId: string, view: TimelineView): void;
   page(roomId: string, req: PageRequest): Promise<PageResult>;
+  /** Subscribe only while the map is visible. Older pages use the source's existing membership checks. */
+  watchRoomMap?(roomId: string, changed: () => void): () => void;
+  inboxLines?(roomId: string, memberId: string, messageId: string, authorId: string, signal: AbortSignal): Promise<readonly import('./protocol.model').InboxLine[]>;
+  roomMap?(roomId: string): {
+    entries: readonly import('./protocol.model').RoomMapEntry[];
+    more: boolean;
+  };
+  loadMapPage?(roomId: string): Promise<void>;
   searchLoaded?(roomId: string, query: string): Promise<readonly FindMatch[]>;
   command<A extends RoomAction>(roomId: string, action: A, payload: PayloadOf<A>): Promise<AnswerOf<A>>;
   session<C extends SessionCall>(roomId: string, call: C): Promise<ResultOf<C>>;

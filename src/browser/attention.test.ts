@@ -219,8 +219,8 @@ describe('a room digest, for a reader that does not hold the room', () => {
       { kind: 'message', id: mention.id, memberId: 'bot', name: 'Helper', how: 'mention', at: mention.at, topicTag: 'design/type', excerpt: '@Alex can you approve the font?' },
       { kind: 'message', id: reply.id, memberId: 'sam', name: 'Sam', how: 'reply', at: reply.at, excerpt: 'nice' },
       { kind: 'message', id: asked.id, memberId: 'bot', name: 'Helper', how: 'needs-human', at: asked.at, threadId: 'task:t-1', excerpt: 'Need approval to deploy' },
-      { kind: 'decision', key: vote.key, question: 'Which font?', at: vote.createdAt, closesAt: null, topicTag: 'design' },
-      { kind: 'task', id: done.id, title: 'Fix the side panel', mark: taskMark(done), memberId: 'bot', name: 'Helper', at: NOW - 60_000 },
+      { kind: 'decision', key: vote.key, question: 'Which font?', name: 'Sam', choices: [], context: '', at: vote.createdAt, closesAt: null, topicTag: 'design' },
+      { kind: 'task', id: done.id, title: 'Fix the side panel', notes: '', mark: taskMark(done), memberId: 'bot', name: 'Helper', at: NOW - 60_000 },
     ]);
     expect(isDigest(JSON.parse(JSON.stringify(digest)))).toBe(true);
   });
@@ -251,6 +251,7 @@ describe('a room digest, for a reader that does not hold the room', () => {
     const digest = digestOf({ memberId: 'me', participants, messages: many, reactions: [], decisions: [], tasks: [] }, NOW);
     expect(digest.items.length).toBe(DIGEST_MAX_EACH);
     expect(digest.items.at(-1)).toMatchObject({ id: many.at(-1)!.id });
+    expect(excerptOf('@Alex \fork/workstation at **\u000727c04d7f**')).toBe('@Alex fork/workstation at **a27c04d7f**');
     expect(excerptOf('x'.repeat(500)).length).toBe(160);
     expect(excerptOf('  a\n\n b  ')).toBe('a b');
     expect(isDigest({ memberId: 'me', items: [{ kind: 'message', id: 'm', memberId: 'sam', name: 'Sam', how: 'shout', at: 1 }] })).toBe(false);

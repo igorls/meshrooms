@@ -91,14 +91,18 @@ export const waitingLabel = (waiting: number) => waiting > 0 ? `${waiting} waiti
 export const badgeText = (unread: number) => unread > 99 ? '99+' : String(unread);
 
 /**
- * Who is waiting to join a room this person hosts: room status lists pending requests to the host only. A companion
- * request confirmed by its owner carries that member's name; one still unconfirmed has only its placeholder.
+ * Who is waiting to join a room this person hosts: room status lists pending requests to the host only. Unlinked
+ * companion requests (not yet confirmed by their owner on an existing device) are omitted until linked so the host is
+ * only notified of actionable requests.
  */
 export function waitingOf(status: Pick<RoomStatus, 'requests' | 'members'> | undefined): Waiting[] {
-  return (status?.requests || []).filter(r => r.state === 'pending').slice(0, MAX_WAITING).map(r => ({
-    id: r.id, kind: r.kind,
-    name: (r.kind === 'companion' ? status?.members?.find(m => m.id === r.linkedMemberId)?.name ?? '' : r.name).slice(0, MAX_NAME),
-  }));
+  return (status?.requests || [])
+    .filter(r => r.state === 'pending' && (r.kind !== 'companion' || Boolean(r.linkedMemberId)))
+    .slice(0, MAX_WAITING)
+    .map(r => ({
+      id: r.id, kind: r.kind,
+      name: (r.kind === 'companion' ? status?.members?.find(m => m.id === r.linkedMemberId)?.name ?? '' : r.name).slice(0, MAX_NAME),
+    }));
 }
 /** The label the desktop app's device carries in a room: pairing.ts APP_DEVICE_LABEL, repeated so counting doesn't load the pairing words. */
 export const APP_LABEL = 'Meshrooms app';

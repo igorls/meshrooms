@@ -347,6 +347,12 @@ export class BackgroundRooms {
     this.foreground = roomId;
     this.poke();
   }
+  private reserved = 0;
+  /** Recently viewed rooms held by the web UI share the background budget. */
+  reserve(count: number) {
+    this.reserved = Math.min(BACKGROUND_ROOMS, Math.max(0, count));
+    this.poke();
+  }
   /** Live peers engine for a room held in the background by this tab. */
   peersFor(roomId: string): BrowserPeers | undefined {
     return this.disposed ? undefined : this.rooms.get(roomId)?.peers();
@@ -415,7 +421,7 @@ export class BackgroundRooms {
     const recent = await read<RecentRoom[]>('recent-rooms') || [];
     const opened = await read<Record<string, number>>('rooms-opened') || {};
     const paused = this.paused();
-    const wanted = new Set(paused || this.disposed ? [] : backgroundRooms(recent, opened, new Set([...shown, ...this.skipped])));
+    const wanted = new Set(paused || this.disposed ? [] : backgroundRooms(recent, opened, new Set([...shown, ...this.skipped]), BACKGROUND_ROOMS - this.reserved));
     this.lastWanted = wanted;
     // A room that ended on its own waits out its backoff before it is started again.
     const due = [...wanted].filter(roomId => !this.restarts.waiting(roomId));

@@ -165,7 +165,7 @@ export class RoomPageObject {
 
   async openMesh(): Promise<void> {
     await this.header().waitFor({ state: 'visible' });
-    const stripBtn = this.page.locator('mr-agent-strip button.mr-agent-strip__roster');
+    const stripBtn = this.page.locator('mr-agent-strip button.mr-agent-strip__roster').first();
     if (await stripBtn.isVisible()) {
       await stripBtn.click();
       return;

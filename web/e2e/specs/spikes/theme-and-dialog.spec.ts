@@ -20,7 +20,7 @@ test.describe('M0a dark mode & compact bottom sheet spike @mobile', () => {
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
       const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-      expect(darkBg).toBe('rgb(17, 25, 38)');
+      expect(darkBg).toBe('rgb(24, 26, 32)');
       expect(await page.evaluate(() => localStorage.getItem('meshrooms:theme'))).toBe('dark');
 
       await expectAccessible(page);

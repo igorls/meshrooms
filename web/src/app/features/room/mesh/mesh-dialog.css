@@ -15,10 +15,10 @@
 .mr-mesh-dialog__head {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-5);
-  padding-block: var(--space-7) var(--space-2);
+  padding-block: var(--space-7) var(--space-5);
   padding-inline: var(--space-7);
 }
 
@@ -50,7 +50,7 @@
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-mesh-dialog__head {
-    padding-block: var(--space-6) var(--space-1);
+    padding-block: var(--space-6) var(--space-5);
     padding-inline: var(--space-6);
   }
 
@@ -66,3 +66,10 @@
     min-block-size: min(76dvh, calc(var(--vvh, 100dvh) - var(--space-9)));
   }
 }
+
+.mr-dialog-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.mr-dialog-title svg { color: var(--color-accent-ink); }

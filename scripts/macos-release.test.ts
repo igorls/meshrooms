@@ -43,8 +43,8 @@ if (command === 'uname') {
     process.exit(result.status ?? 94);
   } else if (args[0] === 'install' && args[1] === '--frozen-lockfile') {
     // No dependency installation in component tests.
-  } else if (args[0] === 'run' && args[1] === 'build:bridge') {
-    // No compilation in component tests.
+  } else if (args[0] === 'run' && (args[1] === 'web:install' || args[1] === 'build:bridge')) {
+    // No web dependency installation or compilation in component tests.
   } else if (args[0] === 'run' && args[1] === 'scripts/package-runtime.ts') {
     const out = args[args.indexOf('--out') + 1];
     cpSync(process.env.CONTRACT_SEED!, out, { recursive: true });

@@ -265,7 +265,7 @@ function isMessagePacket(packet: unknown, roomId: string): packet is SavedMessag
   if (!validateThreadFields({ id: b.id, threadId: b.threadId, surface: b.surface })) return false;
   return b.topicTag === undefined || isValidTopicTag(b.topicTag);
 }
-function isSavedMessage(value: unknown, roomId: string): value is SavedMessage {
+export function isSavedMessage(value: unknown, roomId: string): value is SavedMessage {
   if (!isPlainObject(value) || !isMessagePacket(value.packet, roomId)) return false;
   const b = value.packet.body;
   if (value.conflict !== undefined && (!isMessagePacket(value.conflict, roomId)
@@ -1041,6 +1041,7 @@ export class BrowserPeers {
     if (relayOptions?.topicCurationChanged) this.topicCurationChanged = relayOptions.topicCurationChanged;
     this.files = new FileTransfers({
       roomId,
+      relayPeer: id => Boolean(this.relayClient?.isConnected() && this.verifiedRoster && this.trust.has(id)),
       referenced: (sha, peer) => {
         if (!peer) return this.refs.get(sha) ?? this.manifestRef(sha);
         if (this.lite) {
@@ -1426,7 +1427,7 @@ export class BrowserPeers {
     const self = this;
     return {
       get readyState() { return self.relayClient?.isConnected() ? 'open' : 'closed'; },
-      get bufferedAmount() { return self.relayClient?.currentFileInFlightBytes ?? 0; },
+      get bufferedAmount() { return self.relayClient?.currentFileBufferedBytes ?? 0; },
       send(data: string) {
         try {
           const parsed = JSON.parse(data);
@@ -4229,7 +4230,8 @@ export class BrowserPeers {
         this.canvasCapablePeers.delete(id);
         this.passiveCanvasPeers.delete(id);
         this.canvasHook?.onPeerDisconnected?.(id);
-        this.files.closed(id);
+        if (this.relayClient?.isConnected() && this.trust.has(id)) this.files.resetChannel(id);
+        else this.files.closed(id);
         this.forget(id);
       }
       this.notify();
@@ -4257,8 +4259,14 @@ export class BrowserPeers {
     channel.onclose = () => {
       if (this.peers.get(id) === peer && peer.fileChannel === channel) {
         peer.fileChannel = undefined;
-        this.files.closed(id);
-        if (peer.channel?.readyState === 'open') this.files.opened(id);
+        if (peer.channel?.readyState === 'open') {
+          this.files.resetChannel(id);
+          this.files.opened(id);
+        } else if (this.relayClient?.isConnected() && this.trust.has(id)) {
+          this.files.resetChannel(id);
+        } else {
+          this.files.closed(id);
+        }
       }
     };
     channel.onmessage = event => {
@@ -4321,7 +4329,8 @@ export class BrowserPeers {
       this.canvasCapablePeers.delete(id);
       this.passiveCanvasPeers.delete(id);
       this.canvasHook?.onPeerDisconnected?.(id);
-      this.files.closed(id);
+      if (this.relayClient?.isConnected() && this.trust.has(id)) this.files.resetChannel(id);
+      else this.files.closed(id);
       this.direct.closed(id);
       this.forget(id);
     }
@@ -5139,6 +5148,7 @@ export class BrowserPeers {
             this.syncHistoryViaRelay();
             this.syncVfsViaRelay();
             this.drainVfsRelayQueue();
+            this.files.relayReady();
             if (this.lite && this.status && !this.stopped) {
               if (state === 'https') {
                 if (this.liteWssProbeTimer) { clearTimeout(this.liteWssProbeTimer); this.liteWssProbeTimer = undefined; }
@@ -5151,6 +5161,8 @@ export class BrowserPeers {
               }
             }
             this.notify();
+          } else if (state === 'disconnected') {
+            this.files.relayClosed();
           }
         },
         onAccepted: id => {

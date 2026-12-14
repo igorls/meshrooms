@@ -97,7 +97,7 @@
 @media (min-width: 1151px) {
   .mr-room-workspace > :is(mr-side-pane, mr-task-board, mr-canvas-panel)[hidden],
   .mr-room-workspace > :is(mr-decision-list, mr-documents-panel) > aside[hidden] {
-    inline-size: clamp(300px, var(--board-width, 380px), min(70vw, calc(100% - 360px)));
+    inline-size: var(--room-panel-width);
   }
 
   .mr-room-workspace > mr-side-pane[hidden] {

@@ -55,6 +55,21 @@ describe('div[mrMarkdown] (M2 all 15 render cases)', () => {
     return { fixture, harness, hostEl, render };
   }
 
+  it('renders local math, preserves literal code, and falls back safely on invalid input', async () => {
+    const { render } = await setup();
+    const el = await render(
+      'Fluxo $\\mathbf{u}=-\\frac{1}{\\mu}\\mathbf{K}\\nabla P$ and \x60$x$\x60\n\n$$x^2$$',
+    );
+    await expect.poll(() => el.querySelectorAll('math').length).toBe(2);
+    expect(el.querySelector('mfrac')).not.toBeNull();
+    expect(el.querySelector('.is-display math')).not.toBeNull();
+    expect(el.querySelector('code')?.textContent).toBe('$x$');
+    await render('$\\invalidcommand{a}$ and $\\href{https://example.org}{unsafe}$');
+    await expect.poll(() => el.querySelectorAll('math').length).toBe(1);
+    expect(el.textContent).toContain('$\\invalidcommand{a}$');
+    expect(el.querySelector('a, [href], img')).toBeNull();
+  });
+
   it('1. renders inline emphasis, code, line breaks, and p.md-heading', async () => {
     const { render, harness } = await setup();
 

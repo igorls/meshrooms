@@ -24,6 +24,7 @@
     "e2e:i18n": "playwright test --project=chromium-ptbr && bun run e2e:visual -- --project=visual-pseudo"
   },
   "dependencies": {
+    "@angular-translation-service/core": "file:./vendor/angular-translation-service-core-0.4.0.tgz",
     "@angular/aria": "22.3.0",
     "@angular/cdk": "22.3.0",
     "@angular/common": "^22.3.0",
@@ -32,9 +33,9 @@
     "@angular/forms": "^22.3.0",
     "@angular/platform-browser": "^22.3.0",
     "@angular/router": "^22.3.0",
-    "@angular-translation-service/core": "file:./vendor/angular-translation-service-core-0.4.0.tgz",
     "@fontsource-variable/manrope": "^5.3.0",
     "@tanstack/angular-virtual": "^6.1.14",
+    "katex": "0.19.1",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0"
   },

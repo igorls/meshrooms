@@ -17,6 +17,9 @@
       <kbd class="mr-room-nav__kbd mr-room-nav__reveal" aria-hidden="true">{{ shortcutLabel() }}</kbd>
     }
   </button>
+  @if (inboxRail()) {
+    <ng-container [ngTemplateOutlet]="inboxRail()" />
+  }
 
   <button
     type="button"
@@ -98,7 +101,8 @@
   <div class="mr-room-nav__heading-row mr-room-nav__reveal">
     <h2 class="mr-room-nav__heading">
       <span>{{ text().shell.yourRooms }}</span>
-      @if (attentionCount() > 0) {
+      <!-- The workspace Inbox already counts individual requests across all rooms. -->
+      @if (!inboxRail() && attentionCount() > 0) {
         <span
           class="mr-room-nav__heading-count mr-tabular"
           [mrTooltip]="tips().needsYouTip"
@@ -235,6 +239,7 @@
   @if (fullPageRooms) {
     <a
       class="mr-room-nav__item mr-room-nav__room mr-focus-ring"
+      (click)="roomSelected.emit()"
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [href]="'/r/' + room.id"
@@ -250,6 +255,7 @@
   } @else {
     <a
       class="mr-room-nav__item mr-room-nav__room mr-focus-ring"
+      (click)="roomSelected.emit()"
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [routerLink]="['/r', room.id]"

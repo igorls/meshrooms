@@ -28,12 +28,14 @@ import { WakeConnector } from './wake-connector';
 import {
   BrowserAgent,
   ROSTER_REFRESH_MS,
+  attachmentBrowser,
   buildNextHostRoster,
   computeRelayWakeMeta,
   relayListenOnce,
   relaySendOnce,
   relayWakeRegister,
   runBridge,
+  sendBrowser,
   CONNECTING_POLL_MS,
 } from '../browser-agent';
 import { ROSTER_MAX_AHEAD_MS, ROSTER_STALE_MS } from '../../src/browser/roster-trust';
@@ -2400,3 +2402,83 @@ test('a maximum-size three-byte UTF-8 message (4,000 CJK chars, four attachments
   expect((await readBot2SealedMessages()).filter(m => m.id === bridgeMaxId)).toHaveLength(1);
   expect(countInboxFor(stack.relayDbPath, roomId, bot2Entry.id)).toBe(0);
 }, 45_000);
+
+test('Issue #475: attachment download succeeds strictly over RelayClient when WebRTC never opens', async () => {
+  const stack = startTestStack();
+  const { host, agent } = await setupRoomWithAgents(stack, 'RelayAttachBot');
+
+  // Stub RTCPeerConnection that stays stuck in `checking` and never opens any WebRTC DataChannel.
+  const stuckPeerConnection = (() => ({
+    connectionState: 'connecting',
+    iceConnectionState: 'checking',
+    iceGatheringState: 'complete',
+    localDescription: { type: 'offer', sdp: 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n' },
+    createDataChannel: () => ({
+      label: 'meshrooms',
+      readyState: 'connecting',
+      bufferedAmount: 0,
+      bufferedAmountLowThreshold: 0,
+      send() {},
+      close() {},
+      stateChanged: { subscribe() {} },
+      onMessage: { subscribe() {} },
+      bufferedAmountLow: { subscribe() {} },
+    }),
+    createOffer: async () => ({ type: 'offer', sdp: 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n' }),
+    createAnswer: async () => ({ type: 'answer', sdp: 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n' }),
+    setLocalDescription: async () => {},
+    setRemoteDescription: async () => {},
+    addIceCandidate: async () => {},
+    close() {},
+    onDataChannel: { subscribe() {} },
+    connectionStateChange: { subscribe() {} },
+    iceConnectionStateChange: { subscribe() {} },
+    onIceCandidate: { subscribe() {} },
+  })) as unknown as NonNullable<NonNullable<Parameters<typeof runBridge>[2]>['createPeerConnection']>;
+
+  const controller = new AbortController();
+  const hostRunner = runBridge(host, () => {}, {
+    signal: controller.signal,
+    vfsEnabled: false,
+    pause: ms => Bun.sleep(Math.min(ms, 40)),
+    createPeerConnection: stuckPeerConnection,
+  }).catch(() => undefined);
+  const agentRunner = runBridge(agent, () => {}, {
+    signal: controller.signal,
+    vfsEnabled: false,
+    pause: ms => Bun.sleep(Math.min(ms, 40)),
+    createPeerConnection: stuckPeerConnection,
+  }).catch(() => undefined);
+  cleanups.push(async () => {
+    controller.abort();
+    await Promise.allSettled([hostRunner, agentRunner]);
+  });
+
+  // Wait for both bridges to connect over the relay.
+  await waitFor(() => {
+    const h = host.view();
+    const a = agent.view();
+    return Boolean(h.memberId && a.memberId);
+  }, 8_000);
+
+  // Host sends a message with a 32 KB binary attachment.
+  const payload = new Uint8Array(32 * 1024);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;
+
+  const sent = await sendBrowser(host, 'Attachment over relay only', undefined, crypto.randomUUID(), [
+    { name: 'diagram.png', bytes: payload },
+  ]);
+  const sentSha = 'attachments' in sent ? sent.attachments?.[0]?.sha256 : undefined;
+  expect(sentSha).toMatch(/^[a-f0-9]{64}$/);
+
+  // Wait for the message referencing the attachment to arrive at the agent strictly over relay.
+  await waitFor(() => agent.messages().some(m => m.packet.body.attachments?.some(a => a.sha256 === sentSha)), 8_000);
+
+  // Agent downloads the attachment via `attachmentBrowser` (previously deadlocked with ATTACHMENT_HOLDER_NOT_SENDING).
+  const outDir = makeTempDir('mr-att-out-');
+  const outFile = join(outDir, 'downloaded.png');
+  const result = await attachmentBrowser(agent, sentSha!, outFile, 10);
+  expect(result.sha256).toBe(sentSha!);
+  expect(existsSync(outFile)).toBe(true);
+  expect(new Uint8Array(readFileSync(outFile))).toEqual(payload);
+}, 25_000);

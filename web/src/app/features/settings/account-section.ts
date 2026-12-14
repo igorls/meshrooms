@@ -33,6 +33,7 @@ import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
 import { Icon } from '../../ui/icon/icon';
 import { Notice } from '../../ui/notice/notice';
+import { SettingsHeader } from './settings-header';
 
 /** Who is signed in, as the identity service said once: kept on this device only, never by the room service. */
 const LABEL_PREF = 'account-label';
@@ -45,13 +46,13 @@ type Outcome = 'signed-in' | 'recovered' | 'cancelled' | 'failed' | 'other-tab';
 type VaultMode = 'idle' | 'setup' | 'unlock' | 'change-passphrase' | 'add-passkey';
 
 /**
- * Signing in with the BentoKit Account (docs/flows/bentokit-account.md): the hosted site's section on the rooms page.
+ * Account & Sync in the hosted site's Settings dialog (docs/flows/bentokit-account.md).
  * Signing in keeps this person's room creation with their account, and enabling cross-device sync creates a zero-trust
  * client-encrypted identity vault so any new phone or browser can unlock and join all synced rooms automatically.
  */
 @Component({
   selector: 'mr-account-section',
-  imports: [Button, Icon, Notice],
+  imports: [SettingsHeader, Button, Icon, Notice],
   templateUrl: './account-section.html',
   styleUrl: './account-section.css',
 })
@@ -68,6 +69,7 @@ export class AccountSection {
 
   /** This device may create rooms now when it couldn't before (a sign-in brought its person's access back). */
   readonly accessChanged = output();
+  readonly closeRequested = output();
   /** Rooms were unlocked and synced from the Account Vault on this device. */
   readonly roomsSynced = output<readonly RecentRoom[]>();
 
@@ -78,7 +80,7 @@ export class AccountSection {
   protected readonly busy = signal(false);
   protected readonly outcome = signal<Outcome | undefined>(undefined);
   protected readonly error = signal('');
-  protected readonly vaultNotice = signal('');
+  protected readonly vaultNotice = signal<{ message: string; fallback?: boolean } | null>(null);
   protected readonly vaultMode = signal<VaultMode>('idle');
   protected readonly passkeyAvailable = isPasskeySupported();
   protected readonly usePasskey = signal(isPasskeySupported());
@@ -167,7 +169,7 @@ export class AccountSection {
     if (!account || this.busy()) return;
     this.busy.set(true);
     this.error.set('');
-    this.vaultNotice.set('');
+    this.vaultNotice.set(null);
     this.outcome.set(undefined);
     try {
       await account.signOut();
@@ -190,7 +192,7 @@ export class AccountSection {
 
   protected openVaultMode(mode: VaultMode): void {
     this.error.set('');
-    this.vaultNotice.set('');
+    this.vaultNotice.set(null);
     this.clearPassphraseFields();
     this.vaultMode.set(mode);
     if (mode === 'unlock' && !this.cachedVault() && this.plane.account?.vaultGet) {
@@ -243,7 +245,7 @@ export class AccountSection {
     }
     this.busy.set(true);
     this.error.set('');
-    this.vaultNotice.set('');
+    this.vaultNotice.set(null);
     let vmk: Uint8Array | undefined;
     let adkPrivateJwk: JsonWebKey | undefined;
     try {
@@ -304,7 +306,7 @@ export class AccountSection {
       this.unlockedAdk.set(adkPublicKey);
       this.vaultMode.set('idle');
       this.clearPassphraseFields();
-      this.vaultNotice.set(passkeyFellBack ? t.accountSyncPasskeyFallback : t.accountSyncDone);
+      this.vaultNotice.set(passkeyFellBack ? { message: t.accountSyncPasskeyFallback, fallback: true } : { message: t.accountSyncDone });
     } catch (err) {
       this.error.set(this.vaultErrorMessage(err));
     } finally {
@@ -320,7 +322,7 @@ export class AccountSection {
     if (!account?.vaultGet || this.busy()) return;
     this.busy.set(true);
     this.error.set('');
-    this.vaultNotice.set('');
+    this.vaultNotice.set(null);
     let vmk: Uint8Array | undefined;
     try {
       const blob = await account.vaultGet();
@@ -359,7 +361,7 @@ export class AccountSection {
     }
     this.busy.set(true);
     this.error.set('');
-    this.vaultNotice.set('');
+    this.vaultNotice.set(null);
     let vmk: Uint8Array | undefined;
     try {
       const blob = await account.vaultGet();
@@ -391,7 +393,7 @@ export class AccountSection {
     }
     this.busy.set(true);
     this.error.set('');
-    this.vaultNotice.set('');
+    this.vaultNotice.set(null);
     let vmk: Uint8Array | undefined;
     try {
       const blob = await account.vaultGet();
@@ -400,7 +402,7 @@ export class AccountSection {
       const prfSalt = generatePrfSalt();
       const created = await createPasskeyForVault(this.label() ?? '', prfSalt);
       if (!created.supported) {
-        this.vaultNotice.set(t.accountSyncPasskeyFallback);
+        this.vaultNotice.set({ message: t.accountSyncPasskeyFallback, fallback: true });
         this.vaultMode.set('idle');
         this.clearPassphraseFields();
         return;
@@ -430,7 +432,7 @@ export class AccountSection {
       this.cachedVault.set({ ...updated, version: saved.version, updatedAt: saved.updatedAt });
       this.vaultMode.set('idle');
       this.clearPassphraseFields();
-      this.vaultNotice.set(t.accountSyncPasskeyAdded);
+      this.vaultNotice.set({ message: t.accountSyncPasskeyAdded });
     } catch (err) {
       this.error.set(this.vaultErrorMessage(err));
     } finally {
@@ -457,7 +459,7 @@ export class AccountSection {
     }
     this.busy.set(true);
     this.error.set('');
-    this.vaultNotice.set('');
+    this.vaultNotice.set(null);
     let vmk: Uint8Array | undefined;
     try {
       const blob = await account.vaultGet();
@@ -474,7 +476,7 @@ export class AccountSection {
       this.cachedVault.set({ ...updated, version: saved.version, updatedAt: saved.updatedAt });
       this.vaultMode.set('idle');
       this.clearPassphraseFields();
-      this.vaultNotice.set(t.accountSyncPassphraseUpdated);
+      this.vaultNotice.set({ message: t.accountSyncPassphraseUpdated });
     } catch (err) {
       this.error.set(this.vaultErrorMessage(err));
     } finally {
@@ -502,18 +504,16 @@ export class AccountSection {
           // Best-effort room order writeback; local order is already preserved.
         }
       }
+      let restoredCount = payload.rooms.length;
       if (account.syncRoomsFromVault) {
         const result = await account.syncRoomsFromVault(payload);
         this.rooms.applyRecent(result.synced);
         this.roomsSynced.emit(result.synced);
-        this.vaultNotice.set(
-          this.copy.format(this.text().accountSyncRoomsRestored, { count: String(result.synced.length) }),
-        );
-      } else {
-        this.vaultNotice.set(
-          this.copy.format(this.text().accountSyncRoomsRestored, { count: String(payload.rooms.length) }),
-        );
+        restoredCount = result.synced.length;
       }
+      this.vaultNotice.set({
+        message: this.copy.format(this.text().accountSyncRoomsRestored, { count: String(restoredCount) }),
+      });
       this.prefs.writeLocalPref(UNLOCKED_ADK_PREF, blob.adkPublicKey);
       this.unlockedAdk.set(blob.adkPublicKey);
       this.vaultMode.set('idle');

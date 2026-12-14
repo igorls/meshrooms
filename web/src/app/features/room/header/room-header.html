@@ -51,15 +51,35 @@
   <div class="mr-room-header__heading">
     <!-- The room's name opens the room's options: renaming it (the host), and the parts of Room details about the room. -->
     <mr-room-title class="mr-room-header__title" [roomId]="roomId()" [title]="title()" />
-    <p class="mr-room-header__subtitle mr-muted">
+    @if (wide() && history()) { <span class="crumb">{{text().map.title}}</span> }
+    <p class="mr-room-header__subtitle mr-muted" [class.sr-only]="wide()">
       {{ compact() ? shortSubtitle() : fullSubtitle() }}
     </p>
   </div>
 
   <div class="mr-room-header__actions">
+    @if (wide()) {
+      <ng-content select="[roster]" />
+      <button #findButton type="button" class="find-toggle mr-focus-ring" [attr.aria-label]="text().find.openButton"
+        [mrTooltip]="text().find.openTitle" (click)="findRequested.emit()">
+        <svg mrIcon name="search" [size]="17" />
+      </button>
+      @if (agentsCount() > 0) {
+        <button type="button" class="mesh-toggle mr-focus-ring" [attr.aria-label]="text().header.mesh"
+          [mrTooltip]="text().header.mesh" aria-haspopup="dialog" (click)="meshRequested.emit()">
+          <svg mrIcon name="globe" [size]="18" />
+        </button>
+      }
+    }
     @if (!compact()) {
-      <!-- One panel shows at a time, so the panels read as one switcher, not a row of separate boxes. -->
       <div class="mr-room-header__panels" role="group" [attr.aria-label]="text().header.panels">
+        @if (wide()) {
+          <button type="button" class="mr-room-header__panel overview-toggle mr-focus-ring" aria-controls="browser-overview" [class.is-active]="overviewOpen()" [attr.aria-label]="text().overview.title"
+            [attr.aria-expanded]="overviewOpen()" [mrTooltip]="text().overview.title" (click)="overviewRequested.emit()">
+            <svg mrIcon name="overview" [size]="18" />
+          </button>
+          <span class="mr-room-header__panels-divider" aria-hidden="true"></span>
+        }
         <button
           #decisionsBtn
           type="button"
@@ -144,14 +164,15 @@
           mrTooltipAria="none"
           (click)="togglePanel('details')"
         >
-          <svg mrIcon name="menu" [size]="16"></svg>
+          <svg mrIcon name="settings" [size]="16"></svg>
           <svg mrIcon name="chevron-left" [size]="12" [stroke]="2.4" class="mr-room-header__details-chevron"></svg>
         </button>
       </div>
     }
 
+    @if(!wide()) {
     <mr-inbox
-      class="mr-inbox--header"
+      class="mr-inbox--header" surface="launcher" (workspaceRequested)="inboxRequested.emit()"
       [roomId]="roomId()"
       [roomTitle]="title()"
       (openMessage)="openMessage.emit($event)"
@@ -160,6 +181,7 @@
       (openTask)="openTask.emit($event)"
     />
 
+    }
     <button
       mrButton
       [variant]="compact() ? 'secondary' : 'primary'"

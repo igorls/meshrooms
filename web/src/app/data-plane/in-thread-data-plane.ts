@@ -44,7 +44,7 @@ import { isHiddenInCollapsedStack } from '@domain/browser/work-stream';
 import { VfsError } from '@domain/browser/vfs/constants';
 import type { RoomSessionVfs } from '@domain/browser/vfs-browser';
 import type { EntryContext } from '../boot/entry-context';
-import { scheduleInterval } from '../platform/timers';
+import { scheduleInterval, scheduleTimeout } from '../platform/timers';
 import type { AccountApi, Avatars, DataPlane } from './data-plane';
 import type { CanvasSceneAdapter } from './canvas-contract';
 import { deepEqual } from './deep-equal';
@@ -145,6 +145,9 @@ function loadProjection(): Promise<ProjectionModule> {
 }
 
 interface OpenRoomState {
+  mapListeners?: Set<() => void>;
+  mapLoading?: Promise<void>;
+
   readonly roomId: string;
   readonly projection: ProjectionModule;
   readonly projector: TimelineProjector;
@@ -209,6 +212,34 @@ interface OpenRoomState {
   decisionUpdates: number;
 }
 
+// Each mounted room page has fresh stores, even when its transport was kept.
+function emptyViewCache() {
+  return {
+    lastPresence: undefined,
+    lastFiles: { files: {}, evicted: [], sharedFiles: [] },
+    lastBoard: undefined,
+    lastAttention: undefined,
+    lastThreads: { threads: {}, summaries: {} },
+    lastTopics: {
+      roots: [],
+      flat: [],
+      counts: { totalTopics: 0, taggedItems: 0, untaggedItems: 0, activeFilter: null, activeMatchCount: 0 },
+    },
+    lastAway: {
+      visible: false,
+      sinceAt: 0,
+      awayDurationMs: 0,
+      unreadMessages: 0,
+      directMentions: 0,
+      newOutcomes: 0,
+      pendingDecisions: 0,
+      taskUpdates: 0,
+      activeTopics: [],
+      highlights: [],
+    },
+  };
+}
+
 interface AvatarCacheEntry {
   url: string | undefined;
   refs: number;
@@ -243,6 +274,10 @@ export class InThreadDataPlane implements DataPlane {
   private readonly decisionGraceMs: number;
   private readonly listeners = new Set<(batch: readonly DataEvent[]) => void>();
   private readonly rooms = new Map<string, OpenRoomState>();
+  // Only the last two admitted web rooms keep their transport between page instances.
+  // They are absent from rooms, so no commands, view deltas or read markers target them.
+  private readonly parked = new Map<string, { state: OpenRoomState; cancel: () => void }>();
+  private readonly draining = new Map<string, Promise<void>>();
   private readonly roomOpenTokens = new Map<string, number>();
   private readonly roomRevSeeds = new Map<string, OpenRoomState['revs']>();
   private readonly avatarEntries = new Map<string, AvatarCacheEntry>();
@@ -482,6 +517,15 @@ export class InThreadDataPlane implements DataPlane {
     const token = ++this.nextOpenToken;
     this.roomOpenTokens.set(roomId, token);
 
+    const pending = this.draining.get(roomId);
+    if (pending) await pending;
+    if (this.roomOpenTokens.get(roomId) !== token) return;
+    const held = this.parked.get(roomId);
+    if (held) {
+      this.releaseSlot(roomId);
+      this.resume(held.state, view);
+      return;
+    }
     const existing = this.rooms.get(roomId);
     if (existing) {
       await this.closeRoomState(roomId, existing);
@@ -550,28 +594,7 @@ export class InThreadDataPlane implements DataPlane {
       pendingWhileHidden: false,
       closed: false,
       revs,
-      lastPresence: undefined,
-      lastFiles: { files: {}, evicted: [], sharedFiles: [] },
-      lastBoard: undefined,
-      lastAttention: undefined,
-      lastThreads: { threads: {}, summaries: {} },
-      lastTopics: {
-        roots: [],
-        flat: [],
-        counts: { totalTopics: 0, taggedItems: 0, untaggedItems: 0, activeFilter: null, activeMatchCount: 0 },
-      },
-      lastAway: {
-        visible: false,
-        sinceAt: 0,
-        awayDurationMs: 0,
-        unreadMessages: 0,
-        directMentions: 0,
-        newOutcomes: 0,
-        pendingDecisions: 0,
-        taskUpdates: 0,
-        activeTopics: [],
-        highlights: [],
-      },
+      ...emptyViewCache(),
       lastNetwork: undefined,
       lastPublishedCount: undefined,
       closingDecisions: new Set(),
@@ -592,28 +615,27 @@ export class InThreadDataPlane implements DataPlane {
 
     const handle = this.source.open(roomId, this.deviceId, {
       ready: session => {
+        if (this.parked.get(roomId)?.state === state) { state.session = session; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.session = session;
-        state.readyAt = this.now();
-        if (!this.isLocal && !state.closed && state.decisionTimer === undefined) {
-          state.decisionTimer = scheduleInterval(() => {
-            if (this.rooms.get(roomId) !== state || state.closed) return;
-            this.closeDueDecisions(state);
-            const ev: DataEvent[] = [];
-            this.recomputeAttention(state, ev);
-            if (ev.length > 0) this.emit(ev);
-          }, this.decisionCloseIntervalMs);
-        }
-        this.attachRoomVfsListeners(roomId, state);
-        this.attachRoomDirect(roomId, state);
-        this.publishRoomCountIfChanged(state);
-        this.closeDueDecisions(state);
+        this.activate(state);
         if (!readySettled) {
           readySettled = true;
           resolveReady();
         }
       },
       status: next => {
+        if (this.parked.get(roomId)?.state === state) {
+          if (!next.memberId || next.memberId !== state.status?.memberId) this.evict(roomId);
+          else {
+            const normalized = projection.statusPartsOf(next);
+            if (Object.keys(projection.diffStatusParts(state.status, normalized)).length) {
+              state.status = normalized;
+              this.publishRoomCountIfChanged(state);
+            }
+          }
+          return;
+        }
         if (this.rooms.get(roomId) !== state) return;
         const events: DataEvent[] = [];
         this.clearNetworkIfSet(roomId, state, events);
@@ -645,6 +667,16 @@ export class InThreadDataPlane implements DataPlane {
         this.publishRoomCountIfChanged(state);
       },
       messages: (messages, connected, added) => {
+        if (this.parked.get(roomId)?.state === state) {
+          // Idle peer notifications also carry the entire history. Don't rebuild
+          // unread counts or receipts on a presence-only update.
+          state.connected = connected;
+          if (!added && state.messageReceipts && sameMessageList(state.messages, state.messageReceipts, messages)) return;
+          state.messages = messages;
+          state.messageReceipts = messages.map(m => m.receipts);
+          this.publishRoomCountIfChanged(state);
+          return;
+        }
         if (this.rooms.get(roomId) !== state) return;
         // The engine re-notifies a fresh copy of an unchanged history on every status poll and peer-state change
         // (C2): only presence can differ then, so the O(N) timeline, attention and files passes are skipped.
@@ -666,6 +698,7 @@ export class InThreadDataPlane implements DataPlane {
         this.publishRoomCountIfChanged(state);
       },
       network: (problem, signInRequired, error) => {
+        if (this.parked.get(roomId)?.state === state) { this.evict(roomId); return; }
         if (this.rooms.get(roomId) !== state) return;
         const nextNet = {
           problem,
@@ -687,6 +720,7 @@ export class InThreadDataPlane implements DataPlane {
         ]);
       },
       board: (tasks, ops) => {
+        if (this.parked.get(roomId)?.state === state) { state.tasks = tasks; state.taskOps = ops; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.tasks = tasks;
         state.taskOps = ops;
@@ -702,6 +736,7 @@ export class InThreadDataPlane implements DataPlane {
         if (events.length > 0) this.emit(events);
       },
       files: viewMap => {
+        if (this.parked.get(roomId)?.state === state) { state.files = viewMap; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.files = viewMap;
         const events: DataEvent[] = [];
@@ -709,6 +744,7 @@ export class InThreadDataPlane implements DataPlane {
         if (events.length > 0) this.emit(events);
       },
       activity: records => {
+        if (this.parked.get(roomId)?.state === state) { state.activity = records; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.activity = records;
         const events: DataEvent[] = [];
@@ -716,6 +752,7 @@ export class InThreadDataPlane implements DataPlane {
         if (events.length > 0) this.emit(events);
       },
       decisions: ops => {
+        if (this.parked.get(roomId)?.state === state) { state.decisionOps = ops; state.decisionUpdates++; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.decisionOps = ops;
         state.decisionUpdates++;
@@ -726,6 +763,7 @@ export class InThreadDataPlane implements DataPlane {
         if (events.length > 0) this.emit(events);
       },
       reactions: chips => {
+        if (this.parked.get(roomId)?.state === state) { state.reactions = chips; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.reactions = chips;
         const events: DataEvent[] = [];
@@ -734,6 +772,7 @@ export class InThreadDataPlane implements DataPlane {
         if (events.length > 0) this.emit(events);
       },
       retractions: ops => {
+        if (this.parked.get(roomId)?.state === state) { state.retractions = ops; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.retractions = ops;
         const events: DataEvent[] = [];
@@ -741,6 +780,7 @@ export class InThreadDataPlane implements DataPlane {
         if (events.length > 0) this.emit(events);
       },
       topicCuration: next => {
+        if (this.parked.get(roomId)?.state === state) { state.topicCuration = next; return; }
         if (this.rooms.get(roomId) !== state) return;
         if (sameTopicCurationState(state.topicCuration, next)) return;
         state.topicCuration = next;
@@ -755,6 +795,7 @@ export class InThreadDataPlane implements DataPlane {
         this.emitOperatorRequests(this.aggregateOperatorRequests());
       },
       position: pos => {
+        if (this.parked.get(roomId)?.state === state) { state.readPosition = pos; return; }
         if (this.rooms.get(roomId) !== state) return;
         state.openingReadPosition = pos;
         state.readPosition = pos;
@@ -764,6 +805,7 @@ export class InThreadDataPlane implements DataPlane {
         this.publishRoomCountIfChanged(state);
       },
       closed: reason => {
+        if (this.parked.get(roomId)?.state === state) { this.evict(roomId); return; }
         if (this.rooms.get(roomId) !== state) return;
         state.closed = true;
         this.stopDecisionTimer(state);
@@ -776,6 +818,7 @@ export class InThreadDataPlane implements DataPlane {
         this.publishRecentIfChanged(rooms);
       },
       lost: () => {
+        if (this.parked.get(roomId)?.state === state) { this.evict(roomId); return; }
         if (this.rooms.get(roomId) !== state) return;
         state.closed = true;
         this.stopDecisionTimer(state);
@@ -801,20 +844,32 @@ export class InThreadDataPlane implements DataPlane {
         }
       })
       .finally(() => {
+        if (this.parked.get(roomId)?.state === state) this.evict(roomId);
         this.stopDecisionTimer(state);
       });
 
     await readyPromise;
   }
 
-  async close(roomId: string): Promise<void> {
-    this.roomOpenTokens.delete(roomId);
-    const state = this.rooms.get(roomId);
-    if (!state) return;
-    await this.closeRoomState(roomId, state);
+  private activate(state: OpenRoomState): void {
+    const roomId = state.roomId;
+    state.readyAt = this.now();
+    if (!this.isLocal && !state.closed && state.decisionTimer === undefined) {
+      state.decisionTimer = scheduleInterval(() => {
+        if (this.rooms.get(roomId) !== state || state.closed) return;
+        this.closeDueDecisions(state);
+        const ev: DataEvent[] = [];
+        this.recomputeAttention(state, ev);
+        if (ev.length > 0) this.emit(ev);
+      }, this.decisionCloseIntervalMs);
+    }
+    this.attachRoomVfsListeners(roomId, state);
+    this.attachRoomDirect(roomId, state);
+    this.publishRoomCountIfChanged(state);
+    this.closeDueDecisions(state);
   }
 
-  private async closeRoomState(roomId: string, state: OpenRoomState): Promise<void> {
+  private detach(roomId: string, state: OpenRoomState): void {
     this.stopDecisionTimer(state);
     state.vfsUnsub?.();
     state.vfsUnsub = undefined;
@@ -827,6 +882,81 @@ export class InThreadDataPlane implements DataPlane {
       this.emitOperatorRequests(this.aggregateOperatorRequests());
     }
     this.closeLivePortsForRoom(roomId);
+  }
+
+  park(roomId: string, nextRoomId: string): boolean {
+    const state = this.rooms.get(roomId);
+    if (this.isLocal || !this.visible || !state?.session || !state.status?.memberId ||
+        state.closed || state.lastNetwork || state.loadingOlder || state.mapLoading) return false;
+    this.roomOpenTokens.delete(roomId);
+    this.detach(roomId, state);
+    state.mapListeners?.clear();
+    this.parked.set(roomId, { state, cancel: scheduleTimeout(() => { this.evict(roomId); }, 90_000) });
+    // During A → B → C → A, A is the oldest but is also the destination.
+    const oldest = [...this.parked.keys()].find(id => id !== nextRoomId);
+    if (this.parked.size > 2 && !this.parked.has(nextRoomId) && oldest) this.evict(oldest);
+    this.background?.reserve(this.parked.size);
+    return true;
+  }
+
+  private releaseSlot(roomId: string): void {
+    this.parked.get(roomId)?.cancel();
+    this.parked.delete(roomId);
+    this.background?.reserve(this.parked.size);
+  }
+
+  private evict(roomId: string): void {
+    const held = this.parked.get(roomId);
+    if (!held) return;
+    this.releaseSlot(roomId);
+    held.state.handle.dispose();
+    const done = held.state.handle.done.catch(() => undefined).then(() => {
+      this.leave(roomId);
+      this.draining.delete(roomId);
+    });
+    this.draining.set(roomId, done);
+  }
+
+  clearParked(): void {
+    for (const id of this.parked.keys()) this.evict(id);
+  }
+
+  private resume(state: OpenRoomState, view: TimelineView): void {
+    const { roomId, status, tasks, taskOps: ops, revs } = state;
+    if (!status) return;
+    // Each route has new stores. Rebuild a full live window from the latest inputs,
+    // including changes received while away, without replaying notifications.
+    this.rooms.set(roomId, state);
+    Object.assign(state, {
+      view, openingReadPosition: state.readPosition, awayOpenedAt: this.now(),
+      windowMode: 'live', windowRows: [], snapshot: undefined, decisions: [],
+      window: { hasOlder: false, hasNewer: false, newerUnread: 0 },
+      ...emptyViewCache(),
+    });
+    state.lastBoard = { tasks, ops };
+    const events: DataEvent[] = [
+      { t: 'room.status', roomId, rev: ++revs.status, parts: status },
+      { t: 'board', roomId, rev: ++revs.board, value: state.lastBoard },
+    ];
+    this.recomputeDecisions(state, events);
+    this.recomputeTimeline(state, events);
+    this.recomputeAttention(state, events);
+    this.emitFilesIfChanged(state, events);
+    this.emitPresenceIfChanged(state, events);
+    this.emit(events);
+    this.activate(state);
+  }
+
+  async close(roomId: string): Promise<void> {
+    this.evict(roomId);
+    this.roomOpenTokens.delete(roomId);
+    const state = this.rooms.get(roomId);
+    if (!state) return;
+    await this.closeRoomState(roomId, state);
+  }
+
+  private async closeRoomState(roomId: string, state: OpenRoomState): Promise<void> {
+    this.detach(roomId, state);
     state.handle.dispose();
     await state.handle.done.catch(() => undefined);
   }
@@ -836,6 +966,7 @@ export class InThreadDataPlane implements DataPlane {
   }
 
   async forget(roomId: string): Promise<readonly RecentRoom[]> {
+    this.evict(roomId);
     const rooms = await this.source.forget(roomId);
     this.publishRecentIfChanged(rooms);
     return rooms;
@@ -899,11 +1030,20 @@ export class InThreadDataPlane implements DataPlane {
         return { ops, window: state.window, found: true };
       }
 
+      if (state.mapLoading) {
+        await state.mapLoading;
+        // The map may just have prepended history. Re-evaluate the current window before fetching again.
+        if (state.windowStart > 0) return this.page(roomId, req);
+      }
       if (state.session?.hasOlder()) {
         state.loadingOlder = true;
         const prevRows = state.windowRows;
-        const loaded = await state.session.loadOlder();
-        state.loadingOlder = false;
+        let loaded: boolean;
+        try {
+          loaded = await state.session.loadOlder();
+        } finally {
+          state.loadingOlder = false;
+        }
         const postLoadEvents: DataEvent[] = [];
         this.recomputeTimeline(state, postLoadEvents);
         const ops = state.projection.diffTimelineRows(prevRows, state.windowRows);
@@ -983,6 +1123,52 @@ export class InThreadDataPlane implements DataPlane {
     state.revs.timeline++;
     this.emit([{ t: 'timeline.delta', roomId, rev: state.revs.timeline, ops, window: state.window }]);
     return { ops, window: state.window, found: true };
+  }
+
+  watchRoomMap(roomId: string, changed: () => void): () => void {
+    const state = this.rooms.get(roomId);
+    if (!state) return () => undefined;
+    const listeners = state.mapListeners ??= new Set();
+    listeners.add(changed);
+    return () => listeners.delete(changed);
+  }
+
+  async inboxLines(roomId: string, memberId: string, messageId: string, authorId: string, signal: AbortSignal) {
+    const state = this.rooms.get(roomId);
+    if (state && state.status?.memberId !== memberId) return [];
+    const history = state?.messages.some(m => m.packet.body.id === messageId)
+      ? { messages: state.messages, members: state.status?.members }
+      : await this.source.inboxHistory?.(this.deviceId, roomId, memberId, messageId, signal);
+    if (signal.aborted || !history) return [];
+    const members = new Map(history.members?.map(member => [member.id, member]));
+    const valid = history.messages.filter(m => !m.retracted && !m.conflict).map(m => m.packet.body);
+    const original = valid.find(m => m.id === messageId && m.memberId === authorId);
+    if (!original) return [];
+    const replies = valid.filter(m => m.replyTo === messageId && m.id !== messageId).slice(-20);
+    return [original, ...replies].map(m => ({
+      id: m.id, authorId: m.memberId, at: m.at, text: m.text,
+      name: members.get(m.memberId)?.name, harness: members.get(m.memberId)?.harness,
+      agent: members.get(m.memberId)?.role === 'agent',
+      threadId: m.threadId, topicTag: m.topicTag,
+    }));
+  }
+
+  roomMap(roomId: string) {
+    const state = this.rooms.get(roomId);
+    return {
+      entries: state ? (state.snapshot ?? this.buildSnapshot(state)).roomMap() : [],
+      more: state?.session?.hasOlder() ?? false,
+    };
+  }
+
+  async loadMapPage(roomId: string): Promise<void> {
+    const state = this.rooms.get(roomId);
+    if (!state?.session?.hasOlder() || state.loadingOlder) return;
+    // Loading for the map must not detach the visible transcript or scroll it to the oldest message.
+    state.mapLoading ??= state.session.loadOlder().then(() => undefined).finally(() => {
+      state.mapLoading = undefined;
+    });
+    await state.mapLoading;
   }
 
   searchLoaded(roomId: string, query: string): Promise<readonly FindMatch[]> {
@@ -1246,6 +1432,7 @@ export class InThreadDataPlane implements DataPlane {
     if (this.visible === nextVisible) return;
     this.visible = nextVisible;
     if (!nextVisible) {
+      this.clearParked();
       // Anchor each open room's unread divider to the latest position read while visible so messages arriving while
       // the tab is hidden or minimized appear below a fresh unread divider when the reader returns.
       for (const room of this.rooms.values()) {
@@ -1290,6 +1477,7 @@ export class InThreadDataPlane implements DataPlane {
   };
 
   dispose(): void {
+    this.clearParked();
     this.roomOpenTokens.clear();
     this.stopWatch?.();
     this.stopWatch = undefined;
@@ -1379,6 +1567,9 @@ export class InThreadDataPlane implements DataPlane {
 
   private publishRecentIfChanged(rooms: readonly RecentRoom[]): void {
     if (deepEqual(this.lastRecent, rooms)) return;
+    for (const id of this.parked.keys()) {
+      if (!rooms.some(room => room.id === id)) this.evict(id);
+    }
     this.lastRecent = rooms;
     this.emit([{ t: 'recent', rooms }]);
   }
@@ -1631,6 +1822,7 @@ export class InThreadDataPlane implements DataPlane {
     const snap = this.buildSnapshot(state);
     state.snapshot = snap;
     state.decisions = snap.decisions;
+    state.mapListeners?.forEach(notify => { notify(); });
     this.emitThreadsIfChanged(state, snap.threads, events);
     this.emitTopicsIfChanged(state, snap.topics, events);
     this.emitAwayIfChanged(state, snap.away, events);

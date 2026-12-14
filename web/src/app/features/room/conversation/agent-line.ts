@@ -9,27 +9,27 @@ import { Avatar } from '../../../ui/avatar/avatar';
 import type { MemberView } from '../../../ui/avatar/avatar.model';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
+import { previewText } from '../../../ui/markdown/message-preview';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { TopicBadge } from '../topics/topics';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 /** The first sentence of a message, as plain text: markdown marks, code and link targets dropped. */
 export function firstSentence(text: string, max = 140): string {
-  const plain = text
-    .replace(/```[\s\S]*?(```|$)/g, ' ')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^\s{0,3}(#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, '')
-    .replace(/[*_~]{1,3}([^*_~]+)[*_~]{1,3}/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const end = plain.search(/[.!?:](\s|$)/);
+  const plain = previewText(text).replace(/\s+/g, ' ');
+  const end = plain.search(/[.!?](\s|$)/);
   const sentence = end >= 0 ? plain.slice(0, end + 1) : plain;
   return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
 }
 
+/** Preserve short reports including qualifications that follow the first sentence. */
+export function agentSummary(text: string): string {
+  const plain = previewText(text).replace(/\s+/g, ' ');
+  return plain.length <= 240 ? plain : firstSentence(text, 220);
+}
+
 /**
- * An agent's message folded to one line in the Humans & Outcomes view: whose agent, its first sentence and when, with
+ * A compact update in the Humans & Outcomes view, with
  * Show to read it whole in place. Outcomes, questions for a person and messages for the viewer are never folded.
  */
 @Component({
@@ -138,7 +138,7 @@ export class AgentLine {
 
   protected readonly snippet = computed(() => {
     const r = this.row();
-    const first = firstSentence(r.text);
+    const first = agentSummary(r.text);
     if (first) return first;
     return r.attachments.map(a => a.name).join(', ');
   });

@@ -105,6 +105,7 @@ describe('Settings, Notifications', () => {
 
   it('in the browser asks for permission only on a press, then offers a test; every kind this browser can tell has a switch, on by default', async () => {
     const { el, settle, box, store, prefs } = await render(makeFakePlane());
+    expect(el.querySelector('mr-settings-header h3')?.textContent).toBe('Notifications');
     expect(el.textContent).toContain('For this browser.');
     expect(el.querySelector('[data-notify-reach]')?.getAttribute('data-notify-reach')).toBe('ask');
     expect(el.querySelector('[data-notify-test]')).toBeNull();
@@ -129,6 +130,7 @@ describe('Settings, Notifications', () => {
     box('[data-notify-master]').click();
     await settle();
     expect(store.settings().enabled).toBe(false);
+    expect(el.querySelector('[data-notify-reach]')?.textContent).toContain('This browser allows notifications.');
     expect(box('[data-notify-kind="mention"]').disabled).toBe(true);
   });
 
@@ -167,6 +169,7 @@ describe('Settings, Notifications', () => {
     const { el, settle, box, store } = await render(plane);
     await settle();
     expect(el.textContent).toContain('For the Meshrooms app on this computer.');
+    expect(el.querySelector('[data-notify-reach]')?.textContent).toContain('The app can send notifications.');
     expect(el.querySelector('[data-notify-reach]')?.getAttribute('data-notify-reach')).toBe('on');
     expect(box('[data-notify-kind="approval"]').checked).toBe(true);
     expect(box('[data-notify-kind="approval"]').disabled).toBe(true);

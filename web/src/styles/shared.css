@@ -882,51 +882,62 @@
   padding-block: var(--space-3) var(--space-6);
 }
 
-/* ResizeHandle directive (div[mrResizeHandle]) */
+/* A dedicated lane keeps both the pointer target and the grip off the transcript scrollbar. */
 .mr-resize-handle {
   position: relative;
   z-index: var(--z-raised);
-  flex: 0 0 var(--space-5);
-  margin-inline: calc(var(--space-2) * -1);
+  flex: 0 0 calc(var(--resize-gutter, var(--space-7)) - var(--space-1));
+  margin-inline-start: var(--space-1);
+  background: var(--color-workspace-side);
+  border-inline-start: 1px solid var(--color-border);
+  display: grid;
+  place-items: center;
   cursor: col-resize;
   touch-action: none;
+  color: var(--color-text-muted);
+}
+
+.mr-resize-handle::before,
+.mr-resize-handle::after {
+  content: '';
+  grid-area: 1 / 1;
 }
 
 .mr-resize-handle::before {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  inset-inline: 5px;
+  inline-size: 100%;
+  block-size: var(--space-9);
+  border-radius: var(--radius-control);
   transition: background-color var(--dur-feedback) var(--ease-out);
 }
 
 .mr-resize-handle::after {
-  content: '';
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-start: 3px;
-  inline-size: var(--space-2);
-  block-size: var(--space-9);
-  margin-block-start: calc(var(--space-7) * -1);
-  border-radius: var(--radius-label);
-  background: var(--color-border-control);
-  transition: background-color var(--dur-feedback) var(--ease-out);
+  inline-size: 10px;
+  block-size: var(--space-7);
+  background: radial-gradient(circle, currentColor 1.25px, transparent 1.5px) 0 0 / 5px 5px;
+  transition: color var(--dur-feedback) var(--ease-out);
 }
 
-.mr-resize-handle:hover::before,
-.mr-resize-handle:hover::after,
-.mr-resize-handle.is-resizing::before,
-.mr-resize-handle.is-resizing::after {
-  background: var(--color-accent);
+.mr-resize-handle:is(:hover, :focus-visible, .is-resizing)::before {
+  background: var(--color-accent-soft);
+}
+
+.mr-resize-handle:is(:hover, :focus-visible, .is-resizing)::after {
+  color: var(--color-accent-ink);
 }
 
 .mr-resize-handle:focus-visible {
   outline: none;
 }
 
-.mr-resize-handle:focus-visible::after {
-  background: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 5px var(--color-focus);
+.mr-resize-handle:focus-visible::before {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .mr-resize-handle::after {
+    border-inline: 2px dotted ButtonText;
+  }
 }
 
 :root.mr-resizing,

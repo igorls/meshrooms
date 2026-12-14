@@ -19,6 +19,7 @@ import { AgentStrip, type AgentMessageSummary } from './agent-strip';
         [connected]="['d-1']"
         [devices]="devices"
         [members]="agents"
+        mapLabel="Room map"
         [hasAgentMessages]="true"
         [compact]="compact()"
         [(timelineZoom)]="zoom"
@@ -92,14 +93,16 @@ function busyActivity(working: boolean): Record<string, ActivityRecord> {
         [members]="people"
         [messages]="messages"
         viewerId="p-nora"
+        mapLabel="Room map"
         [hasAgentMessages]="true"
-        [compact]="false"
+        [compact]="compact()"
         [(timelineZoom)]="zoom"
       />
     </div>
   `,
 })
 class BusyStripHost {
+  readonly compact = signal(false);
   readonly zoom = signal<TimelineZoom>('focused');
   readonly activity = signal(busyActivity(true));
   readonly people: readonly BrowserMember[] = [
@@ -189,6 +192,18 @@ describe('mr-agent-strip (browser)', () => {
     expect(fixture.componentInstance.meshOpened).toBe(1);
   });
 
+  it('fits the map next to the roster and zoom on narrow phones', async () => {
+    const fixture = await setupWith(BusyStripHost);
+    const box = fixture.nativeElement.querySelector('.busy-box') as HTMLElement;
+    fixture.componentInstance.compact.set(true);
+    for (const width of [390, 360, 320]) {
+      box.style.inlineSize = String(width) + 'px';
+      await settle(fixture);
+      const strip = box.querySelector<HTMLElement>('.mr-agent-strip')!;
+      expect(strip.scrollWidth, String(width)).toBeLessThanOrEqual(strip.clientWidth + 1);
+    }
+  });
+
   it('keeps a busy roster in one row with nothing overlapping, at every width', async () => {
     await page.viewport(1100, 300);
     const fixture = await setupWith(BusyStripHost);
@@ -207,7 +222,9 @@ describe('mr-agent-strip (browser)', () => {
         const faces = [...box.querySelectorAll<HTMLElement>('.mr-agent-strip__cluster, .mr-agent-strip__more')];
         expect(faces.length, where).toBeGreaterThan(0);
         expect(Math.max(...faces.map(f => f.getBoundingClientRect().right)), where).toBeLessThanOrEqual(pill.right + 1);
-        expect(pill.right, where).toBeLessThanOrEqual(zoom.left + 1);
+        const map = rect('.room-map-button');
+        expect(pill.right, where).toBeLessThanOrEqual(map.left + 1);
+        expect(map.right, where).toBeLessThanOrEqual(zoom.left + 1);
         expect(zoom.right, where).toBeLessThanOrEqual(rect('.mr-agent-strip').right + 1);
         if (working) {
           // At least one working agent's card shows whole, and the cards end before the pill begins.
@@ -222,5 +239,6 @@ describe('mr-agent-strip (browser)', () => {
     box.style.inlineSize = '1000px';
     await settle(fixture);
     expect(box.querySelectorAll('.mr-agent-strip__face').length).toBeGreaterThan(0);
+    expect(box.querySelectorAll('.mr-agent-strip__app svg').length).toBeGreaterThan(0);
   });
 });

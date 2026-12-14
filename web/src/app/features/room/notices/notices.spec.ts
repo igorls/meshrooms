@@ -594,4 +594,22 @@ describe('Room notices', () => {
     (Array.from(rows[1]!.querySelectorAll('button')).at(-1) as HTMLButtonElement).click();
     expect(decisions).toEqual([{ requestId: 'req-b', admit: true, expectKey: 'planted-key' }]);
   });
+
+  it('hides unlinked companion requests from the host waiting banner until their owner links them', async () => {
+    const fixture = TestBed.createComponent(JoinRequests);
+    fixture.componentRef.setInput('isHost', true);
+    fixture.componentRef.setInput('members', [{ id: 'm-1', name: 'Ada', role: 'human' }]);
+    fixture.componentRef.setInput('requests', [
+      {
+        id: 'req-unlinked',
+        kind: 'companion',
+        name: 'Companion device',
+        state: 'pending',
+        expiresAt: Date.now() + 60_000,
+        device: { id: 'dev-unlinked', label: 'Mac (Chrome)', publicKey: 'key-unlinked' },
+      },
+    ]);
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.mr-room-requests')).toBeNull();
+  });
 });

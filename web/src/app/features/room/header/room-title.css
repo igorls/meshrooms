@@ -79,3 +79,11 @@
     transition: none;
   }
 }
+
+@media (min-width: 1151px) {
+  .mr-room-title__text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

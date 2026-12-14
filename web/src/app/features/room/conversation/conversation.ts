@@ -51,8 +51,10 @@ export class Conversation {
   private readonly findBtn = viewChild<ElementRef<HTMLButtonElement>>('findBtn');
 
   readonly roomId = input.required<string>();
+  readonly reading = input(true);
   readonly jumpLatestTick = input<number>(0);
   /** Opens Find: picked from the phone's room actions menu, where the Find button over the transcript is not shown. */
+  readonly findTrigger = input<HTMLButtonElement>();
   readonly findTick = input<number>(0);
   readonly jumpToKeyRequest = input<{ readonly seq: number; readonly key: string } | null>(null);
 
@@ -132,7 +134,7 @@ export class Conversation {
     if (restoreFocus) {
       afterNextRender(
         () => {
-          this.findBtn()?.nativeElement.focus();
+          (this.findTrigger() ?? this.findBtn()?.nativeElement)?.focus();
         },
         { injector: this.injector }
       );

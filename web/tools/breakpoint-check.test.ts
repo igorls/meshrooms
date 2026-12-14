@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { ARTIFACT_ACTIONS_COMPACT, DOCUMENT_ACTIONS_COMPACT } from '../src/app/platform/breakpoints';
+import { ARTIFACT_ACTIONS_COMPACT, DOCUMENT_ACTIONS_COMPACT, ROOM_PANEL_ICONS } from '../src/app/platform/breakpoints';
 
 const webRoot = resolve(import.meta.dir, '..');
 const srcRoot = join(webRoot, 'src');
@@ -35,7 +35,7 @@ describe('CSS @media and @container breakpoints', () => {
     }
     expect(bpQueries.size).toBeGreaterThanOrEqual(4);
 
-    const componentQueries = new Set<string>([ARTIFACT_ACTIONS_COMPACT, DOCUMENT_ACTIONS_COMPACT]);
+    const componentQueries = new Set<string>([ARTIFACT_ACTIONS_COMPACT, DOCUMENT_ACTIONS_COMPACT, ROOM_PANEL_ICONS]);
     const sharedContainerWidth = /^(?:[\w-]+\s+)?\((?:max-width: |width < )(?:520|600|700)px\)$/;
     const cssFiles = walkCss(srcRoot);
     const errors: string[] = [];

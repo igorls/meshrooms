@@ -45,9 +45,17 @@ export class JoinRequests {
   readonly decide = output<JoinRequestDecision>();
   readonly enterDeviceCode = output();
 
+  /**
+   * Actionable join requests for the host: unlinked companion requests have not yet been confirmed by their owner
+   * on an existing device, so the host cannot approve them and should not be interrupted with an unknown device.
+   */
+  protected readonly visibleRequests = computed(() =>
+    this.requests().filter(req => req.kind !== 'companion' || Boolean(req.linkedMemberId))
+  );
+
   protected readonly liveText = computed(() => {
     if (!this.isHost()) return '';
-    const count = this.requests().length;
+    const count = this.visibleRequests().length;
     if (count === 0) return '';
     return this.copy.plural(this.text().requests.liveCount, count);
   });
@@ -65,7 +73,7 @@ export class JoinRequests {
   private readonly knockers = computed(
     () =>
       new Map<string, MemberView>(
-        this.requests().map(req => [
+        this.visibleRequests().map(req => [
           req.id,
           { id: req.id, name: this.displayName(req), role: req.kind === 'agent' ? 'agent' : 'human' },
         ])

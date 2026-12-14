@@ -8,6 +8,7 @@ export type Inline =
   | { type: 'text'; text: string }
   | { type: 'strong' | 'em'; children: Inline[] }
   | { type: 'code'; text: string }
+  | { type: 'formula'; text: string; display: boolean }
   | { type: 'link'; href: string; children: Inline[] }
   | { type: 'br' };
 
@@ -231,7 +232,7 @@ function parseList(lines: string[], start: number, depth: number, blocks: Block[
 
 const whitespace = (c: string) => /\s/.test(c);
 const punctuation = (c: string) => /[\p{P}\p{S}]/u.test(c);
-const ESCAPABLE = '\\`*_{}[]()#+-.!>~|<"\'';
+const ESCAPABLE = '$\\`*_{}[]()#+-.!>~|<"\'';
 
 type Frame = { char: string; count: number; children: Inline[] };
 
@@ -239,6 +240,28 @@ function push(children: Inline[], node: Inline) {
   const last = children[children.length - 1];
   if (node.type === 'text' && last?.type === 'text') last.text += node.text;
   else if (node.type !== 'text' || node.text) children.push(node);
+}
+
+/** Keep TeX opaque to Markdown. A bounded scan also caps unmatched delimiters in peer input. */
+function formulaAt(text: string, start: number): Extract<Inline, { type: 'formula' }> | undefined {
+  const pair = text.slice(start, start + 2);
+  const close = pair === '\\(' ? '\\)' : pair === '\\[' ? '\\]' : pair === '$$' ? '$$' : text[start] === '$' ? '$' : '';
+  if (!close) return;
+  const display = close === '$$' || close === '\\]';
+  const first = start + close.length;
+  if (close === '$' && (/\s/.test(text[first] ?? '') || text[start - 1] === '$')) return;
+  const end = Math.min(text.length, first + 2048);
+  for (let i = first; i < end; i++) {
+    if (text[i] === '\x60' || (!display && text[i] === '\n')) return;
+    if (text.startsWith(close, i)) {
+      // Do not read "$5 and $10" as one expression.
+      if (close === '$' && (/\s/.test(text[i - 1]) || /\d/.test(text[i + 1] ?? ''))) return;
+      if (!text.slice(first, i).trim()) return;
+      return { type: 'formula', text: text.slice(start, i + close.length), display };
+    }
+    if (text[i] === '\\') i++;
+  }
+  return undefined;
 }
 
 /**
@@ -262,6 +285,10 @@ function parseInline(text: string, inLink = false, issues?: string): Inline[] {
   let i = 0;
   while (i < text.length) {
     const c = text[i];
+    if (c === '$' || c === '\\') {
+      const formula = formulaAt(text, i);
+      if (formula) { emit(formula); i += formula.text.length; continue; }
+    }
     if (c === '\\' && i + 1 < text.length && ESCAPABLE.includes(text[i + 1])) { emit({ type: 'text', text: text[i + 1] }); i += 2; continue; }
     if (c === '\n') { emit({ type: 'br' }); i++; continue; }
     if (c === '`') {
@@ -310,7 +337,7 @@ function parseInline(text: string, inLink = false, issues?: string): Inline[] {
       i += run; continue;
     }
     let end = i + 1;
-    while (end < text.length && !'\\\n`[*_hH#'.includes(text[end])) end++;
+    while (end < text.length && !'\\\n`[*_hH#$'.includes(text[end])) end++;
     emit({ type: 'text', text: text.slice(i, end) }); i = end;
   }
   while (stack.length > 1) collapse();
