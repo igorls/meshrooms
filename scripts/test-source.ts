@@ -125,6 +125,45 @@ export function reportedFiles(junit: string) {
   return new Set([...junit.matchAll(/<testsuite\b[^>]*\bfile="([^"]*)"/g)].map(match => posix(match[1])));
 }
 
+export type FileTiming = { file: string; seconds: number; tests: number; serial?: boolean };
+
+/** Per-file durations from a Bun JUnit report (file-level <testsuite> entries, excluding nested describe blocks). */
+export function reportedFileTimings(junit: string, serial = false): FileTiming[] {
+  const byFile = new Map<string, FileTiming>();
+  for (const match of junit.matchAll(/<testsuite\b([^>]*)>/g)) {
+    const attrs = match[1];
+    // Nested describe() blocks carry a `line="..."` attribute; file-level suites omit it.
+    if (/\bline="/.test(attrs)) continue;
+    const fileMatch = /\bfile="([^"]+)"/.exec(attrs);
+    const timeMatch = /\btime="([^"]+)"/.exec(attrs);
+    if (!fileMatch || !timeMatch) continue;
+    const file = posix(fileMatch[1]);
+    const seconds = Number(timeMatch[1]);
+    if (!Number.isFinite(seconds)) continue;
+    const tests = Number(/\btests="(\d+)"/.exec(attrs)?.[1] ?? '0');
+    const prev = byFile.get(file);
+    if (!prev || seconds > prev.seconds) byFile.set(file, { file, seconds, tests, ...(serial ? { serial: true } : {}) });
+  }
+  return [...byFile.values()];
+}
+
+/** Formats the top-N slowest test files and run wall time for CI/local visibility. */
+export function formatSlowestSummary(entries: FileTiming[], wallSeconds: number, limit = 10): string {
+  if (!entries.length) return '';
+  const sorted = [...entries].sort((a, b) => b.seconds - a.seconds || a.file.localeCompare(b.file));
+  const totalSeconds = sorted.reduce((sum, entry) => sum + entry.seconds, 0);
+  const top = sorted.slice(0, Math.max(1, limit));
+  const header = `test:source: wall ${wallSeconds.toFixed(1)}s across ${sorted.length} files (sum ${totalSeconds.toFixed(1)}s); top ${top.length} slowest:`;
+  const lines = top.map((entry, idx) => {
+    const rank = String(idx + 1).padStart(2, ' ');
+    const time = `${entry.seconds.toFixed(2)}s`.padStart(7, ' ');
+    const count = entry.tests ? ` (${entry.tests}t)` : '';
+    const tag = entry.serial ? ' [serial]' : '';
+    return `  ${rank}. ${time}  ${entry.file}${count}${tag}`;
+  });
+  return [header, ...lines].join('\n');
+}
+
 /** Rewrites Bun's timings file in a stable form: suite files only, sorted, rounded to 100 ms. */
 export function normalizeTimings(raw: { files?: Record<string, number> }, suite: string[]) {
   const keep = new Set(suite);
@@ -242,6 +281,7 @@ async function main(argv: string[]) {
   const relativeFiles = (files: string[]) => files.map(file => `./${file}`);
 
   try {
+    const startedAt = performance.now();
     console.error(`test:source: ${parallelFiles.length} files on ${workers} workers (MESHROOMS_TEST_WORKERS), then ${serialFiles.length} `
       + `one by one (SERIAL in scripts/test-source.ts); ${fileLimit} s per file (MESHROOMS_TEST_FILE_TIMEOUT_SECONDS). `
       + 'All of them one by one: bun run test:source:serial');
@@ -254,6 +294,7 @@ async function main(argv: string[]) {
       runs.push(await runBun(['bun', 'test', `--preload=${PRELOAD}`, '--reporter=junit', `--reporter-outfile=${serialJunit(i)}`,
         ...flags, ...args, ...relativeFiles([file])], { progressDir, fileLimit }));
     }
+    const wallSeconds = (performance.now() - startedAt) / 1000;
 
     let code = runs.find(run => run.code !== 0)?.code ?? 0;
     for (const { stuck } of runs.filter(run => run.stuck.length)) {
@@ -261,9 +302,15 @@ async function main(argv: string[]) {
       code ||= 1;
     }
     const reported = new Set<string>();
-    for (const report of [junit, ...serialFiles.map((_, i) => serialJunit(i))]) {
-      if (existsSync(report)) for (const file of reportedFiles(readFileSync(report, 'utf8'))) reported.add(file);
+    const fileTimings: FileTiming[] = [];
+    const reports = [{ path: junit, serial: false }, ...serialFiles.map((_, i) => ({ path: serialJunit(i), serial: true }))];
+    for (const report of reports) {
+      if (!existsSync(report.path)) continue;
+      const xml = readFileSync(report.path, 'utf8');
+      for (const file of reportedFiles(xml)) reported.add(file);
+      fileTimings.push(...reportedFileTimings(xml, report.serial));
     }
+    if (fileTimings.length) console.error(`\n${formatSlowestSummary(fileTimings, wallSeconds)}`);
     if (changed && reported.size) console.error(`\ntest:source: --changed picked ${reported.size} of ${suite.length} files:\n${[...reported].sort().map(file => `  - ${file}`).join('\n')}`);
     if (changed && !reported.size) {
       console.error(`\ntest:source: --changed ran NO tests: no test file of the suite imports a changed file, so none of the ${suite.length} `

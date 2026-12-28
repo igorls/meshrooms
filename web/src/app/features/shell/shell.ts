@@ -1,3 +1,4 @@
+export { DarkPalettePicker } from './dark-palette-picker';
 export { BannerStack, type BannerRoomRef, type JoinAlertItem } from './banner-stack';
 export { Inbox, type InboxItem, type InboxItemKind, type InboxRoom, type InboxSection } from './inbox';
 export { LocalePicker } from './locale-picker';

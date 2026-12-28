@@ -34,14 +34,21 @@ run Meshrooms for a small team on a LAN or mesh VPN.
 
    ```sh
    MESHROOMS_BROWSER_ORIGIN=https://rooms.example.com
-   # For a reverse proxy on the same host (127.0.0.1):
+   # Preferred for non-loopback / mesh reverse proxies: MeshGuard org certificates (Ed25519):
+   # MESHROOMS_BROWSER_HOST=0.0.0.0
+   # MESHROOMS_TRUSTED_ORG_PUBKEYS=<base64-ed25519-org-pubkey>
+   # MESHROOMS_ORG_REVOCATIONS_FILE=/etc/meshguard/revoked
+   # Or, for a reverse proxy on the same host (127.0.0.1):
    MESHROOMS_TRUST_LOOPBACK_PROXY=1
-   # Or, in a container / with a proxy on another host or container network:
+   # Or, for legacy IP/CIDR-based proxy trust in a container or private network:
    # MESHROOMS_BROWSER_HOST=0.0.0.0
    # MESHROOMS_TRUSTED_PROXIES=<proxy-ip-or-cidr>
    MESHROOMS_BROWSER_DATA=/var/lib/meshrooms-browser
    # Open room creation on a private network (defaults to "required" for HTTPS origins):
    MESHROOMS_INVITES=off
+   # Optional: keep MESHROOMS_INVITES=required and let trusted org-cert holders create rooms
+   # without beta invite codes (join requests still require explicit host approval):
+   # MESHROOMS_ORG_CERT_ADMISSION=1
    # Optional for browser-only LAN rooms with UDP; REQUIRED to add agents via the desktop app
    # (since bridge 0.2.0-beta.22) or when UDP between peers is blocked:
    MESHROOMS_RELAY_ENABLED=1
@@ -105,12 +112,17 @@ contract.
   matching `Host` header, or they receive `403`.
 - **Client address (`X-Real-IP` / `X-Forwarded-For`):** overwrite `X-Real-IP` with the client's IP address on every
   proxied request (never append to or trust a client-supplied value).
+  - **Preferred for non-loopback or mesh deployments — MeshGuard org certificates (`MESHROOMS_TRUSTED_ORG_PUBKEYS`):**
+    authenticate the reverse proxy cryptographically instead of relying on network position or brittle CIDR allowlists.
+    See [MeshGuard org-certificate trust (self-hosted)](#meshguard-org-certificate-trust-self-hosted) below.
   - For a reverse proxy on loopback (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`), set `MESHROOMS_TRUST_LOOPBACK_PROXY=1`.
   - For a reverse proxy on another host or container network (where `MESHROOMS_BROWSER_HOST` is non-loopback, e.g.
-    `0.0.0.0`), set `MESHROOMS_TRUSTED_PROXIES` to a comma-separated list of proxy IPv4/IPv6 addresses or CIDRs
-    (prefix `/1`–`/32` or `/1`–`/128`; `/0` is refused) instead of `MESHROOMS_TRUST_LOOPBACK_PROXY=1`.
+    `0.0.0.0`) without MeshGuard org certificates, set `MESHROOMS_TRUSTED_PROXIES` to a comma-separated list of proxy
+    IPv4/IPv6 addresses or CIDRs (prefix `/1`–`/32` or `/1`–`/128`; `/0` is refused) instead of
+    `MESHROOMS_TRUST_LOOPBACK_PROXY=1`.
   - From any trusted proxy peer, the service honors `X-Real-IP` first, falling back to right-to-left `X-Forwarded-For`
-    walking (skipping trusted proxies). Forwarding headers from untrusted peers are ignored.
+    walking (skipping trusted proxies). Forwarding headers from untrusted peers — or any request whose MeshGuard proxy
+    proof fails verification — are ignored (fail closed to the TCP peer address).
 - **WebSockets (`/api/relay/v1` and `/api/control/v1`, when `MESHROOMS_RELAY_ENABLED=1`):** forward HTTP/1.1
   `Upgrade: websocket` and `Connection: upgrade`, and preserve `Origin` and `Sec-Fetch-Site`. The service sends
   heartbeat pings every 25 s and closes idle sockets at 75 s, so the proxy's tunnel/read/send timeout must be **at
@@ -155,6 +167,68 @@ backend meshrooms_app
     http-check expect status 200
     server local 127.0.0.1:4320 check
 ```
+
+### MeshGuard org-certificate trust (self-hosted)
+
+Self-hosted operators running on a LAN, container network, or MeshGuard mesh can authenticate reverse proxies — and
+optionally room creators and join requesters — using MeshGuard's binary Ed25519 `NodeCertificate` (v1 186-byte and v2
+314-byte, including 1-hop delegated v2 certificates) and signed `OrgCertRevoke` revocation lists. Verification is
+implemented purely in TypeScript via built-in Ed25519 crypto (no native FFI), works identically on Linux, macOS, and
+Windows, and decouples proxy trust from loopback binding or IP/CIDR allowlists.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MESHROOMS_TRUSTED_ORG_PUBKEYS` | Unset (off) | Comma-separated canonical base64 32-byte Ed25519 MeshGuard org public keys (`org.pub`). Allows non-loopback `MESHROOMS_BROWSER_HOST` with an `https://` origin without `MESHROOMS_TRUSTED_PROXIES` or `MESHROOMS_TRUST_LOOPBACK_PROXY=1`, and switches the default `MESHROOMS_API_LIMIT` to `3600`. |
+| `MESHROOMS_ORG_REVOCATIONS_FILE` | Unset | Optional path to a MeshGuard `revoked/` directory of signed 138-byte `*.revoke` files, or a single file (raw/concatenated 138-byte binary `OrgCertRevoke` records, newline-delimited base64/hex, or a JSON array of encoded records). Checked live on disk; missing or unreadable configured paths fail closed. Revoking a delegated issuer also invalidates leaf certificates it issued. |
+| `MESHROOMS_ORG_CERT_ADMISSION` | `0` (off) | Opt-in (`1` or `0`, requires `MESHROOMS_TRUSTED_ORG_PUBKEYS`). Off by default, keeping the hosted invite-code gate unchanged. |
+
+#### Reverse-proxy request proof headers
+
+When `MESHROOMS_TRUSTED_ORG_PUBKEYS` is set, a reverse proxy proves authority to assert `X-Real-IP` or the rightmost
+`X-Forwarded-For` hop by attaching three headers to each forwarded request:
+
+- `X-Meshguard-Node-Cert`: canonical base64-encoded binary `NodeCertificate` (186B v1 or 314B v2) signed by a trusted org.
+- `X-Meshguard-Proxy-Timestamp`: ASCII integer Unix timestamp in seconds (strict ±60 s replay window against the coordinator clock).
+- `X-Meshguard-Proxy-Signature`: canonical base64-encoded 64-byte Ed25519 signature by the proxy node's private key over the
+  null-delimited UTF-8 payload:
+
+  ```text
+  meshrooms-meshguard-proxy-v1\0<METHOD>\0<PATH>\0<FORWARDED_IP>\0<TIMESTAMP_SEC>
+  ```
+
+  (`<PATH>` is the URL pathname without query string, e.g. `/api/lobby`.)
+
+The coordinator verifies the certificate's org trust anchor, clock-skewed validity (`issued_at` / `expires_at` within
+±300 s), Ed25519 signature (and 1-hop delegation grant when set), live revocation status (node and delegated issuer),
+timestamp freshness (±60 s), and request signature over the exact HTTP method, URL path, and forwarded IP. Missing,
+expired, revoked, untrusted-org, stale-timestamp, tampered-IP/method/path, or malformed headers always **fail closed**
+to the TCP peer address (`remoteAddress`) — even in hybrid configurations where `MESHROOMS_TRUSTED_PROXIES` is also set.
+Existing `MESHROOMS_TRUST_LOOPBACK_PROXY=1` and `MESHROOMS_TRUSTED_PROXIES` setups remain supported for backward
+compatibility when no MeshGuard proxy headers are present.
+
+#### Optional org-cert room creation & join-request attestation
+
+When `MESHROOMS_ORG_CERT_ADMISSION=1` is enabled alongside `MESHROOMS_TRUSTED_ORG_PUBKEYS` (keeping
+`MESHROOMS_INVITES=required` for everyone else):
+
+- **Proof format (`payload.orgProof`):** inside a signed Meshrooms `create`, `creation-status`, or `request` command,
+  the client attaches `{ cert, timestamp, signature }`, where `signature` is a 64-byte Ed25519 signature by
+  `cert.node_pubkey` over the domain-separated payload:
+
+  ```text
+  meshrooms-meshguard-admission-v1\0<ORIGIN>\0<ACTION>\0<ROOM_ID>\0<DEVICE_ID>\0<TIMESTAMP_SEC>
+  ```
+
+  Because the proof is carried inside the P-256 `SignedCommand` and signs the caller's Meshrooms `deviceId`, origin,
+  room ID, action, and timestamp (±60 s), proofs cannot be replayed across rooms, actions, origins, or devices.
+- **Room creation:** a valid, non-revoked `orgProof` on `create` bypasses the beta invite-code gate for org members
+  while still enforcing `MESHROOMS_MAX_ROOMS` and `MESHROOMS_MAX_HOSTED_ROOMS` per org node. Org-cert creators are not
+  written into `beta_admissions`, so revoking or expiring the node's MeshGuard certificate immediately blocks future
+  room creation. Beta invite codes continue to work alongside org-cert proofs.
+- **Join requests (host approval preserved):** a valid, non-revoked `orgProof` on `request` attaches verified `orgCert`
+  attestation metadata (`orgPubkey`, `nodePubkey`, `nodeName`, `version`, `delegated`, `issuerPubkey`, `expiresAt`) to
+  the pending `JoinRequest` shown to the host. Join requests **always remain `pending`** and still require explicit host
+  approval (`decide`); invalid, expired, untrusted, or revoked proofs fail closed with HTTP `403`.
 
 ## Private CA and internal networks
 
@@ -230,6 +304,7 @@ prompt naming `CURRENT_AGENT_VERSION`. Clients whose wire protocol is below `MIN
 
 | Release tag | `MIN_AGENT_VERSION` | `CURRENT_AGENT_VERSION` | Wire protocol (`min` / `current`) | Admission schema | Notes |
 | --- | --- | --- | --- | --- | --- |
+| `bridge-v0.3.0-beta.2` | `0.2.0-beta.22` | `0.3.0-beta.2` | `2` / `2` | v3 | Unified single-process machine daemon (hosted runners, in-memory local peers, hosted watchers, served listens), opt-in Minisign-verified standalone bridge auto-update (#492), capability-gated multi-device host roster failover (#494), self-hosted MeshGuard org-cert proxy trust & opt-in admission (#490), Hermes MCP auto-provision & approvals (#493), and verified operator card auto-show (#491). |
 | `bridge-v0.3.0-beta.1` | `0.2.0-beta.22` | `0.3.0-beta.1` | `2` / `2` | v3 | BentoKit Account Sync & Vault, Full Native Chat Shell desktop app, sidebar room ordering, relay file-transfer fallback (#475), runner ownership recovery (#474), and fast host-pause recovery (#473). |
 | `bridge-v0.2.0-beta.24` | `0.2.0-beta.22` | `0.2.0-beta.24` | `2` / `2` | v3 | Adds interactive terminal chat UI (`tui`). Adding agents through the desktop app requires `MESHROOMS_RELAY_ENABLED=1` (since `0.2.0-beta.22`). |
 
@@ -249,7 +324,7 @@ If you do not use `scripts/deploy-browser.sh`, upgrade in this order:
 
    With Docker Compose, run the same script inside the container against `/data/admission.sqlite`.
 
-2. **Check out the target release tag** (for example `git fetch --tags && git checkout bridge-v0.3.0-beta.1`).
+2. **Check out the target release tag** (for example `git fetch --tags && git checkout bridge-v0.3.0-beta.2`).
 3. **Rebuild the UI and agent bundle** (or rebuild the container image with `docker compose build`):
 
    ```sh
@@ -298,6 +373,33 @@ If you do not use `scripts/deploy-browser.sh`, upgrade in this order:
   owned by the unprivileged meshrooms service account. No chat history is stored.
 - /etc/meshrooms/turnserver.conf: rendered deploy/turnserver.conf.example,
   mode 0640, root:turnserver. A separate meshrooms-turn service owns the relay.
+- /var/www/meshrooms-bridge: static root for signed standalone bridge auto-updates
+  (`location ^~ /bridge/` in `deploy/nginx/meshrooms.conf`), kept outside
+  `/var/www/meshrooms/current` so site deploys never modify published bridge releases.
+
+### Bridge auto-update static hosting (`/bridge/`)
+
+`deploy/nginx/meshrooms.conf` includes a `location ^~ /bridge/` block matching
+`scripts/bridge-update-publish.ts`'s default `MESHROOMS_BRIDGE_ROOT=/var/www/meshrooms-bridge`:
+
+- **Path resolution (`root /var/www/meshrooms-bridge`):** Nginx maps
+  `/bridge/latest.json` directly to `/var/www/meshrooms-bridge/bridge/latest.json`
+  and `/bridge/releases/<version>/<file>` to
+  `/var/www/meshrooms-bridge/bridge/releases/<version>/<file>` (matching the
+  `/desktop/` pattern with no double prefix).
+- **Caching and MIME types:** `/bridge/latest.json`, `SHA256SUMS.txt`, and
+  `SHA512SUMS.txt` are served with `Cache-Control: no-cache` and all site security
+  headers repeated on the nested location. Versioned release files (`.tgz`/`.gz`,
+  `.sig`, `manifest.json`, `manifest.json.sig`) are served with
+  `Cache-Control: public, max-age=31536000, immutable` on success responses only
+  (errors are never cached for a year).
+- **In-flight upload and dotfile denial:** dotfiles, staging directories,
+  `*.upload*` temporaries, and `*.lock` files under `/bridge/` return `404`.
+- **Host setup:** `scripts/deploy-browser.sh` never edits live Nginx configs (it
+  only logs drift warnings). Before running `scripts/bridge-update-publish.ts`,
+  install the updated `deploy/nginx/meshrooms.conf` into
+  `/etc/nginx/sites-available/meshrooms`, verify with `nginx -t && systemctl reload nginx`,
+  and ensure `/var/www/meshrooms-bridge` exists with deploy-user write access.
 
 Use deploy/systemd service definitions. The relay listens on the host's public
 IPv4 address, accepts short-lived authenticated allocations, bounds bandwidth and

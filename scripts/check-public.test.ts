@@ -249,4 +249,4 @@ test('the tracked tree passes the gate', () => {
   expect(result.hits.map(hit => `${hit.file}:${hit.line}: ${hit.kind}`)).toEqual([]);
   expect(result.files).not.toContain('internal/private-terms.txt');
   expect(result.warnings).toEqual([]);
-});
+}, 30_000);

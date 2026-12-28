@@ -8,8 +8,8 @@
 }
 
 /* Phone: a 44px target with a filled 36px disc, matching Send (composer-core.css), so both sit concentric in the pill's
-   curve. No outline: an outlined circle inside the outlined pill drew a second ring. While the menu is open the plus
-   turns a quarter into a close mark, and the disc takes the accent tint. */
+   curve. No outline: an outlined circle inside the outlined pill drew a second ring. While the menu is open the disc
+   takes the accent tint (the plus turning into a close mark is the shared .mr-trigger-icon--cross). */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mr-compose-menu__trigger {
     inline-size: var(--control-height);
@@ -28,23 +28,9 @@
     background: var(--color-surface-switch) content-box;
   }
 
-  .mr-compose-menu__trigger svg {
-    transition: transform 200ms var(--ease-out);
-  }
-
   .mr-compose-menu__trigger[aria-expanded='true'] {
     background: var(--color-accent-pressed) content-box;
     color: var(--color-accent-ink);
-  }
-
-  .mr-compose-menu__trigger[aria-expanded='true'] svg {
-    transform: rotate(45deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .mr-compose-menu__trigger svg {
-    transition: none;
   }
 }
 

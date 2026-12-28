@@ -2,14 +2,38 @@
   display: block;
 }
 
+/* One field: the box is the edge, the value sits on it and Copy rides inside its end. Like any field drawn as a larger
+   shape, the box answers for both: its edge firms under the pointer, and keyboard focus anywhere in it (the value or
+   Copy) gives the whole box the accent edge and the halo, never an outline detached from it. */
 .mr-copy-field__wrap {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-1);
-  border: 1px solid var(--color-border-field);
+  gap: var(--space-2);
+  padding: 3px;
+  padding-inline-start: 0;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    background-color var(--dur-feedback) var(--ease-out),
+    box-shadow var(--dur-feedback) var(--ease-out);
+}
+
+.mr-copy-field__wrap:hover {
+  border-color: var(--color-border-field-hover);
   background: var(--color-surface);
+}
+
+.mr-copy-field__wrap:has(:focus-visible) {
+  border-color: var(--color-accent);
+  background: var(--color-surface);
+  box-shadow: var(--field-halo);
+}
+
+/* Copied: the edge takes the accent for as long as the button says so. */
+.mr-copy-field__wrap.is-copied {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
 }
 
 .mr-copy-field__input {
@@ -17,20 +41,105 @@
   min-inline-size: 0;
   border: 0;
   padding-block: var(--space-2);
-  padding-inline: var(--space-3);
+  padding-inline: var(--space-4) var(--space-2);
   font-family: var(--font-mono-ui);
   font-size: var(--text-label);
   text-overflow: ellipsis;
   background: transparent;
   color: var(--color-text);
+  cursor: text;
 }
 
+/* The box shows the focus; the outline stays, transparent, so forced-colors mode still draws one. */
+.mr-copy-field__input:focus,
 .mr-copy-field__input:focus-visible {
-  outline-offset: var(--focus-ring-offset);
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  box-shadow: none;
+}
+
+.mr-copy-field__input::selection {
+  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
 }
 
 .mr-copy-field__btn {
   flex-shrink: 0;
+  gap: var(--space-2);
+  border-radius: var(--radius-label);
+  color: var(--color-text-secondary);
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-copy-field__btn:hover {
+  background: var(--color-tint-hover);
+  color: var(--color-text);
+}
+
+/* Inside the box Copy is marked by a tint, not a ring of its own: the box already wears the focus. */
+.mr-copy-field__btn:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+.mr-copy-field__wrap.is-copied .mr-copy-field__btn {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+}
+
+/* The copy mark turns into a tick: the two share one place, one leaving as the other springs in. */
+.mr-copy-field__icons {
+  display: inline-grid;
+  flex: none;
+}
+
+.mr-copy-field__icon {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--dur-feedback) var(--ease-out),
+    scale var(--dur-glide) var(--ease-spring),
+    rotate var(--dur-glide) var(--ease-spring);
+}
+
+.mr-copy-field__icon--check,
+.mr-copy-field__wrap.is-copied .mr-copy-field__icon--copy {
+  opacity: 0;
+  scale: 0.4;
+  rotate: -30deg;
+}
+
+.mr-copy-field__wrap.is-copied .mr-copy-field__icon--check {
+  opacity: 1;
+  scale: 1;
+  rotate: 0deg;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-copy-field__wrap,
+  .mr-copy-field__btn,
+  .mr-copy-field__icon {
+    transition: none;
+  }
+
+  .mr-copy-field__icon--check,
+  .mr-copy-field__wrap.is-copied .mr-copy-field__icon--copy {
+    scale: 1;
+    rotate: 0deg;
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-copy-field__wrap {
+    border-color: CanvasText;
+  }
+
+  .mr-copy-field__wrap:has(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {

@@ -15,6 +15,7 @@ interface CardItem {
   readonly frame: CardFrameMode;
   readonly height: number | undefined;
   readonly themed: boolean;
+  readonly operated: boolean;
   readonly always: boolean;
   readonly stopped: CardStop | null;
   readonly labels: CardLabels;
@@ -39,6 +40,7 @@ export class MessageCards {
   private readonly cardTrust = inject(CardTrust);
   private readonly cardRoom = inject(RoomStore, { optional: true });
   protected readonly cardAdmission = computed(() => this.cardRoom?.cardAdmission(this.roomId(), this.row().deviceId));
+  protected readonly cardOperatorTrust = computed(() => this.cardRoom?.cardOperatorTrust(this.roomId()));
 
   /**
    * What the message shows in a sandboxed frame (#407): its card, if it has a valid one, and a Preview for every
@@ -65,16 +67,19 @@ export class MessageCards {
     };
     const items: CardItem[] = [];
     if (card) {
+      const admission = this.cardAdmission();
+      const operated =
+        admission !== undefined &&
+        readerOperatesSender({ memberId: r.memberId, deviceId: r.deviceId }, this.cardOperatorTrust());
       items.push({
         ref: card.attachment,
         url: urls.get(card.attachment.id) ?? null,
         frame: card.frame,
         height: card.height,
         themed: true,
+        operated,
         stopped: this.cardTrust.stopped(this.roomId(), card.attachment.sha256),
-        always:
-          readerOperatesSender({ memberId: r.memberId, deviceId: r.deviceId }) ||
-          this.cardTrust.always(this.roomId(), r.deviceId, this.cardAdmission()),
+        always: operated || this.cardTrust.always(this.roomId(), r.deviceId, admission),
         labels: {
           ...shared,
           heading: card.title,
@@ -91,6 +96,7 @@ export class MessageCards {
         frame: 'bleed',
         height: undefined,
         themed: false,
+        operated: false,
         stopped: this.cardTrust.stopped(this.roomId(), ref.sha256),
         always: false,
         labels: {

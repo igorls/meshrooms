@@ -1,0 +1,174 @@
+@let h = t().hermesAutoBind;
+<section class="mr-hermes-bind" [attr.aria-label]="h.title">
+  <div class="mr-hermes-bind__head">
+    <div class="mr-hermes-bind__intro">
+      <h2 class="mr-hermes-bind__title">{{ h.title }}</h2>
+      <p class="mr-hermes-bind__sub">{{ h.subtitle }}</p>
+    </div>
+    <button mrButton type="button" variant="quiet" size="compact" [disabled]="busy()" (click)="onRefresh()">
+      {{ h.refreshButton }}
+    </button>
+  </div>
+
+  @if (agents().length === 0) {
+    <p class="mr-hermes-bind__empty">{{ h.empty }}</p>
+  } @else {
+    <ul class="mr-hermes-bind__list">
+      @for (agent of agents(); track agentKey(agent)) {
+        <li class="mr-hermes-bind__item">
+          <div class="mr-hermes-bind__row">
+            <div class="mr-hermes-bind__who">
+              <strong class="mr-hermes-bind__name"><bdi dir="auto">{{ agent.name }}</bdi></strong>
+              <span class="mr-hermes-bind__room"><bdi dir="auto">{{ roomLabel(agent) }}</bdi></span>
+            </div>
+            <span class="mr-hermes-bind__badge" [class]="'is-' + agent.state">{{ stateLabel(agent) }}</span>
+          </div>
+
+          <div class="mr-hermes-bind__meta">
+            @if (bindingKindLabel(agent); as kindText) {
+              <span>{{ kindText }}</span>
+            }
+            <span>{{ mentionLabel(agent) }}</span>
+          </div>
+
+          @if (agent.state === 'awaiting-approval') {
+            <div mrNotice tone="info" live="status">
+              <span>{{ awaitingApprovalText() }}</span>
+            </div>
+          } @else if (agent.error) {
+            <div mrNotice tone="error" live="alert">
+              <span>{{ agent.error }}</span>
+            </div>
+          } @else if (agent.reason) {
+            <p class="mr-hermes-bind__reason">{{ agent.reason }}</p>
+          }
+
+          @if (isChooserOpen(agent)) {
+            <fieldset class="mr-hermes-bind__chooser">
+              <legend class="mr-hermes-bind__legend">{{ h.modeLegend }}</legend>
+              <label class="mr-hermes-bind__radio">
+                <input
+                  type="radio"
+                  [name]="'mr-hermes-mode-' + agentKey(agent)"
+                  [checked]="bindMode() === 'new'"
+                  (change)="setMode('new')"
+                />
+                <span>{{ h.modeNewLabel }}</span>
+              </label>
+              <p class="mr-hermes-bind__hint">{{ h.modeNewHint }}</p>
+
+              <label class="mr-hermes-bind__radio">
+                <input
+                  type="radio"
+                  [name]="'mr-hermes-mode-' + agentKey(agent)"
+                  [checked]="bindMode() === 'existing'"
+                  (change)="setMode('existing')"
+                />
+                <span>{{ h.modeExistingLabel }}</span>
+              </label>
+
+              @if (bindMode() === 'existing') {
+                <div class="mr-hermes-bind__existing">
+                  <div mrNotice tone="warn" live="alert">
+                    <span>{{ existingWarningText() }}</span>
+                  </div>
+                  @if (sessionOptions().length > 0) {
+                    <mr-select
+                      [options]="sessionOptions()"
+                      [value]="selectedSessionId()"
+                      [ariaLabel]="h.existingSessionLabel"
+                      [placeholder]="h.existingSessionPlaceholder"
+                      size="compact"
+                      (valueChange)="onSessionSelect($event)"
+                    />
+                  } @else {
+                    <p class="mr-hermes-bind__hint">{{ h.noSessions }}</p>
+                  }
+                </div>
+              }
+
+              <div class="mr-hermes-bind__actions">
+                <button
+                  mrButton
+                  type="button"
+                  variant="primary"
+                  size="compact"
+                  [disabled]="!canSubmitBind()"
+                  (click)="submitBind(agent)"
+                >
+                  {{ h.submitToApprovals }}
+                </button>
+                <button mrButton type="button" variant="quiet" size="compact" (click)="closeChooser()">
+                  {{ h.cancelAction }}
+                </button>
+              </div>
+            </fieldset>
+          } @else {
+            <div class="mr-hermes-bind__actions">
+              @if (agent.canBind) {
+                <button
+                  mrButton
+                  type="button"
+                  variant="primary"
+                  size="compact"
+                  [disabled]="busy()"
+                  (click)="openChooser(agent)"
+                >
+                  {{ h.enableAction }}
+                </button>
+              }
+              @if (agent.canPause) {
+                <button
+                  mrButton
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  [disabled]="busy()"
+                  (click)="onControl(agent, 'pause')"
+                >
+                  {{ h.pauseAction }}
+                </button>
+              }
+              @if (agent.canResume) {
+                <button
+                  mrButton
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  [disabled]="busy()"
+                  (click)="onControl(agent, 'resume')"
+                >
+                  {{ h.resumeAction }}
+                </button>
+              }
+              @if (agent.canTurnOff) {
+                <button
+                  mrButton
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  [disabled]="busy()"
+                  (click)="onControl(agent, 'off')"
+                >
+                  {{ h.turnOffAction }}
+                </button>
+              }
+              @if (agent.roomState === 'connected') {
+                <button
+                  mrButton
+                  type="button"
+                  variant="quiet"
+                  size="compact"
+                  [disabled]="busy()"
+                  (click)="onControl(agent, 'check')"
+                >
+                  {{ h.checkMentionAction }}
+                </button>
+              }
+            </div>
+          }
+        </li>
+      }
+    </ul>
+  }
+</section>

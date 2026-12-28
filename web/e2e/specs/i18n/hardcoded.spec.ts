@@ -46,6 +46,7 @@ const ALLOWLIST_EXACT = [
   'GitHub',
   'Hermes',
   'Codex',
+  'Muse',
   'en-XA',
   'pt-BR',
   'Relay',
@@ -252,9 +253,21 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
 
       const scripted = agents.create();
       await scripted.connect(match![0]);
-      const admit = room.admitButton(FIXTURE_AGENT).first();
-      if (await admit.isVisible().catch(() => false)) await admit.click();
-      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+      const meshReady = page
+        .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
+        .first();
+      await expect
+        .poll(
+          async () => {
+            const admit = room.requestRow(FIXTURE_AGENT).locator('button.mr-room-requests__admit').first();
+            if (await admit.isVisible().catch(() => false)) {
+              await admit.click().catch(() => undefined);
+            }
+            return meshReady.isVisible();
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(true);
 
       // MeshDialog
       await room.openMesh();
@@ -404,9 +417,21 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
 
       const scripted = agents.create();
       await scripted.connect(match![0]);
-      const admit = room.admitButton(FIXTURE_AGENT).first();
-      if (await admit.isVisible().catch(() => false)) await admit.click();
-      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+      const meshReady = page
+        .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
+        .first();
+      await expect
+        .poll(
+          async () => {
+            const admit = room.requestRow(FIXTURE_AGENT).locator('button.mr-room-requests__admit').first();
+            if (await admit.isVisible().catch(() => false)) {
+              await admit.click().catch(() => undefined);
+            }
+            return meshReady.isVisible();
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(true);
 
       await room.openMesh();
       await expect(mesh.dialog()).toBeVisible();

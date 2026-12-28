@@ -3,15 +3,12 @@
     <button
       type="button"
       #trigger
-      class="inbox-link mr-focus-ring" [attr.aria-label]="own().inbox + (total() ? ' · ' + label() : '')" [mrTooltip]="own().inbox" mrTooltipPlacement="end"
+      class="inbox-link mr-focus-ring" [attr.aria-label]="total() ? own().inbox + ' ' + badge() + ' · ' + label() : own().inbox" [mrTooltip]="own().inbox" mrTooltipPlacement="end"
       [attr.aria-current]="active() ? 'page' : null"
       [attr.aria-expanded]="active()"
       (click)="workspaceRequested.emit()"
     >
-      <svg mrIcon name="inbox" [size]="17" /><span class="link-label">{{ own().inbox }}</span>
-      @if (total()) {
-        <span class="count mr-tabular">{{ badge() }}</span>
-      }
+      <svg mrIcon name="inbox" [size]="17" /><span class="link-label">{{ own().inbox }}</span>@if (total()) {{{ ' ' }}<span class="count mr-tabular" aria-hidden="true">{{ badge() }}</span>}
     </button>
   }
 } @else {
@@ -35,6 +32,7 @@
     <span class="mr-inbox__icon">
       <svg
         mrIcon
+        class="mr-trigger-icon mr-trigger-icon--ring"
         [name]="surface() === 'launcher' ? 'inbox' : 'bell'"
         [size]="surface() === 'tab' ? 22 : 18"
         [stroke]="surface() === 'tab' ? 1.7 : 1.8"

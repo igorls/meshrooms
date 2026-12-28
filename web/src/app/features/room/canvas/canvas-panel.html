@@ -306,15 +306,28 @@
           <svg mrIcon name="link" [size]="15" />
         </button>
         <button
+          #cardOrigin="cdkOverlayOrigin"
+          cdkOverlayOrigin
           type="button"
           class="mr-canvas-tool mr-focus-ring"
-          [attr.aria-pressed]="pickerOpen()"
-          [mrTooltip]="c.tools.card" mrTooltipAria="none"
+          aria-haspopup="dialog"
+          [attr.aria-expanded]="pickerOpen()"
+          [mrTooltip]="pickerOpen() ? null : c.tools.card" mrTooltipAria="none"
           [attr.aria-label]="c.tools.card"
           (click)="togglePicker()"
         >
-          <svg mrIcon name="plus" [size]="15" />
+          <svg mrIcon name="plus" class="mr-trigger-icon mr-trigger-icon--cross" [size]="15" />
         </button>
+        <!-- Beside the toolbar, at the top of the button; a sheet on a phone. -->
+        <ng-template
+          mrPopover
+          placement="end-top"
+          [origin]="cardOrigin"
+          [open]="pickerOpen()"
+          (dismissed)="onPickerDismissed($event)"
+        >
+          <mr-canvas-card-picker (picked)="onRoomCardPicked($event)" (closed)="onPickerClosed()" />
+        </ng-template>
       </div>
 
       @if (store.tool() === 'shape') {
@@ -401,12 +414,6 @@
           <button mrButton variant="text" size="compact" type="button" (click)="store.cancelMoveMode()">
             {{ c.cancel }}
           </button>
-        </div>
-      }
-
-      @if (pickerOpen()) {
-        <div class="mr-canvas-picker-host">
-          <mr-canvas-card-picker (picked)="onRoomCardPicked($event)" (closed)="onPickerClosed()" />
         </div>
       }
 

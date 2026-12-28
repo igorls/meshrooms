@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { coverageProblems, EXCLUDED, manifestPaths, normalizeTimings, reportedFiles, SERIAL, SUITE_FLAGS, suiteFiles, workerCount } from './test-source';
+import { coverageProblems, EXCLUDED, formatSlowestSummary, manifestPaths, normalizeTimings, reportedFiles, reportedFileTimings, SERIAL, SUITE_FLAGS, suiteFiles, workerCount } from './test-source';
 
 const folders: string[] = [];
 afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -51,9 +51,32 @@ test('workers default to the CPU count capped at 8, and MESHROOMS_TEST_WORKERS o
   for (const bad of ['0', '-1', '1.5', 'many']) expect(() => workerCount({ MESHROOMS_TEST_WORKERS: bad }, 4)).toThrow(/MESHROOMS_TEST_WORKERS/);
 });
 
-test('the JUnit report names the files that reported, with forward slashes', () => {
-  const xml = '<testsuites><testsuite name="a" file="server\\a.test.ts" tests="1"></testsuite><testsuite name="b" file="scripts/b.test.ts"></testsuite></testsuites>';
+test('the JUnit report names the files that reported, with forward slashes, and extracts file-level timings for the top-10 slowest summary', () => {
+  const xml = [
+    '<testsuites>',
+    '  <testsuite name="server\\a.test.ts" file="server\\a.test.ts" tests="3" time="12.345">',
+    '    <testsuite name="inner describe" file="server\\a.test.ts" line="10" tests="2" time="10.0"></testsuite>',
+    '  </testsuite>',
+    '  <testsuite name="scripts/b.test.ts" file="scripts/b.test.ts" tests="1" time="0.50"></testsuite>',
+    '</testsuites>',
+  ].join('\n');
   expect([...reportedFiles(xml)]).toEqual(['server/a.test.ts', 'scripts/b.test.ts']);
+  expect(reportedFileTimings(xml)).toEqual([
+    { file: 'server/a.test.ts', seconds: 12.345, tests: 3 },
+    { file: 'scripts/b.test.ts', seconds: 0.5, tests: 1 },
+  ]);
+  const serialTimings = reportedFileTimings('<testsuites><testsuite name="server/s.test.ts" file="server/s.test.ts" tests="4" time="5.25"></testsuite></testsuites>', true);
+  expect(serialTimings).toEqual([{ file: 'server/s.test.ts', seconds: 5.25, tests: 4, serial: true }]);
+
+  const many = Array.from({ length: 12 }, (_, i) => ({ file: `server/f${String(i).padStart(2, '0')}.test.ts`, seconds: i + 0.5, tests: i + 1, ...(i === 11 ? { serial: true } : {}) }));
+  const summary = formatSlowestSummary(many, 18.4, 10);
+  const lines = summary.split('\n');
+  expect(lines).toHaveLength(11);
+  expect(lines[0]).toBe('test:source: wall 18.4s across 12 files (sum 72.0s); top 10 slowest:');
+  expect(lines[1]).toContain('1.  11.50s  server/f11.test.ts (12t) [serial]');
+  expect(lines[10]).toContain('10.   2.50s  server/f02.test.ts (3t)');
+  expect(summary).not.toContain('server/f01.test.ts');
+  expect(formatSlowestSummary([], 1)).toBe('');
 });
 
 test('timings are kept sorted, rounded and limited to the suite', () => {
@@ -87,7 +110,11 @@ function runRunner(root: string, ...args: string[]) {
 const serialFile = Object.keys(SERIAL)[0];
 
 test('the file limit holds for every file: in the parallel pass, in the serial pass, across retries and while refreshing timings', () => {
-  expect(runRunner(runnerTree({})).status).toBe(0);
+  const ok = runRunner(runnerTree({}));
+  expect(ok.status).toBe(0);
+  expect(ok.output).toContain('test:source: wall ');
+  expect(ok.output).toContain('slowest:');
+  expect(ok.output).toContain('server/quick.test.ts');
 
   const parallel = runRunner(runnerTree({ 'server/slow.test.ts': slow(1800) }));
   expect(parallel.status).not.toBe(0);

@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { doctorCommand, isRunnerCommand } from './agent-cli';
+import { processStartedAt, startedAfterLock } from './agent-watch';
 import { RUNNER_RUN_LOCK, claimRunner, deviceKey, findRunners, parsePsTable, readRegistry, runnerShouldStop } from './runner-guard';
 
 const dirs: string[] = [];
@@ -183,3 +184,52 @@ test('R2-B6: findRunners, isRunnerCommand, and doctor match runners spawned with
   expect(killed).toEqual([202, 303, 404]);
   expect(reaped.reaped).toBe(3);
 });
+
+/** A live process that is no runner, standing in for one that got a dead runner's pid; killed after the test. */
+const bystander = () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  return { pid: child.pid!, stop: () => { try { child.kill(); } catch { /* Gone. */ } } };
+};
+
+test('claimRunner tells gone when each lock was written, so a lock older than the live process it names is taken over', () => {
+  const s = setup(), other = bystander();
+  try {
+    const folderLock = join(s.roomDir, RUNNER_RUN_LOCK);
+    writeFileSync(folderLock, String(other.pid));
+    // Written two days before the process that now has its pid started (a reboot since).
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+    utimesSync(folderLock, twoDaysAgo, twoDaysAgo);
+    const asked: { pid: number; writtenAt?: number }[] = [];
+    const startedNow = Date.now();
+    const gone = (pid: number, writtenAt?: number) => { asked.push({ pid, writtenAt }); return startedAfterLock(startedNow, writtenAt); };
+    const claim = claimRunner({ ...s, roomId: room, deviceId: device, gone });
+    expect(claim.ok).toBe(true);
+    expect(asked[0].pid).toBe(other.pid);
+    expect(Math.abs(asked[0].writtenAt! - twoDaysAgo.getTime())).toBeLessThan(2_000);
+    expect(readFileSync(folderLock, 'utf8')).toBe(String(process.pid));
+    if (claim.ok) claim.release();
+    // A lock written after the process started is its own, and stands.
+    writeFileSync(folderLock, String(other.pid));
+    const refused = claimRunner({ ...s, roomId: room, deviceId: device, gone: (pid, writtenAt) => startedAfterLock(statSync(folderLock).mtimeMs - 60_000, writtenAt) });
+    expect(refused).toEqual({ ok: false, holder: other.pid, scope: 'folder' });
+  } finally { other.stop(); }
+});
+
+test.skipIf(process.platform !== 'win32')('on Windows a lock left before a reboot, naming a pid another program got since, is taken over by its start time', async () => {
+  const s = setup(), other = bystander();
+  try {
+    const started = processStartedAt(other.pid);
+    expect(started).toBeDefined();
+    const folderLock = join(s.roomDir, RUNNER_RUN_LOCK);
+    const gone = (pid: number, writtenAt?: number) => startedAfterLock(processStartedAt(pid), writtenAt);
+    // Written after it started: the process may be its writer, so the lock stands.
+    writeFileSync(folderLock, String(other.pid));
+    expect(claimRunner({ ...s, roomId: room, deviceId: device, gone })).toEqual({ ok: false, holder: other.pid, scope: 'folder' });
+    // Written well before it started: not its writer, taken over.
+    const before = new Date(started! - 86_400_000);
+    utimesSync(folderLock, before, before);
+    const claim = claimRunner({ ...s, roomId: room, deviceId: device, gone });
+    expect(claim.ok).toBe(true);
+    if (claim.ok) claim.release();
+  } finally { other.stop(); }
+}, 60_000);

@@ -36,11 +36,16 @@ export async function fakeRunner(dir: string, roomId: string, options: { kind?: 
   const pid = child.pid!;
   // Ready once the system shows its command line (and its first proof is written): a lookup before that sees nothing.
   const proofOk = () => { try { return !options.proofFile || JSON.parse(readFileSync(options.proofFile, 'utf8')).pid === pid; } catch { return false; } };
-  for (const by = Date.now() + 20_000; !(proofOk() && processInfo(pid)?.command.includes('meshrooms-agent.js'));) {
+  let info: ReturnType<typeof processInfo>;
+  for (const by = Date.now() + 20_000; ;) {
+    if (proofOk()) {
+      info = processInfo(pid);
+      if (info?.command.includes('meshrooms-agent.js')) break;
+    }
     if (Date.now() > by) { try { process.kill(pid); } catch { /* Gone. */ } throw new Error('the fake runner did not start'); }
-    await Bun.sleep(100);
+    await Bun.sleep(50);
   }
-  return { pid, started: processInfo(pid)?.started, alive: () => processRuns(pid), kill: () => { try { process.kill(pid); } catch { /* Gone. */ } } };
+  return { pid, started: info?.started, alive: () => processRuns(pid), kill: () => { try { process.kill(pid); } catch { /* Gone. */ } } };
 }
 /**
  * Whether the process runs: one killed but not yet reaped (a zombie, on Linux; by this test, or by init for an orphaned

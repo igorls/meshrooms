@@ -46,7 +46,12 @@
     "label": "Aparência",
     "system": "Sistema",
     "light": "Claro",
-    "dark": "Escuro"
+    "dark": "Escuro",
+    "darkPalette": {
+      "label": "Paleta escura",
+      "graphite": "Grafite",
+      "navy": "Marinho"
+    }
   },
   "roomColor": {
     "label": "Cor da sala",

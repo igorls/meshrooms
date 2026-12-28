@@ -69,7 +69,7 @@ export async function runnerAndPeers(names: string[], pause = 250) {
     return { deviceId, agent: personAgent(room.roomId, home) };
   };
   const sam = await member('Sam'), others = await Promise.all(names.map(member));
-  const runner = runBridge(sam.agent, quiet, { pause: () => Bun.sleep(pause) }).catch(error => error);
+  const runner = runBridge(sam.agent, quiet, { pause: () => Bun.sleep(pause), gatherMs: 150 }).catch(error => error);
   for (const { id } of (await room.host.status(room.roomId)).requests!) await room.host.send('decide', room.roomId, { requestId: id, admit: true });
   const peers = await Promise.all(others.map(async ({ agent }) => {
     const peer = await rawPeer(agent, sam.deviceId);

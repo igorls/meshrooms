@@ -211,7 +211,8 @@
   align-items: center;
   gap: var(--space-4);
   color: var(--color-rail-text);
-  padding: var(--space-4) var(--space-6);
+  min-block-size: var(--control-height);
+  padding: var(--space-2) var(--space-6);
   width: 100%;
   border-radius: var(--radius-control);
   font-weight: 550;

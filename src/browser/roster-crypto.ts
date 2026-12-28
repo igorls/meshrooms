@@ -13,6 +13,12 @@ import {
   type RemovedRosterEntry, type RosterBody, type RosterCert, type RosterCertBase, type RosterEntry, type RosterTransfer, type SignFn, type SignedRoster,
   type VerifyRosterOptions, type VerifyRosterResult,
 } from './relay-crypto';
+import {
+  authorizedHostSignKeys, canDeviceFailoverHost, hasOtherFailoverHost, isEligibleHostPublisher, roomSupportsHostFailover,
+} from './roster-trust';
+export {
+  authorizedHostSignKeys, canDeviceFailoverHost, hasOtherFailoverHost, isEligibleHostPublisher, roomSupportsHostFailover,
+};
 
 /**
  * Whether a verified roster may be used: every device it lists carries a capability at or above the required level. A
@@ -547,7 +553,10 @@ export async function verifyRoster(
     if (timesErr) return { ok: false, reason: timesErr };
 
     if (typedBody.host !== prevBody.host) {
-      // Host transfer step (N -> N+1): previous host signs version N+1 naming the new host; new host signs N+2+.
+      // Host change step (N -> N+1):
+      // 1) Explicit host transfer: previous host signs version N+1 naming the new host; new host signs N+2+.
+      // 2) Same-member multi-device failover (#363): a non-delegated human device of the host member listed in
+      //    `prevBody.devices` signs version N+1 claiming `body.host` (checked below if prevHost signature fails).
       signerDeviceId = prevBody.host;
       signerPublicKey = prevHostEntry.sign;
       const oldHostInNew = deviceMap.get(prevBody.host);
@@ -561,18 +570,40 @@ export async function verifyRoster(
     }
   }
 
+  // When chaining from `options.previous`, `expectedHostPin` pins the previous roster's host (whose verified roster
+  // authorizes either an explicit transfer or a same-member failover); standalone rosters pin `signerDeviceId`.
+  const pinTargetId = options.previous ? options.previous.body.host : signerDeviceId;
   if (options.expectedHostPin !== undefined) {
     const pin = options.expectedHostPin;
     if (!HEX_PIN.test(pin)) {
       return { ok: false, reason: 'Invalid expectedHostPin format' };
     }
-    if (!signerDeviceId.toLowerCase().startsWith(pin)) {
-      return { ok: false, reason: `Host pin mismatch: expected ${pin}, got ${signerDeviceId.slice(0, pin.length)}` };
+    if (!pinTargetId.toLowerCase().startsWith(pin)) {
+      return { ok: false, reason: `Host pin mismatch: expected ${pin}, got ${pinTargetId.slice(0, pin.length)}` };
     }
   }
 
   // Verify host signature over canonical RosterBody before inspecting entries.
-  const hostSigOk = await verify(signerPublicKey, canonicalize(typedBody), signed.signature);
+  const canonicalBody = canonicalize(typedBody);
+  let hostSigOk = await verify(signerPublicKey, canonicalBody, signed.signature);
+  let isSelfFailover = false;
+  if (!hostSigOk && options.previous && typedBody.host !== options.previous.body.host) {
+    const prevClaimant = canDeviceFailoverHost(options.previous.body, typedBody.host);
+    if (prevClaimant) {
+      if (newHostEntry.sign !== prevClaimant.sign) {
+        return { ok: false, reason: 'Failover host signing key mismatch with previous roster' };
+      }
+      if (newHostEntry.memberId !== prevClaimant.memberId || newHostEntry.role !== 'human') {
+        return { ok: false, reason: 'Failover host member or role changed' };
+      }
+      hostSigOk = await verify(prevClaimant.sign, canonicalBody, signed.signature);
+      if (hostSigOk) {
+        signerDeviceId = typedBody.host;
+        signerPublicKey = prevClaimant.sign;
+        isSelfFailover = true;
+      }
+    }
+  }
   if (!hostSigOk) {
     return { ok: false, reason: 'Invalid host signature on roster' };
   }
@@ -583,8 +614,13 @@ export async function verifyRoster(
   }
   // On a host-transfer roster marked with `tv: 1`, verify the compact transfer statement under the old host's key.
   if (hasTransferMark) {
-    if (!options.previous || typedBody.host === options.previous.body.host) {
-      return { ok: false, reason: 'Roster transfer statement on a non-transfer roster' };
+    if (!options.previous || typedBody.host === options.previous.body.host || isSelfFailover) {
+      return {
+        ok: false,
+        reason: isSelfFailover
+          ? 'Roster transfer statement requires previous host signature'
+          : 'Roster transfer statement on a non-transfer roster',
+      };
     }
     if (!await verify(signerPublicKey, rosterTransfer(options.roomId, typedBody.version, hash, newHostEntry.sign), signed.transfer as string)) {
       return { ok: false, reason: 'Roster transfer statement does not match its body or signer' };

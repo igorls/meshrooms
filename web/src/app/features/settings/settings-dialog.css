@@ -147,7 +147,7 @@
   line-height: 1.45;
 }
 
-.mr-settings-row :is(mr-locale-picker, mr-theme-picker) {
+.mr-settings-row :is(mr-locale-picker, mr-theme-picker, mr-dark-palette-picker) {
   display: grid;
   inline-size: 11.5rem;
 }
@@ -274,7 +274,7 @@
     grid-template-columns: auto minmax(0, 1fr);
   }
 
-  .mr-settings-row :is(mr-locale-picker, mr-theme-picker, button) {
+  .mr-settings-row :is(mr-locale-picker, mr-theme-picker, mr-dark-palette-picker, button) {
     grid-column: 2;
     inline-size: 100%;
   }

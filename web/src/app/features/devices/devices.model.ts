@@ -2,10 +2,16 @@ import type { TranslationNamespaces } from '@angular-translation-service/core';
 import type { ControlPeer } from '@domain/browser/control-client';
 import type { LocalAgentsApi } from '../../data-plane/protocol.model';
 import type { MachineRecord, RemoteTurnRecord } from '../../state/devices/control-storage';
-import type { MachineHello } from '../../state/devices/devices-store';
+import type {
+  HermesBindRequest,
+  HermesControlRequest,
+  HermesRemoteAgent,
+  MachineHello,
+} from '../../state/devices/devices-store';
 import type { SessionRoomLink } from '../../state/local/session-rooms';
 
 export { buildRoomsBySessionMap, type SessionRoomLink } from '../../state/local/session-rooms';
+export type { HermesBindRequest, HermesControlRequest, HermesRemoteAgent };
 
 export type HarnessScan = Awaited<ReturnType<LocalAgentsApi['harnesses']>>[number];
 export type HarnessId = HarnessScan['harness'];
@@ -39,6 +45,7 @@ export interface DeviceCardView {
   readonly policyEnabled: boolean;
   readonly selectedHarness: HarnessId | null;
   readonly sessionListing: SessionListing | undefined;
+  readonly hermesAgents?: readonly HermesRemoteAgent[];
 }
 
 export interface SessionPaneContext {

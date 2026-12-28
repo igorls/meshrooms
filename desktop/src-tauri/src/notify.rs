@@ -385,15 +385,17 @@ impl Reader {
         &self.prefs
     }
 
-    /// The arguments of the next read: a long poll once there is a cursor, unless the summary is due (its reviews are
-    /// read every `EVERY` meanwhile).
-    pub fn args(&self) -> Vec<String> {
-        let mut args = vec!["person".to_string(), "notifications".to_string()];
-        if let Some(cursor) = &self.cursor {
-            let wait = if self.summary_due() { 0 } else { LONG_POLL.as_secs() };
-            args.extend(["--after".to_string(), cursor.clone(), "--wait".to_string(), wait.to_string()]);
+    /// The next read of the daemon's feed, and how long the daemon may hold it: a long poll once there is a cursor,
+    /// unless the summary is due (its reviews are read every `EVERY` meanwhile). What `person notifications` asked it.
+    pub fn request(&self) -> (String, u64) {
+        match &self.cursor {
+            Some(cursor) => {
+                let wait = if self.summary_due() { 0 } else { LONG_POLL.as_secs() };
+                let after: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
+                (format!("/api/local/notifications?after={after}&wait={wait}"), wait)
+            }
+            None => ("/api/local/notifications".to_string(), 0),
         }
-        args
     }
 
     /// How long to wait before the next read: the backoff after failures, `EVERY` while the summary is due, else none
@@ -816,11 +818,11 @@ fn hide(_: &AppHandle, tag: &str) {
     linux::hide(tag);
 }
 
-/// Runs one bridge command for the app, with its proof on stdin.
-fn app_cli(app: &AppHandle, args: &[String]) -> Result<Value, String> {
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let proof = crate::pair::app_proof()?;
-    crate::bridge::cli_with_input(&*crate::bridge(app)?, &refs, Some(format!("{proof}\n").as_bytes()))
+/// Asks the daemon straight away, with its control token once it proved itself (main.rs proven_endpoint): what
+/// `person notifications` and `agent review` relayed to it, without starting a bridge process for every read.
+fn ask(path: &str, wait: u64) -> Result<Value, String> {
+    let (port, token) = crate::proven_endpoint()?;
+    crate::loopback_http_json_within(port, "GET", path, Some(&token), wait + 15)
 }
 
 /// The feed reader: every `EVERY`, posts what the daemon's feed has, and the agents summary when it is due.
@@ -829,7 +831,8 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || {
         let mut reader = Reader::default();
         loop {
-            let answer = app_cli(&app, &reader.args());
+            let (path, wait) = reader.request();
+            let answer = ask(&path, wait);
             if let Err(error) = &answer {
                 trace(&format!("the feed couldn't be read: {}", crate::text::clean(error, 120)));
             }
@@ -861,7 +864,7 @@ pub fn start(app: &AppHandle) {
                 trace("the daemon answers: the agents summary is due");
             }
             if reader.review_now(Instant::now()) {
-                let review = app_cli(&app, &["agent".into(), "review".into()]);
+                let review = ask("/api/local/app/review", 5);
                 if let Ok(review) = &review {
                     crate::review::refreshed(&app, review.clone());
                 }
@@ -1028,12 +1031,12 @@ mod tests {
     fn the_reader_starts_at_the_end_posts_what_follows_and_makes_the_summary_due_on_start_and_reconnect() {
         let mut reader = Reader::default();
         let now = Instant::now();
-        assert_eq!(reader.args(), vec!["person", "notifications"]);
+        assert_eq!(reader.request(), ("/api/local/notifications".to_string(), 0));
         // The app starts: the first answer gives the cursor only, and the summary is due.
         assert!(reader.read(Ok(json!({ "cursor": "abcd0123.4", "notifications": [] })), now).is_empty());
         assert!(reader.summary_due());
         // While the summary is due, the feed is read without waiting (its reviews go every EVERY).
-        assert_eq!(reader.args(), vec!["person", "notifications", "--after", "abcd0123.4", "--wait", "0"]);
+        assert_eq!(reader.request(), ("/api/local/notifications?after=abcd0123.4&wait=0".to_string(), 0));
         assert_eq!(reader.pause(), EVERY);
         // Agents still starting: the summary waits, up to SETTLE.
         let starting = review(json!([{ "name": "Wren", "title": "Launch", "state": "starting" }]), 0, 0);
@@ -1045,7 +1048,7 @@ mod tests {
         assert!(!reader.summary_due());
         assert_eq!(reader.reviewed(Ok(live.clone()), now + Duration::from_secs(20), true), None, "posted once");
         // Then a long poll, read again at once when it answers.
-        assert_eq!(reader.args(), vec!["person", "notifications", "--after", "abcd0123.4", "--wait", "20"]);
+        assert_eq!(reader.request(), ("/api/local/notifications?after=abcd0123.4&wait=20".to_string(), 20));
         assert!(reader.pause() < Duration::from_secs(1));
         // Entries after the cursor are posted, and a withdrawal takes one down.
         let posted = reader.read(
@@ -1058,7 +1061,7 @@ mod tests {
         assert!(matches!(posted.as_slice(), [Entry::Post(Notice { tier: Tier::ForYou, .. }), Entry::Withdraw(tag)] if *tag == format!("room:{ROOM}")));
         // A read that fails keeps the cursor; the same daemon answering again is no reconnect.
         assert!(reader.read(Err("the bridge was slow".into()), now).is_empty());
-        assert_eq!(reader.args(), vec!["person", "notifications", "--after", "abcd0123.6", "--wait", "20"]);
+        assert_eq!(reader.request(), ("/api/local/notifications?after=abcd0123.6&wait=20".to_string(), 20));
         assert_eq!(reader.pause(), FIRST_BACKOFF);
         assert!(reader.read(Ok(json!({ "cursor": "abcd0123.6", "notifications": [] })), now).is_empty());
         assert!(!reader.summary_due());

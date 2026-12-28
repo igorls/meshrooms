@@ -60,6 +60,13 @@
  *                                                         signs the fixed audit JSONL footer shape with this device key
  *                                                         (attests that this device's holder signed the hash; content-blind)
  *   GET    /api/local/notifications?after=<cursor>        (control token only) the app's notification feed, see Notifier
+ *   POST   /api/local/app/listen {v, args, agentHome, pid}  (control token only) `listen --until-addressed` served for the
+ *                                                         launcher's light client (listen-client.ts): NDJSON lines of its
+ *                                                         log, a beat now and then, then its end (agent-cli.ts servedListens)
+ *   GET    /api/local/app/status | bindings | account-status  (control token only) what `daemon status`, `bindings --json` and
+ *                                                         `person account-status --json` print, answered by the daemon for
+ *                                                         the app's polls (agent-cli.ts appAnswers); bindings without
+ *                                                         pending.now (null), which re-reads every room
  *   GET    /api/local/app/bridges                         (control token only) local bridge inventory
  *   POST   /api/local/app/bridges/:action/:preview        (control token only) change a reviewed selection
  *   GET    /api/local/app/review                          (control token only) the bound agents, for the app's start notice
@@ -100,6 +107,7 @@ import { answerFields } from '../src/browser/answer-fields';
 import { signCompanionAttestation } from '../src/browser/companion-attest';
 import { verifiedPhoneLink } from '../src/browser/phone-pairing';
 import { isVersion } from '../src/browser/versions';
+import { LISTEN_SERVE_PATH, SERVED_BEAT_MS } from './listen-client';
 import { LocalVfsError, VFS_CALLS, VFS_READS, VFS_WRITE_BODY_LIMIT, localVfs, type VfsCall, type VfsRpc } from './local-vfs';
 import { ARTIFACT_FRAME_CSP, ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../src/browser/artifact-frame';
 import { IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isSha256 } from '../src/browser/files';
@@ -112,7 +120,11 @@ import {
 } from './person';
 import { freshHostLink } from '../src/browser/host-link';
 import { agentRoute, type AgentServices } from './local-agents';
-import { agentReview, pauseIdentity, resumeIdentity } from './agents';
+import {
+  agentReview, checkHermesMentionHandled, hermesAgentsStatus, identityInRoom, pauseIdentity, readApprovals,
+  requestExistingBinding, requestNewBinding, resumeIdentity, unbindIdentity,
+} from './agents';
+import { harnessPreferences } from './harness-apps';
 import { NotificationWatch, notifyLevel, notifyPrefs, notifySettings, saveNotifyPrefs, setNotifyLevel } from './notifications';
 import { machineRemoteDeps, remoteRoute, sweepPromptFiles, type RemoteDeps, type RemoteRouteContext } from './remote-control';
 import type { RemoteMachines } from './control-machines';
@@ -386,6 +398,29 @@ export class EventFeed {
 
 const SECURITY = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin' };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { ...SECURITY, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" } });
+/**
+ * A served listen's answer as it goes (listen-client.ts reads it): one JSON object per line, `{log}` for each line it
+ * logs, `{beat}` every SERVED_BEAT_MS so neither side takes the other for gone, and `{end}` with what the bridge would
+ * have printed and its exit code. A listen that ends without an answer (its client is gone, the daemon stops) just closes.
+ */
+function servedListenResponse(run: Extract<ServedListenStart, { run: unknown }>['run'], requestSignal: AbortSignal): Response {
+  const ended = new AbortController(), encoder = new TextEncoder();
+  let beat: ReturnType<typeof setInterval> | undefined;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (event: object) => {
+        if (ended.signal.aborted) return;
+        try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); } catch { ended.abort(); }
+      };
+      if (requestSignal.aborted) ended.abort(); else requestSignal.addEventListener('abort', () => ended.abort(), { once: true });
+      beat = setInterval(() => send({ beat: true }), SERVED_BEAT_MS);
+      void run(ended.signal, log => send({ log })).then(end => { if (end) send({ end }); }, error => send({ end: { exitCode: 1, stderr: error instanceof Error ? error.message : String(error) } }))
+        .finally(() => { clearInterval(beat); try { controller.close(); } catch { /* Gone already. */ } });
+    },
+    cancel() { clearInterval(beat); ended.abort(); },
+  });
+  return new Response(stream, { headers: { ...SECURITY, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' } });
+}
 const DESKTOP_ORIGINS = ['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost'];
 const desktopAncestors = DESKTOP_ORIGINS.join(' ');
 // Browsers check every ancestor: the same-origin room page AND its native
@@ -499,10 +534,22 @@ export type LocalApiOptions = { access: LocalAccess; port: number; feed: EventFe
   /** How the documents routes reach a room's runner (local-vfs.ts); vfsRpcCall unless a test says otherwise. */
   vfsRpc?: VfsRpc;
   /** How long take-new-host waits for the room's runner to answer (person.ts takeNewHostSettled); its default otherwise. */
-  newHostWaitMs?: number };
+  newHostWaitMs?: number;
+  /** Served listens (agent-cli.ts servedListens); without them /api/local/app/listen answers 404, and the client runs the bridge. */
+  listen?: ServedListens;
+  /** The daemon's answers to the app's polls (agent-cli.ts appAnswers); without them those routes answer 404 and the app runs the bridge. */
+  app?: AppAnswers };
+/** What the app's polls ask of the daemon: `daemon status`, `bindings --json` and `person account-status --json`. */
+export type AppAnswers = { status(): unknown; bindings(): unknown | Promise<unknown>; account(): Promise<unknown> };
+/** What the listen route asks of the daemon's served listens. */
+export type ServedListens = { readonly stopping: boolean; start(input: unknown): ServedListenStart };
+/** How a served listen ended: what the bridge would have printed and its exit code. */
+export type ServedListenEnd = { exitCode: number; stdout?: string; stderr?: string };
+/** A served listen ready to run, or why the client should run the bridge itself (an old daemon answers 404 the same way). */
+export type ServedListenStart = { fallback: string } | { stopping: true } | { run: (signal: AbortSignal, log: (line: string) => void) => Promise<ServedListenEnd | undefined> };
 /** What the handler may ask of the server it runs in: a longer idle timeout for one request (a remote turn). */
 export type RequestTimeouts = { timeout(request: Request, seconds: number): void };
-export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, bridges, approvals = false, notifications, startedAt = Date.now(), remote, machine, machines, vfsRpc, newHostWaitMs: newHostWait }: LocalApiOptions) {
+export function localApiHandler({ access, port, feed, home = personHome(), distDir, uiFiles, agents, bridges, approvals = false, notifications, startedAt = Date.now(), remote, machine, machines, vfsRpc, newHostWaitMs: newHostWait, listen, app }: LocalApiOptions) {
   // localhost still names this server (a page load), but only the 127.0.0.1 origin may use the API.
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]), pageOrigin = `http://127.0.0.1:${port}`;
   const room = (id: string) => listedAgents(home).find(r => r.room.roomId === id) ?? fail(404, 'This person is not in that room. Join it from its link, in the Meshrooms app.', 'room-not-found');
@@ -594,6 +641,36 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
         notifications?.viewing(control ? 'control' : createHash('sha256').update(token!).digest('hex'), (await body(request)).roomId);
         return json({ ok: true });
       }
+      // The app's polls, answered here instead of by a bridge process each (agent-cli.ts appAnswers).
+      const appAnswer = /^\/api\/local\/app\/(status|bindings|account-status)$/.exec(url.pathname)?.[1];
+      if (appAnswer) {
+        if (!control) fail(403, 'This is for the Meshrooms app only.', 'control-token-required');
+        if (request.method !== 'GET') fail(405, 'Use GET.', 'method-not-allowed');
+        if (!app) fail(404, 'Update the desktop background service.', 'not-served');
+        if (appAnswer === 'status') return json(app!.status());
+        // Bindings may wait for a fresh process table (a read takes seconds), and the account for the service.
+        server?.timeout(request, 90);
+        if (appAnswer === 'bindings') return json(await app!.bindings());
+        try { return json(await app!.account()); }
+        catch (error) { fail(502, error instanceof Error ? error.message : String(error), 'account-unreachable'); }
+      }
+      // `listen --until-addressed` for the launcher's light client: the request stays open while the daemon waits.
+      if (url.pathname === LISTEN_SERVE_PATH) {
+        if (!control) fail(403, 'This is for the Meshrooms bridge only.', 'control-token-required');
+        if (request.method !== 'POST') fail(405, 'Use POST.', 'method-not-allowed');
+        if (!listen) fail(404, 'This Meshrooms does not serve listens.', 'not-served');
+        // Stopping: the client asks the next daemon.
+        if (listen!.stopping) fail(503, 'Meshrooms is stopping.', 'stopping');
+        const parsed = await body(request);
+        // Re-check after awaiting the body: stopAll() may have run while reading the request.
+        if (listen!.stopping) return fail(503, 'Meshrooms is stopping.', 'stopping');
+        const start = listen!.start(parsed);
+        if ('stopping' in start) return fail(503, 'Meshrooms is stopping.', 'stopping');
+        if ('fallback' in start) return json({ fallback: start.fallback }, 409);
+        // Open for as long as the wait: never closed for being idle (a beat goes every SERVED_BEAT_MS besides).
+        server?.timeout(request, 0);
+        return servedListenResponse(start.run, request.signal);
+      }
       if (url.pathname.startsWith('/api/local/app/bridges')) {
         if (!control) return fail(403, 'This is for the Meshrooms app only.', 'control-token-required');
         if (!bridges) return fail(503, 'Update the desktop background service.', 'agents-unavailable');
@@ -601,6 +678,63 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
         const change = /^\/api\/local\/app\/bridges\/(manage|manage-all|release|restart|enable|disable)\/([a-f0-9]{64})$/.exec(url.pathname);
         if (request.method === 'POST' && change) return json(await bridges(change[1], change[2]));
         return fail(404, 'Unknown bridge action.', 'not-found');
+      }
+      // App-only Hermes automatic-reply controls (Tray / Manage bridges drawer): every bind request files a native
+      // approval (zero silent bypass), and mention-handled checks inspect room metadata strictly locally.
+      if (url.pathname === '/api/local/app/hermes' || url.pathname.startsWith('/api/local/app/hermes/')) {
+        if (!control) return fail(403, 'This is for the Meshrooms app only.', 'control-token-required');
+        if (!agents) return fail(503, 'Agents are not available in this version of Meshrooms.', 'agents-unavailable');
+        if (url.pathname === '/api/local/app/hermes' && request.method === 'GET') {
+          const [scan, listing] = await Promise.all([
+            agents.scanner.scan().catch(() => []),
+            agents.scanner.sessions('hermes').catch(() => ({ harness: 'hermes' as const, sessionsAvailable: false, sessions: [], truncated: false })),
+          ]);
+          const hermesScan = scan.find(s => s.harness === 'hermes');
+          const preference = harnessPreferences(home).hermes;
+          return json({
+            detected: !!hermesScan?.detected,
+            enabled: !!preference?.enabled,
+            approvalsWaiting: readApprovals(home).length,
+            agents: hermesAgentsStatus(home, Date.now(), startedAt),
+            sessions: listing,
+          });
+        }
+        if (url.pathname === '/api/local/app/hermes/bind' && request.method === 'POST') {
+          const input = await body(request);
+          const roomId = typeof input.roomId === 'string' ? input.roomId : '';
+          const identityId = typeof input.identityId === 'string' ? input.identityId : '';
+          const mode = input.mode === 'existing' ? 'existing' : input.mode === 'new' || input.mode === undefined ? 'new' : null;
+          if (!mode) fail(400, 'Use mode "new" or "existing".', 'invalid-bind-request');
+          const { identity } = identityInRoom(home, roomId, identityId);
+          if (identity.harness !== 'hermes') fail(400, `${identity.name} is not a Hermes agent.`, 'invalid-bind-request');
+          if (mode === 'new') {
+            const filed = await requestNewBinding(roomId, identityId, home);
+            return json({ ok: true, approval: 'pending', approvalId: filed.id, mode: 'new', state: 'awaiting-approval', agents: hermesAgentsStatus(home, Date.now(), startedAt) }, 202);
+          }
+          const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(sessionId)) fail(400, 'Choose an existing Hermes session.', 'invalid-session-id');
+          const listed = (await agents.scanner.sessions('hermes')).sessions.find(s => s.id === sessionId);
+          if (!listed) return fail(404, 'That Hermes session is no longer listed on this computer.', 'session-not-found');
+          const filed = await requestExistingBinding(roomId, identityId, { id: listed.id, title: listed.title, folder: listed.folder }, agents.deps, home);
+          return json({ ok: true, approval: 'pending', approvalId: filed.id, mode: 'existing', state: 'awaiting-approval', agents: hermesAgentsStatus(home, Date.now(), startedAt) }, 202);
+        }
+        if (url.pathname === '/api/local/app/hermes/control' && request.method === 'POST') {
+          const input = await body(request);
+          const roomId = typeof input.roomId === 'string' ? input.roomId : '';
+          const identityId = typeof input.identityId === 'string' ? input.identityId : '';
+          const action = input.action;
+          const { identity } = identityInRoom(home, roomId, identityId);
+          if (identity.harness !== 'hermes') fail(400, `${identity.name} is not a Hermes agent.`, 'invalid-bind-request');
+          if (action === 'pause') await pauseIdentity(roomId, identityId, agents.deps, home);
+          else if (action === 'resume') await resumeIdentity(roomId, identityId, agents.deps, home, input.confirmHold);
+          else if (action === 'off') await unbindIdentity(roomId, identityId, agents.deps, home);
+          else if (action !== 'check') fail(400, 'Use action "pause", "resume", "off", or "check".', 'invalid-command-action');
+          const mention = checkHermesMentionHandled(home, roomId, identityId);
+          const list = hermesAgentsStatus(home, Date.now(), startedAt);
+          const agent = list.find(a => a.identityId === identity.id && a.roomId === roomId) ?? null;
+          return json({ ok: true, action, agent, mention, agents: list });
+        }
+        return fail(404, 'Unknown Hermes action.', 'not-found');
       }
       // The app's own: its notification feed, the bound agents for its start notice, and its Review window's Pause and
       // Resume. A local program's control token only, never the page's session token (local-agents.ts says why).
@@ -1180,7 +1314,7 @@ export function preferredPort(env: Record<string, string | undefined> = process.
  */
 export function startLocalApi(options: { dir: string; home?: string; port?: number; log: (line: string) => void; distDir?: string; uiFiles?: Map<string, Uint8Array>; agents?: AgentServices; approvals?: boolean;
   bridges?: LocalApiOptions['bridges'];
-  remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; machines?: RemoteMachines; vfsRpc?: VfsRpc; newHostWaitMs?: number }) {
+  remote?: RemoteDeps; machine?: RemoteRouteContext['machine']; machines?: RemoteMachines; vfsRpc?: VfsRpc; newHostWaitMs?: number; listen?: ServedListens; app?: AppAnswers }) {
   const { dir, home = personHome(), log } = options, preferred = options.port ?? preferredPort();
   const access = new LocalAccess(), feed = new EventFeed(home), notifications = new NotificationWatch(home), startedAt = Date.now();
   // Messages already held when the daemon starts are the feed's baseline: they are not news, and don't notify.
@@ -1203,7 +1337,7 @@ export function startLocalApi(options: { dir: string; home?: string; port?: numb
   handler = localApiHandler({ access, port, feed, home, ...(options.distDir ? { distDir: options.distDir } : {}), ...(options.uiFiles ? { uiFiles: options.uiFiles } : {}),
     bridges: options.bridges,
     ...(options.agents ? { agents: options.agents } : {}), ...(options.approvals ? { approvals: true } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.machine ? { machine: options.machine } : {}), ...(options.machines ? { machines: options.machines } : {}),
-    ...(options.vfsRpc ? { vfsRpc: options.vfsRpc } : {}), ...(options.newHostWaitMs !== undefined ? { newHostWaitMs: options.newHostWaitMs } : {}), notifications, startedAt });
+    ...(options.vfsRpc ? { vfsRpc: options.vfsRpc } : {}), ...(options.newHostWaitMs !== undefined ? { newHostWaitMs: options.newHostWaitMs } : {}), ...(options.listen ? { listen: options.listen } : {}), ...(options.app ? { app: options.app } : {}), notifications, startedAt });
   const ticker = setInterval(() => {
     try { feed.poll(); } catch (error) { log(`local API: ${error instanceof Error ? error.message : String(error)}`); }
     try { notifications.poll(); } catch (error) { log(`notifications: ${error instanceof Error ? error.message : String(error)}`); }

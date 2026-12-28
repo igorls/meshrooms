@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -496,7 +496,7 @@ test('PowerShell parses every accepted command as exactly one command with exact
   expect(refused.errors).toBeGreaterThan(0);
 }, 60_000);
 
-test('PowerShell runs every accepted command with a tilde and the program gets exactly those words, no tilde expanded (skipped without PowerShell)', () => {
+test('PowerShell runs every accepted command with a tilde and the program gets exactly those words, no tilde expanded (skipped without PowerShell)', async () => {
   // Parsing alone doesn't show it: PowerShell expands a tilde for a native program when it runs the command, not when
   // it parses it. So each command really runs, with `bun` replaced by this Bun running a script that prints its arguments.
   const programs = pwshPrograms();
@@ -516,11 +516,12 @@ test('PowerShell runs every accepted command with a tilde and the program gets e
     // The command as written, with `bun` swapped for this Bun and the argument printer: PowerShell parses and runs it.
     "foreach ($line in $lines) { Invoke-Expression ('& ' + $bun + ' ' + $argv + ' ' + $line.Substring(4)) }",
   ].join('\n'));
-  for (const program of programs) {
-    const out = join(dir, `argv-${programs.indexOf(program)}.jsonl`);
-    const run = Bun.spawnSync([program, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, data, `'${process.execPath}'`, `'${argv}'`],
-      { env: { ...process.env, ARGV_OUT: out } });
-    expect(run.exitCode, run.stderr.toString()).toBe(0);
+  await Promise.all(programs.map(async (program, index) => {
+    const out = join(dir, `argv-${index}.jsonl`);
+    const child = Bun.spawn([program, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, data, `'${process.execPath}'`, `'${argv}'`],
+      { env: { ...process.env, ARGV_OUT: out }, stdout: 'pipe', stderr: 'pipe' });
+    const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(exitCode, stderr).toBe(0);
     const got = readFileSync(out, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
     expect(got.length).toBe(cases.length + 1);
     cases.forEach(({ line, words }, i) => expect({ program, line, words: got[i] }).toEqual({ program, line, words: words.slice(1) }));
@@ -528,7 +529,7 @@ test('PowerShell runs every accepted command with a tilde and the program gets e
     expect([launcher, quoted]).toEqual([LAUNCHER, '~']);
     // The test can see an expansion: where PowerShell expands a bare tilde, it became the home folder.
     if (bare !== '~') expect(bare).toBe(homedir());
-  }
+  }));
 }, 120_000);
 
 test('a POSIX shell reads every accepted command as the same words (skipped without sh)', () => {
@@ -543,15 +544,30 @@ test('a POSIX shell reads every accepted command as the same words (skipped with
   cases.forEach(({ line, words }, i) => expect({ line, words: printed[i] }).toEqual({ line, words: words.slice(1) }));
 }, 60_000);
 
-test('cmd.exe hands the program the same words for every command accepted on Windows (Windows only)', () => {
+test('cmd.exe hands the program the same words for every command accepted on Windows (Windows only)', async () => {
   if (process.platform !== 'win32') return;
   const dir = folder(), argv = join(dir, 'argv.js');
   writeFileSync(argv, 'console.log(JSON.stringify(process.argv.slice(2)));');
-  for (const { line, words } of acceptedLines(dir).filter(c => c.platform === 'win32')) {
-    // `bun` becomes this Bun running a script that prints the arguments it was given; cmd.exe parses the rest as written.
-    const run = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${process.execPath}" "${argv}" ${line.slice('bun '.length)}"`], { windowsVerbatimArguments: true, encoding: 'utf8' });
-    expect({ line, words: JSON.parse(run.stdout) }).toEqual({ line, words: words.slice(1) });
-  }
+  const winCases = acceptedLines(dir).filter(c => c.platform === 'win32');
+  const runOne = ({ line, words }: { line: string; words: string[] }) => new Promise<void>((resolve, reject) => {
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${process.execPath}" "${argv}" ${line.slice('bun '.length)}"`],
+      { windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '', stderr = '';
+    child.stdout!.on('data', chunk => { stdout += chunk; });
+    child.stderr!.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => {
+      try {
+        expect(code, `${line}: ${stderr}`).toBe(0);
+        expect({ line, words: JSON.parse(stdout) }).toEqual({ line, words: words.slice(1) });
+        resolve();
+      } catch (error) { reject(error); }
+    });
+  });
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(6, winCases.length) }, async () => {
+    while (cursor < winCases.length) await runOne(winCases[cursor++]!);
+  }));
 }, 120_000);
 
 test('flags pair with values exactly as the bridge parses them: no value that is a flag, no repeats, no --flag=value, no positionals', () => {

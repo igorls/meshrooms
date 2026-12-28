@@ -831,7 +831,7 @@ async function main() {
   const appVersion: string = config.version;
   if (!pubkey) throw new Error('tauri.conf.json has no updater public key.');
   if (appVersion !== args.version) throw new Error(`This checkout's app is version ${appVersion}, not ${args.version}: publish from the release's commit.`);
-  const origin = (process.env.MESHROOMS_PUBLIC_ORIGIN ?? 'https://meshrooms.wormdb.dev').replace(/\/$/, '');
+  const origin = (process.env.MESHROOMS_PUBLIC_ORIGIN ?? 'https://meshrooms.ai').replace(/\/$/, '');
   const root = process.env.MESHROOMS_DESKTOP_ROOT ?? '/var/www/meshrooms-desktop';
   const host = args.dryRun ? '' : (process.env.MESHROOMS_DEPLOY_HOST ?? '');
   if (!args.dryRun && !host) throw new Error('Set MESHROOMS_DEPLOY_HOST (user@host) to publish, or pass --dry-run.');

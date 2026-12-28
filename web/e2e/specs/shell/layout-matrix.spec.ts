@@ -69,7 +69,9 @@ test.describe('M6 Shell layout matrix (type floor >=11px, nested cards, overflow
       if (await admit.isVisible().catch(() => false)) {
         await admit.click();
       }
-      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+      // Wide screens split the roster and conversation controls across two strips.
+      const roster = page.locator('mr-agent-strip .mr-agent-strip__roster');
+      await expect(roster).toBeVisible({ timeout: 15_000 });
 
       const viewports = testInfo.project.name === 'chromium-mobile'
         ? [
@@ -104,7 +106,7 @@ test.describe('M6 Shell layout matrix (type floor >=11px, nested cards, overflow
             await expect(room.header()).not.toHaveClass(/is-compact/);
           }
           if (vp.width === 844 && vp.height === 390) {
-            await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible();
+            await expect(roster).toBeVisible();
           }
           if (vp.width === 1150) {
             await room.openThisWork();

@@ -398,4 +398,28 @@ describe('TimelineStore', () => {
     expect(trackHasAgent()).toBe(true);
     expect(trackReplyIndex().replyPositions.get('m-a1')?.get('m-anchor')).toBe(1);
   });
+
+  it('deduplicates emitted timeline.delta rev after loadOlder() so trim from end is never applied twice', async () => {
+    const olderOps = [
+      { op: 'insert' as const, after: null, rows: [msgRow('k1', 'Old 1'), msgRow('k2', 'Old 2')] },
+      { op: 'trim' as const, from: 'end' as const, count: 2 },
+    ];
+    const nextWindow = { hasOlder: false, hasNewer: true, newerUnread: 0 };
+    const { store } = createStoreTestHarness({
+      page: async () => ({ rev: 2, ops: olderOps, window: nextWindow, found: true }),
+    });
+    store.setRoomId('r1');
+    store.apply({
+      rev: 1,
+      ops: [{ op: 'reset', rows: [msgRow('k3', 'Mid 3'), msgRow('k4', 'Mid 4'), msgRow('k5', 'New 5'), msgRow('k6', 'New 6')] }],
+      window: { hasOlder: true, hasNewer: false, newerUnread: 0 },
+    });
+
+    await store.loadOlder();
+    expect(store.keys()).toEqual(['k1', 'k2', 'k3', 'k4']);
+
+    // Simulate the queued DataBridge timeline.delta arriving on the next animation frame with the same rev.
+    store.applyEvents([{ t: 'timeline.delta', roomId: 'r1', rev: 2, ops: olderOps, window: nextWindow }]);
+    expect(store.keys()).toEqual(['k1', 'k2', 'k3', 'k4']);
+  });
 });

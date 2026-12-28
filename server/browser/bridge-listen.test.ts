@@ -1,16 +1,21 @@
-import { afterEach, expect, setSystemTime, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { taskBody } from '../../src/browser/board';
 import { foldDecisions, openDecision, reviseDecision, type DecisionBody } from '../../src/browser/decisions';
 import { agentCli } from '../agent-cli';
-import { BrowserAgent, FIRST_LISTEN_GRACE_MS, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STALE_MS, listenRemembering, peekWork, runBridge, writeVfsConfig } from '../browser-agent';
+import { BrowserAgent, FIRST_LISTEN_GRACE_MS, LISTEN_POLL_MS, LISTEN_REREAD_MS, LISTEN_TIMING, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_GONE_MS, RUNNER_STALE_MS, listenRemembering, peekWork, runBridge, writeVfsConfig } from '../browser-agent';
 
 const roomId = crypto.randomUUID(), alex = crypto.randomUUID(), wren = crypto.randomUUID(), deviceId = 'a'.repeat(64);
 const members = { memberId: wren, ownerId: alex, members: [{ id: alex, name: 'Alex', role: 'human' as const }, { id: wren, name: 'Wren', role: 'agent' as const, operatorId: alex }], devices: [] };
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const DEFAULT_LISTEN_TIMING = { ...LISTEN_TIMING };
+beforeEach(() => { LISTEN_TIMING.pollMs = 20; });
+afterEach(() => {
+  Object.assign(LISTEN_TIMING, DEFAULT_LISTEN_TIMING);
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 function room() {
   const home = mkdtempSync(join(tmpdir(), 'mr-bridge-listen-')); dirs.push(home);
@@ -34,7 +39,14 @@ function room() {
 }
 const ask = (question: string, memberId = alex) => openDecision({ roomId, deviceId, memberId, question, options: ['A', 'B'], askAgents: true });
 type Listened = { state: string; addressed: string[]; tasks: { id: string }[]; decisions?: { asked: { id: string }[]; resolved: unknown[]; withdrawn?: { id: string }[] }; cursor?: string; resumed?: boolean; observed?: number };
-const listen = (agent: BrowserAgent, flags = {}) => listenRemembering(agent, 1, flags) as Promise<Listened>;
+const listen = (agent: BrowserAgent, flags = {}) => listenRemembering(agent, 0.08, flags) as Promise<Listened>;
+
+test('listen production timeout defaults stay unchanged', () => {
+  expect(FIRST_LISTEN_GRACE_MS).toBe(3_000);
+  expect(LISTEN_POLL_MS).toBe(500);
+  expect(RUNNER_GONE_MS).toBe(5_000);
+  expect(DEFAULT_LISTEN_TIMING).toEqual({ readmitGraceMs: 60_000, pollMs: 500, firstListenGraceMs: 3_000, runnerGoneMs: 5_000 });
+});
 
 test('a first plain listen returns history and wakes once on open assignments and open asks, then resumes from the saved cursors', async () => {
   const r = room();
@@ -109,11 +121,12 @@ test('a timeout keeps the cursors, so observed messages come back with the next 
 test('a first listen in a room without messages returns empty history promptly and saves where it stood', async () => {
   const r = room();
   const mine = ask('Which storage?', wren); r.decide(mine);
+  LISTEN_TIMING.firstListenGraceMs = 200;
   // Given a long wait, it still answers once the sync had its moment, not at the end of the wait.
   const started = Date.now();
   const first = await listenRemembering(r.agent, 60) as Listened & { messages: unknown[] };
-  expect(Date.now() - started).toBeGreaterThanOrEqual(FIRST_LISTEN_GRACE_MS - 50);
-  expect(Date.now() - started).toBeLessThan(FIRST_LISTEN_GRACE_MS + 2_000);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(LISTEN_TIMING.firstListenGraceMs - 50);
+  expect(Date.now() - started).toBeLessThan(LISTEN_TIMING.firstListenGraceMs + 2_000);
   expect(first).toMatchObject({ state: 'history', messages: [], addressed: [], tasks: [] });
   expect(first.cursor).toBeUndefined();
   expect(first.resumed).toBeUndefined();
@@ -204,7 +217,7 @@ test('listen and status follow the floor the host sets while the runner is up, e
     return (await status()).floor;
   };
   // This fake service pushes nothing: the runner polls each pass, as it would while its pushes are down.
-  const bridge = runBridge(r.agent, () => {}, { idlePollEvery: 1 }).catch(error => error);
+  const bridge = runBridge(r.agent, () => {}, { idlePollEvery: 1, pause: () => Bun.sleep(20), vfsEnabled: false }).catch(error => error);
   try {
     r.say('Morning');
     expect(await listen(r.agent)).toMatchObject({ state: 'history', floor: 'humans-first' });
@@ -221,7 +234,7 @@ test('listen and status follow the floor the host sets while the runner is up, e
     // as the room's floor, not the humans-first default.
     omit = true;
     rmSync(join(r.agent.dir, 'settings.json'));
-    for (const by = Date.now() + 8_000; !existsSync(join(r.agent.dir, 'settings.json')) && Date.now() < by;) await Bun.sleep(100);
+    for (const by = Date.now() + 8_000; !existsSync(join(r.agent.dir, 'settings.json')) && Date.now() < by;) await Bun.sleep(20);
     expect(r.agent.settings().floor).toBe('open');
     expect((await status()).floor).toBe('open');
     omit = false;
@@ -231,14 +244,14 @@ test('listen and status follow the floor the host sets while the runner is up, e
     expect(await settled('humans-first')).toBe('humans-first');
     // Nor the rest of the pass: work after the roster (here a pending profile report) still happens.
     writeFileSync(join(r.agent.dir, PENDING_PROFILE), JSON.stringify({ model: 'test-model' }));
-    for (const by = Date.now() + 8_000; !profiles.length && Date.now() < by;) await Bun.sleep(100);
+    for (const by = Date.now() + 8_000; !profiles.length && Date.now() < by;) await Bun.sleep(20);
     expect(profiles).toEqual([{ model: 'test-model' }]);
     rmSync(join(r.agent.dir, 'members.json'), { recursive: true }); writeFileSync(join(r.agent.dir, 'members.json'), JSON.stringify(members));
     r.say('Anyone around?');
     expect(await listen(r.agent)).toMatchObject({ state: 'timeout', floor: 'humans-first' });
     // The host closes the room during a long wait: listen says so within moments instead of waiting out half an hour.
     const waiting = listenRemembering(r.agent, 1800), at = Date.now();
-    await Bun.sleep(600);
+    await Bun.sleep(100);
     closed = true;
     expect(await waiting).toMatchObject({ state: 'closed', error: expect.stringContaining('closed by its host') });
     expect(Date.now() - at).toBeLessThan(10_000);
@@ -254,7 +267,7 @@ test('a long listen notices a runner that stopped: it restarts it once, then han
   await listen(r.agent);
   let now = Date.now(), restarts = 0;
   setSystemTime(new Date(now));
-  const advance = async (ms: number) => { now += ms; setSystemTime(new Date(now)); await Bun.sleep(700); };
+  const advance = async (ms: number) => { now += ms; setSystemTime(new Date(now)); await Bun.sleep(80); };
   try {
     // A hung runner: its process lives on, but its proof of life stops. The restart brings a fresh one.
     writeFileSync(alive, JSON.stringify({ pid: process.pid, at: now }));
@@ -329,8 +342,8 @@ test('AGT-5: concurrent listen never rewinds listen-cursor.json on runner-stoppe
   expect(r.cursor()).toEqual({ after: m2, boardAfter: 2, decisionsAfter: 2 });
 
   // Timeout when cursor is unchanged must not overwrite an advance made by a concurrent listener while waiting.
-  const waiting = listenRemembering(r.agent, 1);
-  await Bun.sleep(150);
+  const waiting = listenRemembering(r.agent, 0.25);
+  await Bun.sleep(50);
   const m3 = r.say('three (observed by concurrent listener)');
   r.agent.saveListenCursor({ after: m3, boardAfter: 2, decisionsAfter: 2 });
   expect(await waiting).toMatchObject({ state: 'timeout', cursor: m2 });
@@ -340,7 +353,7 @@ test('AGT-5: concurrent listen never rewinds listen-cursor.json on runner-stoppe
   writeFileSync(join(r.agent.dir, 'room-closed.json'), JSON.stringify({ at: Date.now(), reason: 'Closed.' }));
   const m4 = r.say('four');
   r.agent.saveListenCursor({ after: m4, boardAfter: 2, decisionsAfter: 2 });
-  expect(await listenRemembering(r.agent, 1, { after: m1, boardAfter: 0, decisionsAfter: 0 })).toMatchObject({ state: 'closed' });
+  expect(await listenRemembering(r.agent, 0.1, { after: m1, boardAfter: 0, decisionsAfter: 0 })).toMatchObject({ state: 'closed' });
   expect(r.cursor()).toEqual({ after: m4, boardAfter: 2, decisionsAfter: 2 });
 });
 
@@ -398,4 +411,74 @@ test('R2-B6: listen skips passive VFS polling with 0 ms overhead and zero outbox
   expect(resProof.state).toBe('addressed');
   expect(resProof.vfsChanges).toBeUndefined();
   expect(elapsedProof).toBeLessThan(250);
+});
+
+test('listen and the watch peek parse the history again only when messages.json changes, and still see every change at once', async () => {
+  const r = room();
+  r.say('Morning, everyone');
+  await listen(r.agent);
+  // Unchanged: the same parsed history, not a fresh read.
+  const held = r.agent.listenMessages();
+  expect(r.agent.listenMessages()).toBe(held);
+  expect(peekWork(r.agent)).toMatchObject({ work: false });
+  expect(r.agent.listenMessages()).toBe(held);
+
+  // A new message is a changed file: read again, and it wakes at once.
+  const mention = r.say('@Wren can you look?');
+  expect(r.agent.listenMessages()).not.toBe(held);
+  expect(peekWork(r.agent)).toMatchObject({ work: true, addressed: [mention] });
+  const shown = await listen(r.agent) as Listened & { messages: { id: string; author: string }[] };
+  expect(shown).toMatchObject({ state: 'addressed', addressed: [mention] });
+  expect(shown.messages.find(m => m.id === mention)?.author).toBe('Alex');
+
+  // Members renamed, history unchanged: the messages are shown with the new name, not the one built before.
+  writeFileSync(join(r.agent.dir, 'members.json'), JSON.stringify({ ...members, members: members.members.map(m => m.id === alex ? { ...m, name: 'Alexa' } : m) }));
+  const again = await listen(r.agent, { fromStart: true }) as Listened & { messages: { id: string; author: string }[] };
+  expect(again.messages.find(m => m.id === mention)?.author).toBe('Alexa');
+});
+
+test('a history rewritten with the same size and time is read again within LISTEN_REREAD_MS', () => {
+  const r = room(), file = join(r.agent.dir, 'messages.json');
+  const quiet = r.say('@Alex all quiet');
+  // A whole second, which the file system keeps exactly, so it can be put back below.
+  const second = Math.floor(Date.now() / 1000) - 60;
+  utimesSync(file, second, second);
+  const held = r.agent.listenMessages(), size = statSync(file).size;
+  expect(peekWork(r.agent)).toMatchObject({ work: false });
+  // The same length, then the same modification time: nothing the mark can see.
+  writeFileSync(file, readFileSync(file, 'utf8').replace('@Alex all quiet', '@Wren all quiet'));
+  utimesSync(file, second, second);
+  expect(statSync(file).size).toBe(size);
+  expect(r.agent.listenMessages()).toBe(held);
+  const now = Date.now();
+  try {
+    setSystemTime(new Date(now + LISTEN_REREAD_MS + 1));
+    expect(r.agent.listenMessages()).not.toBe(held);
+    expect(peekWork(r.agent)).toMatchObject({ work: true, addressed: [quiet] });
+  } finally { setSystemTime(); }
+});
+
+test('listenRemembering aborted during passive VFS fetch does not advance listen-cursor.json', async () => {
+  const r = room();
+  const hello = r.say('Morning');
+  await listen(r.agent);
+  expect(r.cursor().after).toBe(hello);
+
+  // Enable VFS with a live runner proof so fetchPassiveVfsChanges awaits the outbox RPC reply (~1 s).
+  writeVfsConfig(r.agent.dir, true);
+  writeFileSync(join(r.agent.dir, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, at: Date.now(), vfsEnabled: true }));
+  const mention = r.say('@Wren urgent work');
+
+  let aborted = false;
+  const timer = setTimeout(() => { aborted = true; }, 150);
+  try {
+    const res = await listenRemembering(r.agent, 1, { aborted: () => aborted }) as Listened;
+    expect(res.state).toBe('addressed');
+  } finally {
+    clearTimeout(timer);
+  }
+  // Because abort fired mid-VFS-fetch, the cursor MUST remain at `hello` so the mention is not lost.
+  expect(r.cursor().after).toBe(hello);
+  writeVfsConfig(r.agent.dir, false);
+  expect(await listen(r.agent)).toMatchObject({ state: 'addressed', addressed: [mention] });
 });

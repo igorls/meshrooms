@@ -1,13 +1,14 @@
 import { Clipboard } from '@angular/cdk/clipboard';
 import { Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
 import { Clock } from '../../platform/clock';
+import { Icon } from '../icon/icon';
 import { Button } from '../button/button';
 
 const COPIED_MS = 4_000;
 
 @Component({
   selector: 'mr-copy-field',
-  imports: [Button],
+  imports: [Button, Icon],
   templateUrl: './copy-field.html',
   styleUrl: './copy-field.css',
 })

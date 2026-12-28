@@ -171,7 +171,7 @@ export class TranscriptPage {
   zoomOption(mode: 'focused' | 'full'): Locator {
     const pattern =
       mode === 'focused'
-        ? /^(?:Humans & Outcomes|Outcomes|Humanos e resultados|Resultados)$/i
+        ? /^(?:Focused|Focado|Humans & Outcomes|Outcomes|Pessoas e resultados|Humanos e resultados|Resultados)$/i
         : /^(?:Full stream|All|Fluxo completo|Tudo)$/i;
     return this.zoomSwitch().getByRole('button', { name: pattern });
   }

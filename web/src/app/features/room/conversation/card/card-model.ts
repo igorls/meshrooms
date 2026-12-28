@@ -52,13 +52,53 @@ export function clampCardHeight(value: unknown, fallback = CARD_DEFAULT_HEIGHT):
 }
 
 /**
- * Whether the reader operates the agent that sent a card, so it may run without Show. Not yet: that link comes from
- * the room service today, and the service must not be able to switch the gate off. Every sender needs Show once until
- * this reads the verified roster.
+ * Verified host-signed roster facts used to decide whether the reader operates a card's sender.
+ * Must come strictly from verified room trust (never display names, never unverified room-service claims).
  */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the answer will need the sender once the app knows who operates whom
-export function readerOperatesSender(_sender: { readonly memberId: string; readonly deviceId: string }): boolean {
-  return false;
+export interface VerifiedOperatorTrust {
+  readonly waiting?: boolean;
+  readonly stale?: boolean;
+  readonly behind?: boolean;
+  readonly held?: boolean;
+  readonly relink?: boolean;
+  readonly hostChanged?: unknown;
+  readonly lost?: boolean;
+  readonly ownMember?: string;
+  readonly deviceOperators?: Readonly<Record<string, { readonly memberId: string; readonly operatorId: string } | undefined>>;
+}
+
+/**
+ * Whether the reader operates the agent that sent a card, according to the verified host-signed roster, so it may run
+ * without Show. Fails closed (`false`) whenever roster trust is absent, unverified, held/stale, or the sender device
+ * is missing, removed, not bound to `sender.memberId`, or operated by another member.
+ */
+export function readerOperatesSender(
+  sender: { readonly memberId: string; readonly deviceId: string },
+  trust?: VerifiedOperatorTrust
+): boolean {
+  if (
+    !trust ||
+    trust.waiting ||
+    trust.stale ||
+    trust.behind ||
+    trust.held ||
+    trust.relink ||
+    trust.hostChanged ||
+    trust.lost
+  ) {
+    return false;
+  }
+  const readerMemberId = trust.ownMember;
+  if (!readerMemberId || !sender.deviceId || !sender.memberId) return false;
+  const operators = trust.deviceOperators;
+  if (!operators || !Object.hasOwn(operators, sender.deviceId)) return false;
+  const binding = operators[sender.deviceId];
+  if (!binding || !binding.memberId || !binding.operatorId) return false;
+  return (
+    binding.memberId === sender.memberId &&
+    binding.operatorId === readerMemberId &&
+    binding.operatorId !== binding.memberId
+  );
 }
 
 /** The attachment text as a card's HTML, or why not: within the limit when decoded, and valid UTF-8. */

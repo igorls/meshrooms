@@ -271,9 +271,9 @@
   "zoom": {
     "toolbarLabel": "Visualização da linha do tempo",
     "groupLabel": "Visualização da conversa",
-    "focused": "Pessoas e resultados",
+    "focused": "Focado",
     "full": "Fluxo completo",
-    "focusedCompact": "Resultados",
+    "focusedCompact": "Focado",
     "fullCompact": "Tudo",
     "focusedTitle": "Recolher sequências de agentes em pilhas de respostas mantendo mensagens humanas, decisões e ações visíveis",
     "fullTitle": "Mostrar todas as respostas de agentes e atualizações de tarefas em linha"

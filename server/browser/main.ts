@@ -30,6 +30,8 @@ const lobby = new BrowserLobby(admissionPath(config.dataDir), {
   agentsPerOperator: config.agentsPerOperator,
   invites: config.invites,
   idleDays: config.idleDays,
+  orgTrust: config.orgTrust,
+  orgCertAdmission: config.orgCertAdmission,
 });
 // The relay is opt-in (MESHROOMS_RELAY_ENABLED=1). Disabled, none of it is built: no relay database is opened, no wake
 // registrations exist, and the relay routes answer 404 exactly as they did before it was added.
@@ -72,6 +74,7 @@ if (billing) lobby.useBilling(billing);
 const handle = browserHandler(lobby, [config.origin, ...config.aliases], resolve(process.env.MESHROOMS_BROWSER_DIST_DIR || 'dist'), {
   trustLoopbackProxy: config.trustLoopbackProxy,
   trustedProxies: config.trustedProxies,
+  orgTrust: config.orgTrust,
   apiLimit: config.apiLimit,
   revision: config.revision,
   backupFresh: config.backupMaxAgeHours ? backupFreshness(config.dataDir, config.backupMaxAgeHours) : undefined,
@@ -108,7 +111,10 @@ const nonRelayMaxBody = account ? Math.max(24_000, ACCOUNT_VAULT_COMMAND_MAX_BYT
 const server = relay
   ? Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: RELAY_STATE_MAX_BODY_BYTES, websocket: serviceWebsocket(relay, control, sockets) })
   : Bun.serve<ServiceSocketData>({ ...serve, maxRequestBodySize: nonRelayMaxBody, websocket: { message() {} } });
-console.log(`Browser rooms: ${config.origin}/rooms (listening on ${config.host}:${server.port}; revision ${config.revision}; relay ${config.relayEnabled ? `${config.relayUrl}, up to ${config.maxSockets} sockets` : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days; plans ${!billing ? 'off' : billing.enforced ? 'enforced' : 'shown, not enforced'})`);
+const orgTrustSummary = config.orgTrust
+  ? `; org trust ${config.orgTrust.trustedOrgPubkeys.size} org(s)${config.orgCertAdmission ? ', org-cert admission on' : ''}`
+  : '';
+console.log(`Browser rooms: ${config.origin}/rooms (listening on ${config.host}:${server.port}; revision ${config.revision}; relay ${config.relayEnabled ? `${config.relayUrl}, up to ${config.maxSockets} sockets` : 'disabled'}; room creation ${config.invites === 'required' ? 'needs an invite code' : 'is open'}; up to ${config.maxRooms} rooms, removed after ${config.idleDays} idle days; plans ${!billing ? 'off' : billing.enforced ? 'enforced' : 'shown, not enforced'}${orgTrustSummary})`);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     clearInterval(sweeping);

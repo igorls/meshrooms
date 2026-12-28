@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attachmentRef, attachmentText, type AttachmentRef } from '../../src/browser/files';
-import { BrowserAgent, RUNNER_ALIVE, attachmentBrowser, attachmentsBrowser } from '../browser-agent';
+import { ATTACHMENT_POLL_MS, BrowserAgent, RUNNER_ALIVE, attachmentBrowser, attachmentsBrowser } from '../browser-agent';
 import { agentCli, wakeGuard } from '../agent-cli';
 
 const roomId = crypto.randomUUID(), memberId = crypto.randomUUID();
@@ -51,8 +51,9 @@ test('a damaged local copy is never returned, and listen shows files instead of 
   expect(await agent.files.get(sha)).toBeUndefined();
   expect(agent.files.has(sha)).toBe(false);
   // No runner runs in this folder, so the error names that local cause rather than a missing holder.
-  await expect(attachmentBrowser(agent, ref.id, home, 1)).rejects.toMatchObject({ code: 'ATTACHMENT_BRIDGE_NOT_RUNNING' });
-  await expect(attachmentBrowser(agent, crypto.randomUUID(), home, 1)).rejects.toThrow('No message');
+  expect(ATTACHMENT_POLL_MS).toBe(300);
+  await expect(attachmentBrowser(agent, ref.id, home, 0.05, undefined, undefined, 10)).rejects.toMatchObject({ code: 'ATTACHMENT_BRIDGE_NOT_RUNNING' });
+  await expect(attachmentBrowser(agent, crypto.randomUUID(), home, 0.05, undefined, undefined, 10)).rejects.toThrow('No message');
 });
 
 /** A room of three members as this agent's runner last saw it: Alex online, Sam offline, Ivy gone, and this agent. */
@@ -132,7 +133,7 @@ test('attachment says why no copy came: this bridge down, the service unreachabl
     const r = people(options);
     const ref = await attachmentRef(text(), 'notes.txt');
     r.post(who, [ref]);
-    const error = await attachmentBrowser(r.agent, ref.id, r.home, 1).catch(e => e);
+    const error = await attachmentBrowser(r.agent, ref.id, r.home, 0.05, undefined, undefined, 10).catch(e => e);
     expect(error).toMatchObject({ code });
     expect(error.message).toContain(says);
     // The asked-for file is withdrawn from wants/ either way.
@@ -140,7 +141,7 @@ test('attachment says why no copy came: this bridge down, the service unreachabl
   }
   // An agent that is offline is reachable again once its operator's daemon runs; a person, once they open the room.
   const r = people(); const ref = await attachmentRef(text(), 'notes.txt'); r.post('sam', [ref]);
-  expect((await attachmentBrowser(r.agent, ref.id, r.home, 1).catch(e => e)).message).toContain('daemon');
+  expect((await attachmentBrowser(r.agent, ref.id, r.home, 0.05, undefined, undefined, 10).catch(e => e)).message).toContain('daemon');
 }, 30_000);
 
 /** A deleted message as a device that didn't strip it yet would hold it: flagged, files still listed. */
@@ -157,13 +158,13 @@ test('a file shared twice, once in a deleted message, resolves to the visible sh
   expect(r.agent.attachment(first.id)).toBeUndefined();
   expect(attachmentsBrowser(r.agent).attachments.map(a => [a.messageId, a.attachmentId, a.holder.name])).toEqual([[visible, again.id, 'Alex']]);
   for (const key of [again.id, first.sha256]) {
-    const error = await attachmentBrowser(r.agent, key, r.home, 1).catch(e => e);
+    const error = await attachmentBrowser(r.agent, key, r.home, 0.05, undefined, undefined, 10).catch(e => e);
     expect(error).toMatchObject({ code: 'ATTACHMENT_HOLDER_NOT_SENDING' });
     expect(error.message).toContain('Alex');
     expect(error.message).not.toContain('Sam');
   }
   // The deleted share's own id finds nothing, as if it had never been sent.
-  await expect(attachmentBrowser(r.agent, first.id, r.home, 1)).rejects.toThrow('No message');
+  await expect(attachmentBrowser(r.agent, first.id, r.home, 0.05, undefined, undefined, 10)).rejects.toThrow('No message');
 }, 15_000);
 
 test('a file shared only in deleted messages resolves to nothing: no fetch is asked for and nothing is said about who held it', async () => {
@@ -384,7 +385,7 @@ test('with --message, the name, type and sender are that message\'s own entry: c
   expect(r.agent.attachmentReference(ref.sha256, fromAlex)).toMatchObject({ ref: { id: again.id, name: 'again.md' }, body: { id: fromAlex } });
   // Not stored here, so the answer names who holds it: Sam is offline, Alex is online.
   for (const [message, code, who] of [[fromSam, 'ATTACHMENT_HOLDER_OFFLINE', 'Sam'], [fromAlex, 'ATTACHMENT_HOLDER_NOT_SENDING', 'Alex']] as const) {
-    const error = await attachmentBrowser(r.agent, ref.sha256, r.home, 1, message).catch(e => e);
+    const error = await attachmentBrowser(r.agent, ref.sha256, r.home, 0.05, message, undefined, 10).catch(e => e);
     expect(error).toMatchObject({ code });
     expect(error.message).toContain(who);
   }

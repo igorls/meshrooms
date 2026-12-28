@@ -57,8 +57,23 @@
 }
 
 .mr-shell__rail > mr-room-nav {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-block-size: min(25dvh, 12rem);
+}
+
+/* In short windows, share the remaining height between topics and working
+   agents. Neither section can squeeze the room list out of the sidebar. */
+.mr-shell__topics,
+.mr-shell__rail > mr-rail-presence {
+  flex: 0 1 auto;
   min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mr-shell__topics {
+  max-block-size: min(27dvh, 18rem);
+  border-block-start: 1px solid var(--color-rail-active);
 }
 
 :host(.is-rail-collapsed) .mr-shell__rail {
@@ -301,6 +316,7 @@
   }
 
   .mr-shell__rail-toggle,
+  .mr-shell__topics,
   .mr-shell__intro,
   .mr-shell__rail-bottom {
     display: none;

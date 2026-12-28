@@ -4,7 +4,7 @@ import { provideTranslation, TranslationService } from '@angular-translation-ser
 import type { AttachmentRef } from '@domain/browser/files';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
-import type { FilesDelta, MessageRowView } from '../../../data-plane/protocol.model';
+import type { FilesDelta, MessageRowView, RoomTrustView } from '../../../data-plane/protocol.model';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
 import { LayoutState } from '../../../platform/layout-state';
 import { delay } from '../../../platform/timers';
@@ -67,8 +67,19 @@ class Host {
   readonly fetched: string[] = [];
 }
 
+const READER_MEMBER = '11111111-1111-4111-8111-111111111111';
+const OTHER_MEMBER = '22222222-2222-4222-8222-222222222222';
+const AGENT_MEMBER = '33333333-3333-4333-8333-333333333333';
+
 describe('MessageRow cards (#407)', () => {
-  async function setup(view: MessageRowView) {
+  afterEach(() => {
+    TestBed.inject(CardTrust).forgetRoom(ROOM);
+  });
+
+  async function setup(
+    view: MessageRowView,
+    options: { trust?: RoomTrustView; files?: FilesDelta['files'] } = {}
+  ) {
     TestBed.configureTestingModule({
       providers: [
         provideTranslation({ defaultLang: 'en', supportedLangs: ['en', 'pt-BR'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog }),
@@ -81,10 +92,15 @@ describe('MessageRow cards (#407)', () => {
       ],
     });
     await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'room']);
-    TestBed.inject(RoomStore).applyStatus(1, { trust: { unconfirmed: [], waiting: false, deviceAdmissions: { 'dev-agent': 10 } } });
+    TestBed.inject(CardTrust).forgetRoom(ROOM);
+    TestBed.inject(RoomStore).applyStatus(1, {
+      memberId: READER_MEMBER,
+      trust: options.trust ?? { unconfirmed: [], waiting: false, deviceAdmissions: { 'dev-agent': 10 } },
+    });
     TestBed.inject(CardTrust).setAlways(ROOM, 'dev-agent', 10, false);
     const fixture = TestBed.createComponent(Host);
     fixture.componentInstance.row.set(view);
+    if (options.files) fixture.componentInstance.files.set(options.files);
     const settle = async () => {
       for (let i = 0; i < 5; i++) {
         await delay(0);
@@ -95,6 +111,17 @@ describe('MessageRow cards (#407)', () => {
     await settle();
     const el = fixture.nativeElement as HTMLElement;
     return { fixture, el, settle, cards: () => [...el.querySelectorAll('mr-agent-card')] };
+  }
+
+  async function withCardBlobFetch(run: () => Promise<void>): Promise<void> {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      ({ ok: true, blob: async () => new Blob(['<p class="ui-card">ok</p>']) }) as unknown as Response) as typeof fetch;
+    try {
+      await run();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   }
 
   it('shows a valid card as a title and a Show button, with the message text still there and no frame', async () => {
@@ -167,5 +194,149 @@ describe('MessageRow cards (#407)', () => {
   it('shows no card on a deleted message', async () => {
     const t = await setup(row({ retracted: true, attachments: [CARD_FILE], card: { attachment: 'att-card', title: 'Build 412', frame: 'card' } }));
     expect(t.cards()).toHaveLength(0);
+  });
+
+  it('auto-shows cards from an agent operated by the reader when verified by the host-signed roster', async () => {
+    await withCardBlobFetch(async () => {
+      const t = await setup(
+        row({
+          memberId: AGENT_MEMBER,
+          deviceId: 'dev-agent',
+          attachments: [CARD_FILE],
+          card: { attachment: 'att-card', title: 'Build 412', frame: 'card' },
+        }),
+        {
+          trust: {
+            unconfirmed: [],
+            waiting: false,
+            ownMember: READER_MEMBER,
+            deviceAdmissions: { 'dev-agent': 10 },
+            deviceOperators: { 'dev-agent': { memberId: AGENT_MEMBER, operatorId: READER_MEMBER } },
+          },
+          files: { [CARD_FILE.sha256]: { url: 'blob:app/card-1' } },
+        }
+      );
+      expect(t.el.querySelector('iframe')).not.toBeNull();
+      expect(t.cards()[0].querySelector('button')?.textContent.trim()).toBe('Hide');
+      expect(t.cards()[0].querySelector('input[type="checkbox"]')).toBeNull();
+    });
+  });
+
+  it('still requires Show for another person’s agent even if the unverified row claims the reader as operator', async () => {
+    await withCardBlobFetch(async () => {
+      const t = await setup(
+        row({
+          memberId: AGENT_MEMBER,
+          deviceId: 'dev-agent',
+          operatorId: READER_MEMBER,
+          attachments: [CARD_FILE],
+          card: { attachment: 'att-card', title: 'Build 412', frame: 'card' },
+        }),
+        {
+          trust: {
+            unconfirmed: [],
+            waiting: false,
+            ownMember: READER_MEMBER,
+            deviceAdmissions: { 'dev-agent': 10 },
+            deviceOperators: { 'dev-agent': { memberId: AGENT_MEMBER, operatorId: OTHER_MEMBER } },
+          },
+          files: { [CARD_FILE.sha256]: { url: 'blob:app/card-1' } },
+        }
+      );
+      expect(t.el.querySelector('iframe')).toBeNull();
+      expect(t.cards()[0].querySelector('button')?.textContent.trim()).toBe('Show');
+      expect(t.cards()[0].querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+    });
+  });
+
+  it('fails closed to Show when roster trust is missing, unverified, or stale', async () => {
+    await withCardBlobFetch(async () => {
+      for (const trust of [
+        { unconfirmed: [], waiting: false } as RoomTrustView,
+        {
+          unconfirmed: [],
+          waiting: false,
+          stale: true,
+          ownMember: READER_MEMBER,
+          deviceAdmissions: { 'dev-agent': 10 },
+          deviceOperators: { 'dev-agent': { memberId: AGENT_MEMBER, operatorId: READER_MEMBER } },
+        } as RoomTrustView,
+        {
+          unconfirmed: [],
+          waiting: true,
+          ownMember: READER_MEMBER,
+          deviceAdmissions: { 'dev-agent': 10 },
+          deviceOperators: { 'dev-agent': { memberId: AGENT_MEMBER, operatorId: READER_MEMBER } },
+        } as RoomTrustView,
+      ]) {
+        TestBed.resetTestingModule();
+        const t = await setup(
+          row({
+            memberId: AGENT_MEMBER,
+            deviceId: 'dev-agent',
+            operatorId: READER_MEMBER,
+            attachments: [CARD_FILE],
+            card: { attachment: 'att-card', title: 'Build 412', frame: 'card' },
+          }),
+          { trust, files: { [CARD_FILE.sha256]: { url: 'blob:app/card-1' } } }
+        );
+        expect(t.el.querySelector('iframe')).toBeNull();
+        expect(t.cards()[0].querySelector('button')?.textContent.trim()).toBe('Show');
+      }
+    });
+  });
+
+  it('tears down an auto-shown card and requires Show once the agent is removed or reassigned to another operator', async () => {
+    await withCardBlobFetch(async () => {
+      const t = await setup(
+        row({
+          memberId: AGENT_MEMBER,
+          deviceId: 'dev-agent',
+          attachments: [CARD_FILE],
+          card: { attachment: 'att-card', title: 'Build 412', frame: 'card' },
+        }),
+        {
+          trust: {
+            unconfirmed: [],
+            waiting: false,
+            ownMember: READER_MEMBER,
+            deviceAdmissions: { 'dev-agent': 10 },
+            deviceOperators: { 'dev-agent': { memberId: AGENT_MEMBER, operatorId: READER_MEMBER } },
+          },
+          files: { [CARD_FILE.sha256]: { url: 'blob:app/card-1' } },
+        }
+      );
+      expect(t.el.querySelector('iframe')).not.toBeNull();
+
+      // Agent removed from roster: frame disappears immediately and Show is required.
+      const store = TestBed.inject(RoomStore);
+      store.applyStatus(2, {
+        trust: {
+          unconfirmed: [],
+          waiting: false,
+          ownMember: READER_MEMBER,
+          deviceAdmissions: {},
+          deviceOperators: {},
+        },
+      });
+      await t.settle();
+      expect(t.el.querySelector('iframe')).toBeNull();
+      expect(t.cards()[0].querySelector('button')?.textContent.trim()).toBe('Show');
+
+      // Agent re-admitted under another operator: still fails closed to Show with unchecked Always option.
+      store.applyStatus(3, {
+        trust: {
+          unconfirmed: [],
+          waiting: false,
+          ownMember: READER_MEMBER,
+          deviceAdmissions: { 'dev-agent': 25 },
+          deviceOperators: { 'dev-agent': { memberId: AGENT_MEMBER, operatorId: OTHER_MEMBER } },
+        },
+      });
+      await t.settle();
+      expect(t.el.querySelector('iframe')).toBeNull();
+      expect(t.cards()[0].querySelector('button')?.textContent.trim()).toBe('Show');
+      expect(t.cards()[0].querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+    });
   });
 });

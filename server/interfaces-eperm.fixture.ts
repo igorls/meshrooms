@@ -40,4 +40,4 @@ await b.setRemoteDescription({ type: 'offer', sdp: relayOnly ? withoutMdnsCandid
 await b.setLocalDescription(await b.createAnswer());
 await a.setRemoteDescription(b.localDescription as any);
 // Two connections in one process open within a second when they can; through TURN they get longer.
-setTimeout(() => { console.log(`no channel: ${a.connectionState}`); process.exit(3); }, turn ? 25_000 : 8_000);
+setTimeout(() => { console.log(`no channel: ${a.connectionState}`); process.exit(3); }, turn ? 25_000 : 2_500);

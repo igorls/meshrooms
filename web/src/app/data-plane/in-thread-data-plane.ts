@@ -1026,6 +1026,7 @@ export class InThreadDataPlane implements DataPlane {
         if (ops.length > 0) {
           state.revs.timeline++;
           this.emit([{ t: 'timeline.delta', roomId, rev: state.revs.timeline, ops, window: state.window }]);
+          return { rev: state.revs.timeline, ops, window: state.window, found: true };
         }
         return { ops, window: state.window, found: true };
       }
@@ -1038,16 +1039,17 @@ export class InThreadDataPlane implements DataPlane {
       if (state.session?.hasOlder()) {
         state.loadingOlder = true;
         const prevRows = state.windowRows;
-        let loaded: boolean;
+        let loaded = false;
+        const postLoadEvents: DataEvent[] = [];
         try {
           loaded = await state.session.loadOlder();
+          // Keep loadingOlder=true while recomputing so a live window doesn't snap back to the newest tail.
+          this.recomputeTimeline(state, postLoadEvents);
         } finally {
           state.loadingOlder = false;
         }
-        const postLoadEvents: DataEvent[] = [];
-        this.recomputeTimeline(state, postLoadEvents);
         const ops = state.projection.diffTimelineRows(prevRows, state.windowRows);
-        return { ops, window: state.window, found: loaded };
+        return { rev: state.revs.timeline, ops, window: state.window, found: loaded };
       }
       return { ops: [], window: state.window, found: false };
     }
@@ -1103,6 +1105,7 @@ export class InThreadDataPlane implements DataPlane {
       state.revs.timeline++;
       this.emit([{ t: 'timeline.delta', roomId, rev: state.revs.timeline, ops, window: state.window }]);
       return {
+        rev: state.revs.timeline,
         ops,
         window: state.window,
         found: true,
@@ -1122,7 +1125,7 @@ export class InThreadDataPlane implements DataPlane {
     const ops: TimelineOp[] = [{ op: 'reset', rows: state.windowRows }];
     state.revs.timeline++;
     this.emit([{ t: 'timeline.delta', roomId, rev: state.revs.timeline, ops, window: state.window }]);
-    return { ops, window: state.window, found: true };
+    return { rev: state.revs.timeline, ops, window: state.window, found: true };
   }
 
   watchRoomMap(roomId: string, changed: () => void): () => void {

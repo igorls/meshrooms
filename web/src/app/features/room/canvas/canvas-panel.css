@@ -169,7 +169,8 @@
   color: var(--color-text);
 }
 
-.mr-canvas-tool[aria-pressed='true'] {
+.mr-canvas-tool[aria-pressed='true'],
+.mr-canvas-tool[aria-expanded='true'] {
   border-color: var(--color-accent-pressed-line);
   background: var(--color-accent-tint);
   color: var(--color-accent-ink);
@@ -213,13 +214,6 @@
   max-inline-size: 160px;
   font-size: var(--text-label);
   font-weight: 600;
-}
-
-.mr-canvas-picker-host {
-  position: absolute;
-  inset-block-start: var(--space-4);
-  inset-inline-start: 62px;
-  z-index: var(--z-popover);
 }
 
 .mr-canvas-zoom {

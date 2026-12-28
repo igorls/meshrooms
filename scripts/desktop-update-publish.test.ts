@@ -58,7 +58,7 @@ test('the app ships a valid update public key', () => {
   const config = JSON.parse(readFileSync(join(ROOT, 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8'));
   expect(publicKey(config.plugins.updater.pubkey).keyId.length).toBe(8);
   // One manifest per platform, over HTTPS.
-  expect(config.plugins.updater.endpoints).toEqual(['https://meshrooms.wormdb.dev/desktop/{{target}}-{{arch}}/latest.json']);
+  expect(config.plugins.updater.endpoints).toEqual(['https://meshrooms.ai/desktop/{{target}}-{{arch}}/latest.json']);
   expect(config.plugins.updater.dangerousInsecureTransportProtocol).toBeUndefined();
   // A tampered manifest can't pass an older release off as newer: the signed version must match the announced one.
   expect(config.plugins.updater.requireSignedVersion).toBe(true);
@@ -162,7 +162,7 @@ test('staging writes SHA256SUMS.txt, links both platform manifests with the righ
   writeFileSync(macDmg, 'macos disk image bytes');
   const sha = (data: string) => createHash('sha256').update(data).digest('hex');
 
-  const origin = 'https://meshrooms.wormdb.dev';
+  const origin = 'https://meshrooms.ai';
   const stageDir = join(dir, 'staged-all');
   const staged = await stageRelease({
     args: parseArgs(['--version', version, '--windows', winFile, '--mac', macTar, '--file', macDmg, '--file', storeFile, '--dry-run']),
@@ -334,7 +334,7 @@ test('overlapping Windows and macOS publishes serialize their merge, validate pr
 
   const releaseKey = keypair('concurrent');
   const version = '0.1.0-alpha.13';
-  const origin = 'https://meshrooms.wormdb.dev';
+  const origin = 'https://meshrooms.ai';
   const srcDir = mkdtempSync(join(dir, 'pub-src-'));
   const hostRoot = mkdtempSync(join(dir, 'pub-host-'));
   const stageBase = mkdtempSync(join(dir, 'pub-stage-'));
@@ -480,7 +480,7 @@ test('overlapping cross-version publishes never downgrade latest.json under eith
   if (!shBin || !sha256sumBin) return;
 
   const releaseKey = keypair('cross-ver');
-  const origin = 'https://meshrooms.wormdb.dev';
+  const origin = 'https://meshrooms.ai';
   const srcDir = mkdtempSync(join(dir, 'ver-src-'));
   const older = '0.1.0-alpha.9', newerVer = '0.1.0-alpha.10', finalVer = '0.1.0';
   const olderExe = join(srcDir, `Meshrooms_${older}_x64-setup.exe`);
@@ -616,7 +616,7 @@ test('overlapping archive-only and DMG-adding macOS retries keep the DMG offered
 
   const releaseKey = keypair('mac-dmg-race');
   const version = '0.1.0-alpha.14';
-  const origin = 'https://meshrooms.wormdb.dev';
+  const origin = 'https://meshrooms.ai';
   const srcDir = mkdtempSync(join(dir, 'mac-src-'));
   const macTar = join(srcDir, `Meshrooms_${version}_aarch64.app.tar.gz`);
   const macDmg = join(srcDir, `Meshrooms_${version}_aarch64.dmg`);

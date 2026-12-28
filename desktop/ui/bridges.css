@@ -50,4 +50,24 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 #preview { overflow: auto; max-height: 35vh; margin-top: 10px; font-size: 12px; }
 #preview div { border-top: 1px solid var(--border); padding: 6px 0; }
 form { margin-top: 15px; justify-content: flex-end; }
+.hermes { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
+.hermes h3 { margin: 0; }
+.hermes-lead { margin: 6px 0 10px; }
+.hermes-list { display: flex; flex-direction: column; gap: 10px; }
+.hermes-card { padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); }
+.hermes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.hermes-name { font-size: 13px; font-weight: 700; color: var(--text); }
+.hermes-badge { font-size: 11px; font-weight: 650; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.hermes-badge.is-ready { border-color: var(--accent); color: var(--accent); }
+.hermes-badge.is-awaiting-approval, .hermes-badge.is-starting, .hermes-badge.is-paused { color: var(--text); }
+.hermes-badge.is-error { border-color: var(--danger-text); color: var(--danger-text); }
+.hermes-controls { margin-top: 10px; flex-wrap: wrap; }
+.hermes-modes { margin: 12px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); }
+.hermes-modes legend { font-size: 12px; font-weight: 700; color: var(--muted); padding: 0 4px; }
+.hermes-mode { margin-top: 8px; }
+.hermes-mode:first-of-type { margin-top: 4px; }
+.hermes-hint { margin: 4px 0 0 22px; line-height: 1.45; }
+.hermes-warn { margin: 8px 0 8px 22px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--danger-text); color: var(--danger-text); line-height: 1.45; }
+.hermes-select-label { margin: 6px 0 4px 22px; font-size: 12px; }
+#hermes-session-select { margin-left: 22px; width: calc(100% - 22px); box-sizing: border-box; }
 @media (max-width: 385px) { .filters { align-items: stretch; flex-direction: column; } .controls { margin-left: auto; } }

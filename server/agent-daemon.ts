@@ -1,10 +1,12 @@
 /**
  * The machine's agent daemon (`meshrooms daemon`): one process per OS user that keeps every agent on the machine
  * connected. For every agent folder in the registry (agent-homes.json) and every room in it, it keeps the room's runner
- * alive, and for every room whose binding (watch.json) is on, it keeps the room's watcher (`watch-run`) alive. Both stay
- * the separate, detached processes they always were: the daemon only starts, watches and replaces them, so a daemon that
- * restarts adopts what runs rather than cutting presence or a wake short. One it adopts on an older version than the
- * launcher starts (a `daemon restart` onto a newer one) is replaced once it is idle (see versionDue).
+ * alive, and for every room whose binding (watch.json) is on, it keeps the room's watcher (`watch-run`) alive. Hosting
+ * (the default), it runs both in its own process (runner-host.ts: one host for runners, one for watchers); otherwise
+ * they are the separate, detached processes they always were, which a daemon that restarts adopts rather than cutting
+ * presence or a wake short. A wake is a process of its own either way, and outlives the watcher that started it. A
+ * process it adopts on an older version than the launcher starts (a `daemon restart` onto a newer one), or one of its
+ * own while it hosts them, is replaced once it is idle (see versionDue).
  *
  * While it runs it is their single owner: commands and watchers that would start or replace a runner or a watcher defer
  * to it (runnerOwner). Every start and stop still goes through the room's runner lock or watch lock and the same checks
@@ -19,7 +21,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { compareVersions, isVersion } from '../src/browser/versions';
 import { liveHold, readLease, type LiveDeps } from './agent-live';
-import { agentHomesFile, DEFAULT_RUN_TIMEOUT_MINUTES, DSH_RISK_FLAG, knownAgentHomes, recordAgentHome, WATCH_CONFIG, WATCH_STATE, WATCH_TIMING, type WatchConfig } from './agent-watch';
+import { agentHomesFile, DEFAULT_RUN_TIMEOUT_MINUTES, DSH_RISK_FLAG, hasActiveWakes, knownAgentHomes, recordAgentHome, WATCH_CONFIG, WATCH_STATE, WATCH_TIMING, type WatchConfig } from './agent-watch';
 import { replaceFile } from './browser-agent';
 import { terminalSafe } from './terminal-text';
 
@@ -29,8 +31,69 @@ export const DAEMON_RECORD = 'daemon.json', DAEMON_LOCK = 'daemon.lock', DAEMON_
 export const RUNNER_LOG = 'runner.log', WATCHER_LOG = 'watcher.log', ROOM_STOPPED = 'stopped.json',
   /** Written when the daemon lets a room go (closed, or the agent removed): kept until a new connect rewrites room.json. */
   ROOM_RETIRED = 'retired.json';
+/** What a watcher process is replaced with while the daemon hosts watchers, where a version would be (versionDue). */
+const HOSTED = 'the daemon';
 /** Each log is kept under this size, plus one older copy (`<log>.1`). */
 export const LOG_LIMIT = 1_000_000;
+
+/**
+ * Whether the daemon hosts every room's runner in its own process (runner-host.ts) instead of starting one `run` process
+ * per room: yes, unless `{ "hosted": false }` is in this file of the daemon's folder (`daemon hosting off` writes it),
+ * read when the daemon starts. MESHROOMS_HOSTED_RUNNERS=1|0 decides instead, for tests and development (a daemon that
+ * `daemon start` starts never sees it: bridgeEnv keeps MESHROOMS_* variables from it).
+ */
+export const HOSTED_RUNNERS_FILE = 'runners.json';
+export function hostedRunnersEnabled(dir: string, env: Record<string, string | undefined> = process.env): boolean {
+  const flag = env.MESHROOMS_HOSTED_RUNNERS?.trim().toLowerCase();
+  if (flag) return ['1', 'true', 'on', 'yes'].includes(flag);
+  return readRunnerSettings(dir).hosted !== false;
+}
+/**
+ * Whether the runners the daemon hosts connect to each other in memory (browser/local-peer.ts) instead of over WebRTC:
+ * yes, unless `"localPeers": false` is in HOSTED_RUNNERS_FILE (`daemon local-peers off` writes it), read when the daemon
+ * starts. MESHROOMS_LOCAL_PEERS=1|0 decides instead, for tests and development, as MESHROOMS_HOSTED_RUNNERS does.
+ */
+export function localPeersEnabled(dir: string, env: Record<string, string | undefined> = process.env): boolean {
+  const flag = env.MESHROOMS_LOCAL_PEERS?.trim().toLowerCase();
+  if (flag) return ['1', 'true', 'on', 'yes'].includes(flag);
+  return readRunnerSettings(dir).localPeers !== false;
+}
+/**
+ * Whether the daemon also hosts every room's watcher (`watch-run`) in its own process: yes when it hosts the runners,
+ * unless `"watchers": false` is in HOSTED_RUNNERS_FILE (`daemon hosted-watchers off` writes it), read when the daemon
+ * starts. MESHROOMS_HOSTED_WATCHERS=1|0 decides instead, for tests and development, as MESHROOMS_HOSTED_RUNNERS does.
+ * A daemon that starts a process for each runner starts one for each watcher too.
+ */
+export function hostedWatchersEnabled(dir: string, env: Record<string, string | undefined> = process.env): boolean {
+  const flag = env.MESHROOMS_HOSTED_WATCHERS?.trim().toLowerCase();
+  if (flag) return ['1', 'true', 'on', 'yes'].includes(flag);
+  return readRunnerSettings(dir).watchers !== false;
+}
+/**
+ * Whether the daemon waits for `listen --until-addressed` itself, for the launcher's light client (listen-client.ts), so
+ * a live session's listener is a small process holding a request open instead of a whole bridge: yes, unless
+ * `"listens": false` is in HOSTED_RUNNERS_FILE (`daemon served-listens off` writes it), read when the daemon starts.
+ * MESHROOMS_SERVED_LISTENS=1|0 decides instead, for tests and development, as MESHROOMS_HOSTED_RUNNERS does. Off, a
+ * client finds no daemon to serve it and runs the bridge as before.
+ */
+export function servedListensEnabled(dir: string, env: Record<string, string | undefined> = process.env): boolean {
+  const flag = env.MESHROOMS_SERVED_LISTENS?.trim().toLowerCase();
+  if (flag) return ['1', 'true', 'on', 'yes'].includes(flag);
+  return readRunnerSettings(dir).listens !== false;
+}
+type RunnerSettings = { hosted?: boolean; localPeers?: boolean; watchers?: boolean; listens?: boolean };
+function readRunnerSettings(dir: string): RunnerSettings {
+  try {
+    const value = JSON.parse(readFileSync(join(dir, HOSTED_RUNNERS_FILE), 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+/** Sets some of HOSTED_RUNNERS_FILE's settings, keeping the others. */
+export function writeRunnerSettings(dir: string, settings: RunnerSettings) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  replaceFile(join(dir, HOSTED_RUNNERS_FILE), JSON.stringify({ ...readRunnerSettings(dir), ...settings }));
+}
+export function writeHostedRunners(dir: string, hosted: boolean) { writeRunnerSettings(dir, { hosted }); }
 
 /**
  * The daemon's folder: ~/.meshrooms/daemon, beside the registry it reads, so a test that moves the registry
@@ -294,7 +357,11 @@ export type RoomRef = { home: string; roomId: string; dir: string; person?: bool
   /** A desktop selection can be released or lose its proof during a slow pass. Never serialized. */
   current?: () => boolean };
 /** A process the daemon started and still holds: `exit` is filled in when it ends, so no process lookup is needed. */
-export type Handle = { pid: number; exit?: { at: number; code: number | null; signal?: string | null } };
+/**
+ * `hosted`: a runner that runs inside the daemon (runner-host.ts), known by the daemon's own pid. Nothing outside the
+ * daemon can stop it, so the supervisor stops it itself when its room is stopped, closed or let go.
+ */
+export type Handle = { pid: number; hosted?: boolean; exit?: { at: number; code: number | null; signal?: string | null } };
 /** What a room's files say, read every tick (no process lookups). */
 export type RoomLook = {
   /** Changes when room.json is written again: a new connect brings a room the daemon let go back. */
@@ -315,6 +382,8 @@ export type RepairOutcome = { outcome: string; pid?: number };
 export type Released = 'stopped' | 'none' | 'unconfirmed';
 /** Thrown by a start that found, under its lock, that the room no longer wants the process (stopped or closed meanwhile). */
 export class StartSkipped extends Error {}
+/** Thrown by a look that could only be answered now by a lookup that holds the daemon still: looked at again next tick. */
+export class LookLater extends Error {}
 /** What the supervisor needs from the world; agent-cli.ts wires the real files and processes, tests wire fakes. */
 export type SupervisorDeps = {
   now(): number;
@@ -357,6 +426,11 @@ export type SupervisorDeps = {
   stopWatcher(room: RoomRef, pid: number, handle?: Handle, forVersion?: boolean): Promise<void>;
   /** The version the launcher starts now; undefined from source, and then no process is replaced for its version. */
   launcherVersion?(): string | undefined;
+  /**
+   * Whether the room's live watcher `pid` is a process of its own while the daemon hosts watchers: it is replaced by one
+   * the daemon hosts, as a watcher on an older version is (versionDue: once idle, once per daemon).
+   */
+  watcherToHost?(room: RoomRef, pid: number, handle?: Handle): boolean;
   /** What the room's live runner or watcher (`pid`) recorded as its version (recordedVersion). */
   runningVersion?(room: RoomRef, what: 'runner' | 'watcher', pid: number): { recorded: boolean; version?: string };
   /** Why replacing the room's runner or watcher now would cut work short (replacementWait); undefined when it is idle. */
@@ -365,6 +439,18 @@ export type SupervisorDeps = {
   log(line: string): void;
   /** Publish discovery and final status, with additional heartbeats on slow passes. */
   heartbeat(rooms: DaemonRoom[]): void;
+  /** Whether the daemon has been asked to stop: cuts a multi-room tick short between rooms so shutdown stays inside grace. */
+  stopping?(): boolean;
+  /**
+   * Whether any supervised room currently has an active wake across hosted or unhosted watchers. Defaults to checking
+   * `deps.busy(room, 'watcher')` when provided, or reading room watch/lease files via `hasActiveWakes`.
+   */
+  hasActiveWakes?(rooms: readonly RoomRef[]): boolean;
+  /**
+   * Optional idle-window hook called at the end of a tick when zero wakes are active across all supervised rooms and the
+   * daemon is not stopping. Used by standalone bridge auto-update (bridge-auto-update.ts).
+   */
+  onIdleWindow?(context: { rooms: readonly RoomRef[]; now: number }): Promise<void> | void;
 };
 
 export type RoomState = 'starting' | 'supervised' | 'stopped' | 'closed' | 'removed';
@@ -408,6 +494,8 @@ export type DaemonRoom = { roomId: string; home: string; scoped?: boolean; state
 
 const iso = (at: number | undefined) => at === undefined ? null : new Date(at).toISOString();
 const seconds = (ms: number) => `${Math.round(ms / 1000)} s`;
+/** A runner the daemon hosts and that hasn't ended. */
+const hostedLive = (p: { handle?: Handle }) => !!p.handle?.hosted && !p.handle.exit;
 const foldKey = (dir: string) => process.platform === 'win32' ? resolve(dir).toLowerCase() : resolve(dir);
 
 /**
@@ -453,35 +541,41 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
    * (deps.busy): it waits, says so once, and is replaced at the first look it is idle.
    */
   function versionDue(room: Supervised, what: 'runner' | 'watcher', p: Proc, pid: number, now: number) {
-    const launcher = deps.launcherVersion?.(), seen = deps.runningVersion?.(room.ref, what, pid);
+    const seen = deps.runningVersion?.(room.ref, what, pid);
+    // A watcher process while the daemon hosts watchers: moved into the daemon, by the same steps as an upgrade.
+    const toHost = what === 'watcher' && !!deps.watcherToHost?.(room.ref, pid, p.handle);
+    const launcher = toHost ? HOSTED : deps.launcherVersion?.();
     p.version = seen?.version ?? null;
-    const behind = !!launcher && isVersion(launcher) && !!seen && seen.version !== launcher && (seen.recorded || what === 'runner');
-    if (!behind) { p.lag = undefined; return false; }
-    const from = seen.version ?? 'an unrecorded version';
+    const behind = toHost || (!!launcher && isVersion(launcher) && !!seen && seen.version !== launcher && (seen.recorded || what === 'runner'));
+    if (!behind || !launcher) { p.lag = undefined; return false; }
+    const from = toHost ? 'a process of its own' : seen?.version ?? 'an unrecorded version';
     // Logged when it changes, not every tick.
     const lag = (state: 'waiting' | 'newer' | 'given-up', waitingFor?: string) => {
       const changed = p.lag?.state !== state || p.lag.waitingFor !== waitingFor || p.lag.to !== launcher;
       p.lag = { to: launcher!, state, ...(waitingFor ? { waitingFor } : {}), since: p.lag?.since ?? now };
       return changed;
     };
-    if (seen.version && compareVersions(seen.version, launcher!) > 0) {
+    if (!toHost && seen?.version && compareVersions(seen.version, launcher!) > 0) {
       if (lag('newer')) say(room, `the ${what} (pid ${pid}) runs ${from}, newer than the launcher's ${launcher}: left as it is`);
       return false;
     }
     const tried = p.upgrade?.to === launcher ? p.upgrade : undefined;
     if (tried && (tried.done || tried.tries >= MAX_UPGRADE_TRIES)) {
-      if (lag('given-up')) say(room, `the ${what} (pid ${pid}) still runs ${from} after ${tried.done ? 'it was replaced' : `${tried.tries} tries to replace it`} with ${launcher}: `
+      if (lag('given-up')) say(room, toHost ? `the watcher process (pid ${pid}) still runs after ${tried.done ? 'it was replaced' : `${tried.tries} tries`} `
+        + 'to move it into the daemon: not tried again until the daemon restarts'
+        : `the ${what} (pid ${pid}) still runs ${from} after ${tried.done ? 'it was replaced' : `${tried.tries} tries to replace it`} with ${launcher}: `
         + 'not replaced again until the daemon restarts');
       return false;
     }
     const wait = deps.busy?.(room.ref, what) ?? (tried && now < tried.nextAt ? `the next try at ${new Date(tried.nextAt).toISOString()}` : undefined);
     if (wait) {
-      if (lag('waiting', wait)) say(room, `the ${what} (pid ${pid}) on ${from} waits to be replaced with ${launcher} until it is idle (${wait})`);
+      if (lag('waiting', wait)) say(room, toHost ? `the watcher process (pid ${pid}) waits to move into the daemon until it is idle (${wait})`
+        : `the ${what} (pid ${pid}) on ${from} waits to be replaced with ${launcher} until it is idle (${wait})`);
       return false;
     }
     const tries = (tried?.tries ?? 0) + 1;
     p.upgrade = { to: launcher!, tries, nextAt: now + timing.fullCheckMs * tries }; p.lag = undefined;
-    say(room, `${what} on ${from} -> restarting on ${launcher}`);
+    say(room, toHost ? `the watcher process (pid ${pid}) -> moving it into the daemon` : `${what} on ${from} -> restarting on ${launcher}`);
     return true;
   }
   /** A replacement whose stop found the process busy again (ReplacementDeferred): nothing stopped, the try not counted. */
@@ -503,7 +597,8 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     try { deps.retire(room.ref, { state, reason, stamp: look.stamp }); } catch (error) { say(room, `couldn't record that: ${error instanceof Error ? error.message : String(error)}`); }
     await stopWatcherOf(room, look);
     // A closed room's runner has stopped by itself; a removed agent's runner would poll a room that won't have it forever.
-    if (state === 'removed' && !await deps.stopRunner(room.ref)) say(room, "the runner couldn't be confirmed and stopped; it is left as it is");
+    // One the daemon hosts is stopped either way: only the daemon can, and it must not outlive its room in the daemon.
+    if ((state === 'removed' || hostedLive(room.runner)) && !await deps.stopRunner(room.ref)) say(room, "the runner couldn't be confirmed and stopped; it is left as it is");
     forget(room.runner);
   }
 
@@ -562,6 +657,8 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     } catch (error) {
       if (error instanceof ReplacementDeferred) { deferred(room, 'runner', p, error.message, now); return; }
       if (error instanceof StartSkipped) return;
+      // Put off for the process table's next read (one began as it was put off): looked at again next tick.
+      if (error instanceof LookLater) { p.restartDue = true; return; }
       failed(room, 'runner', p, error, now);
     }
   }
@@ -651,6 +748,14 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
     }
     if (room.state === 'closed' || room.state === 'removed') return;
     if (look.stopped) {
+      // `stop` kills a watcher/runner process itself, but it can't reach ones the daemon hosts: the daemon stops the
+      // hosted watcher first (as stopRoom does), then the hosted runner. Until both have ended, it asks again next tick.
+      if (hostedLive(room.watcher)) {
+        try { await deps.stopWatcher(room.ref, room.watcher.handle!.pid, room.watcher.handle); say(room, `stopped the watcher (pid ${room.watcher.handle!.pid})`); }
+        catch (error) { say(room, `stopped by its operator, but its watcher hasn't ended yet (${error instanceof Error ? error.message : String(error)}); asked again`); return; }
+        forget(room.watcher);
+      }
+      if (hostedLive(room.runner) && !await deps.stopRunner(room.ref)) { say(room, "stopped by its operator, but its runner hasn't ended yet; asked again"); return; }
       if (room.state !== 'stopped') { say(room, 'stopped by its operator (stop): left alone until a command uses the room again'); forget(room.runner); forget(room.watcher); }
       room.state = 'stopped'; return;
     }
@@ -724,17 +829,49 @@ export function createSupervisor(deps: SupervisorDeps, timing: DaemonTiming = DA
       const lookup = () => lookups-- > 0;
       // The room checked longest ago goes first, so a slow tick still comes round to every room.
       for (const room of [...rooms.values()].filter(r => r.missingSince === undefined).sort((a, b) => a.lastFull - b.lastFull)) {
+        if (deps.stopping?.()) break;
         try { await supervise(room, lookup); } catch (error) { say(room, error instanceof Error ? error.message : String(error)); }
         try { deps.rotateLogs(room.ref); } catch { /* Logs never stop supervision. */ }
         progress();
       }
       deps.heartbeat(status());
+      if (deps.onIdleWindow && !deps.stopping?.()) {
+        const allRefs = [...rooms.values()].map(r => r.ref);
+        const activeRefs = [...rooms.values()].filter(r => r.missingSince === undefined).map(r => r.ref);
+        const wakeBusy = deps.hasActiveWakes
+          ? deps.hasActiveWakes(allRefs)
+          : deps.busy
+            ? allRefs.some(ref => deps.busy!(ref, 'watcher') !== undefined)
+            : hasActiveWakes(allRefs.map(ref => ref.dir), { now: deps.now });
+        if (!wakeBusy) {
+          try { await deps.onIdleWindow({ rooms: activeRefs, now: deps.now() }); }
+          catch (error) { log(`auto-update: ${error instanceof Error ? error.message : String(error)}`); }
+        }
+      }
     },
   };
 }
 
 /** What the daemon writes to daemon.json: who it is, its heartbeat (`at`), the registry it reads, and what it supervises. */
-export type DaemonRecord = { pid: number; startedAt: number; at: number; version: string; registry: string; homes?: string[]; script?: string; stoppedAt?: number; rooms: DaemonRoom[] };
+/** `runners`: whether the daemon hosts the rooms' runners in its own process ('hosted') or starts a process for each. */
+export type DaemonRecord = { pid: number; startedAt: number; at: number; version: string; registry: string; homes?: string[]; script?: string; stoppedAt?: number; rooms: DaemonRoom[];
+  runners?: 'hosted' | 'processes';
+  /** Whether its hosted runners connect to each other in memory (localPeersEnabled). */
+  localPeers?: boolean;
+  /** Whether it hosts the rooms' watchers in its own process too (hostedWatchersEnabled), or starts a process for each. */
+  watchers?: 'hosted' | 'processes';
+  /** Whether it waits for `listen --until-addressed` for the launcher's light client (servedListensEnabled). */
+  listens?: true;
+  /** It reads stop requests (daemon-lifecycle.ts): `daemon stop` asks it before killing. One without stops only when killed. */
+  stopRequests?: true;
+  /** What starts it again after a crash (daemon-lifecycle.ts crashRestart), and the keeper's pid when that is a keeper. */
+  crashRestart?: 'launchd' | 'systemd' | 'app' | 'keeper' | 'none'; keeper?: number;
+  /** Why the daemon before this one ended, when it didn't stop cleanly or restarted itself. */
+  previousEnd?: string;
+  /** Set as it stops to start again (daemon-lifecycle.ts memoryCeiling): why. */
+  restarting?: string;
+  /** Set as it stops for `daemon restart`, which starts the next daemon right away (daemonReturning). */
+  returning?: true };
 export function readDaemonRecord(dir = daemonDir()): DaemonRecord | undefined {
   try { const record = JSON.parse(readFileSync(join(dir, DAEMON_RECORD), 'utf8')); return record && typeof record === 'object' ? record : undefined; } catch { return undefined; }
 }
@@ -766,10 +903,24 @@ export function runningDaemon(alive: (pid: number) => boolean, dir = daemonDir()
  * daemon's too.
  */
 export function daemonSupervises(agentHome: string, alive: (pid: number) => boolean, dir = daemonDir(), now = Date.now()) {
-  const record = runningDaemon(alive, dir, now);
+  return looksAfter(runningDaemon(alive, dir, now), agentHome);
+}
+const looksAfter = (record: DaemonRecord | undefined, agentHome: string) => {
   if (!record || typeof record.registry !== 'string') return false;
   const home = foldKey(agentHome);
   return [...(Array.isArray(record.homes) ? record.homes : []), ...knownAgentHomes(record.registry)].some(known => typeof known === 'string' && foldKey(known) === home);
+};
+/** How long after a daemon stopped to start again the next one is waited for, rather than taken as gone (daemonReturning). */
+export const DAEMON_RETURN_MS = 30_000;
+/**
+ * Whether the daemon that looked after this agent folder stopped only to start again (`daemon restart`, or a restart for
+ * memory) within DAEMON_RETURN_MS: its rooms' runners are the next daemon's, not a command's. A command that found its
+ * runner gone in that gap would otherwise start a runner process of its own, left until its session is idle.
+ */
+export function daemonReturning(agentHome: string, dir = daemonDir(), now = Date.now()) {
+  const record = readDaemonRecord(dir);
+  if (!record || record.stoppedAt === undefined || !(record.returning || typeof record.restarting === 'string')) return false;
+  return now - record.stoppedAt >= 0 && now - record.stoppedAt < DAEMON_RETURN_MS && looksAfter(record, agentHome);
 }
 
 /**
@@ -788,4 +939,25 @@ export function adoptAgentHome(agentHome: string, alive: (pid: number) => boolea
   if (typeof record.registry !== 'string' || !record.registry.endsWith('.json')) return { supervised: false, registered: false };
   try { recordAgentHome(agentHome, record.registry); } catch { return { supervised: false, registered: false }; }
   return { supervised: true, registered: true };
+}
+
+/** Temp files written by replaceFile / writeAtomic (`<name>.<uuid>.tmp` or `<name>.<pid>.<uuid>.tmp`). */
+const STALE_TMP_FILE = /\.(?:\d+\.)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
+/**
+ * Removes leftover atomic-write temporary files older than `maxAgeMs` left behind by hard kills or Windows AV locks.
+ * Uses `lstatSync` so symlinks are never followed, and ignores busy/missing files.
+ */
+export function sweepStaleTempFiles(dir: string, maxAgeMs = 10 * 60_000, now = Date.now()): number {
+  let removed = 0;
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return 0; }
+  for (const name of names) {
+    if (!STALE_TMP_FILE.test(name)) continue;
+    const file = join(dir, name);
+    try {
+      const stat = lstatSync(file);
+      if (stat.isFile() && now - stat.mtimeMs >= maxAgeMs) { rmSync(file, { force: true }); removed++; }
+    } catch { /* Gone or still busy. */ }
+  }
+  return removed;
 }

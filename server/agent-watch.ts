@@ -22,13 +22,13 @@ import { LISTEN_HEARTBEAT_MS, validNote } from '../src/browser/activity';
 import { DEFAULT_VFS_ENABLED, replaceFile, type PeekResult } from './browser-agent';
 import { createPauseGrace, type PausedBetween } from './pause-clock';
 import { running, tryLock } from './locks';
-import type { LiveGate, LiveHold, RecentRun } from './agent-live';
+import { liveHold, readLease, type LiveGate, type LiveHold, type LiveLease, type RecentRun } from './agent-live';
 import { terminalSafe } from './terminal-text';
 import { windowsShortPath } from './windows-path';
 import type { WakePolicy } from './wake-policy';
 import type { ConfinementRecord } from './wake-confinement';
 import { NEEDS_OWNER_LIMITS, needsOwnerNote, type NeedsOwnerClosed, type NeedsOwnerDeps, type NeedsOwnerOpen, type NeedsOwnerOutcome, type NeedsOwnerSignal } from './wake-needs-owner';
-import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
+import { execFile, execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 
 export type Harness = 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot' | 'dsh' | 'exec';
 export const HARNESSES: Harness[] = ['claude', 'codex', 'hermes', 'agy', 'copilot', 'dsh', 'exec'];
@@ -248,6 +248,41 @@ export function wakeEnv(env: Record<string, string | undefined>, harness: Harnes
 }
 export const DEFAULT_HERMES_RUN_BUDGET_SECONDS = 240;
 export const DEFAULT_RUN_TIMEOUT_MINUTES = 20;
+/** Deps for inspecting whether any room watcher (hosted or standalone) currently has an active wake. */
+export type ActiveWakeDeps = {
+  now?: () => number;
+  alive?: (pid: number) => boolean;
+  verify?: (lease: LiveLease) => 'same' | 'gone' | 'unknown';
+};
+/**
+ * Whether `roomDir` currently has a wake in progress across hosted or unhosted watchers: a live headless lease,
+ * a pending offer about to dispatch, or an `activeRun` whose process is still running within its run timeout + grace.
+ */
+export function roomHasActiveWake(roomDir: string, deps: ActiveWakeDeps = {}): boolean {
+  const now = (deps.now ?? Date.now)();
+  const alive = deps.alive ?? running;
+  const verify = deps.verify ?? (() => 'unknown' as const);
+  if (liveHold(readLease(roomDir), { now: () => now, alive, verify }) === 'headless') return true;
+  const readObj = (name: string): Record<string, unknown> | undefined => {
+    try {
+      const value = JSON.parse(readFileSync(join(roomDir, name), 'utf8'));
+      return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+    } catch { return undefined; }
+  };
+  const state = readObj(WATCH_STATE);
+  if (!state) return false;
+  const minutes = readObj(WATCH_CONFIG)?.runTimeoutMinutes;
+  const limit = (typeof minutes === 'number' && minutes > 0 ? Math.min(minutes, 240) : DEFAULT_RUN_TIMEOUT_MINUTES) * 60_000 + WATCH_TIMING.orphanGraceMs;
+  const recent = (at: unknown) => typeof at === 'number' && Number.isFinite(at) && now - at < limit;
+  const offer = state.offer as { at?: unknown } | undefined;
+  if (recent(offer?.at)) return true;
+  const run = state.activeRun as { pid?: unknown; startedAt?: unknown } | undefined;
+  return recent(run?.startedAt) && Number.isSafeInteger(run?.pid) && (run!.pid as number) > 0 && alive(run!.pid as number);
+}
+/** Whether any of `roomDirs` currently has an active wake across hosted or unhosted watchers. */
+export function hasActiveWakes(roomDirs: readonly string[], deps: ActiveWakeDeps = {}): boolean {
+  return roomDirs.some(dir => roomHasActiveWake(dir, deps));
+}
 /** Notes the watcher sets start with this, so it clears only its own. */
 const NOTE_PREFIX = 'wakeup ';
 export const PAUSED_NOTE = 'wakeup paused: harness did not respond';
@@ -376,6 +411,11 @@ export type RunResult = { at: number; durationMs: number; exitCode: number | nul
   needsOwner?: NeedsOwnerOutcome };
 export type WatchState = {
   pid?: number; version?: string; startedAt?: number; stoppedAt?: number; lastCheck?: number; lastWake?: number; lastResult?: RunResult;
+  /**
+   * 'daemon': the watcher runs inside the machine's daemon (agent-cli.ts, startHostedWatcher), so `pid` is the daemon's and
+   * its command line is `daemon run`. Such a watcher is never stopped by its pid: only the daemon can stop it.
+   */
+  host?: 'daemon';
   /**
    * The watcher's proof of life: written at every heartbeat, also while a run or an earlier watcher's run goes on, so
    * the daemon can tell its live watcher from a reused pid when the process's command line can't be read.
@@ -610,11 +650,27 @@ export const agentHomesFile = (home = homedir(), env: Record<string, string | un
 export function knownAgentHomes(file = agentHomesFile()): string[] {
   try { return (JSON.parse(readFileSync(file, 'utf8')) as unknown[]).filter((h): h is string => typeof h === 'string'); } catch { return []; }
 }
-export function recordAgentHome(agentHome: string, file = agentHomesFile()) {
-  const homes = knownAgentHomes(file), full = resolve(agentHome);
-  if (homes.some(h => resolve(h) === full)) return;
+const foldHome = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+/** Serializes updates to `agent-homes.json` so concurrent connects/deletes cannot clobber each other. */
+export function withAgentHomesLock<T>(file: string, work: () => T, waitMs = 5_000): T {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  replaceFile(file, JSON.stringify([...homes, full]));
+  const lock = `${file}.lock`;
+  let locked = false;
+  for (const by = Date.now() + waitMs; !(locked = tryLock(lock, 'agent registry', undefined, { maxAgeMs: 15_000 }));) {
+    if (Date.now() >= by) break;
+    Bun.sleepSync(15);
+  }
+  try { return work(); } finally {
+    if (locked) try { unlinkSync(lock); } catch { /* Already gone. */ }
+  }
+}
+export function recordAgentHome(agentHome: string, file = agentHomesFile()) {
+  const full = resolve(agentHome), folded = foldHome(full);
+  withAgentHomesLock(file, () => {
+    const homes = knownAgentHomes(file);
+    if (homes.some(h => foldHome(h) === folded)) return;
+    replaceFile(file, JSON.stringify([...homes, full]));
+  });
 }
 const sameOrInside = (inner: string, outer: string) => {
   const norm = (path: string) => { const full = resolve(path); return process.platform === 'win32' ? full.toLowerCase() : full; };
@@ -1157,6 +1213,17 @@ export function retryTimedOut<T>(look: () => T): T {
 }
 /** Runs a program and returns what it printed, as execFileSync does with an encoding; tests pass fakes. */
 export type RunSync = (file: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) => string;
+let lookupObserver: ((ms: number, stack?: string, args?: readonly string[]) => void) | undefined;
+/**
+ * Told how long each synchronous look at a process took: the daemon that hosts runners logs slow ones, since each holds
+ * every room it hosts still while it runs. One observer at a time; undefined removes it.
+ */
+export function observeLookups(observer: ((ms: number, stack?: string, args?: readonly string[]) => void) | undefined) { lookupObserver = observer; }
+/** execFileSync for the looks at processes (inspectProcess, processStartedAt, commandLine), timed for observeLookups. */
+export const lookupRun: RunSync = (file, args, options) => {
+  const began = performance.now();
+  try { return execFileSync(file, args, options); } finally { lookupObserver?.(performance.now() - began, undefined, args); }
+};
 /**
  * Takes down a run a previous watcher started, and everything it started: taskkill /T /F on Windows; elsewhere SIGTERM
  * to its process group. Only a process that leads its own group is signalled, never a bare pid: one that doesn't (or
@@ -1249,7 +1316,21 @@ export function parsePsOutput(out: string): { command: string; started?: string 
  * can bail immediately instead of spinning synchronously, and from "the look ran out of time" (`{ timedOut: true }`),
  * which says nothing about the process: processInfo looks once more, and runnerStarted keeps asking.
  */
-export function inspectProcess(pid: number, run: RunSync = execFileSync): { command?: string; started?: string; startedWall?: string; unavailable?: boolean; timedOut?: boolean } | undefined {
+/**
+ * Async start-time identity for `pid` on macOS/Linux so a hosting daemon never blocks its event loop with `execFileSync('ps')`.
+ * Linux reads `/proc/<pid>/stat` directly (matching `inspectProcess`); macOS runs async `ps`.
+ */
+export function processStartedLater(pid: number): Promise<string | undefined> {
+  if (process.platform === 'linux') return Promise.resolve(linuxStart(pid));
+  if (process.platform === 'win32') return Promise.resolve(undefined);
+  return new Promise(done => {
+    execFile('ps', ['-ww', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)],
+      { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: INSPECT_TIMEOUT_MS },
+      (error, stdout) => done(error ? undefined : parsePsOutput(stdout)?.started));
+  });
+}
+
+export function inspectProcess(pid: number, run: RunSync = lookupRun): { command?: string; started?: string; startedWall?: string; unavailable?: boolean; timedOut?: boolean } | undefined {
   try {
     if (process.platform === 'win32') {
       const out = run('powershell', ['-NoProfile', '-Command',
@@ -1279,6 +1360,32 @@ export function inspectProcess(pid: number, run: RunSync = execFileSync): { comm
     return undefined;
   }
 }
+/**
+ * When a process started, in ms since the epoch, on Windows, also for one whose command line can't be read (a protected
+ * process, which inspectProcess can't tell from a gone one); undefined when it is gone or the look fails. A look that
+ * timed out is made once more (retryTimedOut). Elsewhere always undefined: a command line can always be read there, and
+ * ps's wall-clock start moves when the clock steps (see linuxStart), which could make a live process look younger than
+ * a file it wrote. Windows keeps the creation time it recorded.
+ */
+export function processStartedAt(pid: number, run: RunSync = lookupRun, platform: NodeJS.Platform = process.platform): number | undefined {
+  if (platform !== 'win32') return undefined;
+  try {
+    const out = retryTimedOut(() => run('powershell', ['-NoProfile', '-Command',
+      `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`],
+      { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: INSPECT_TIMEOUT_MS }));
+    const at = Date.parse(out.trim());
+    return Number.isFinite(at) ? at : undefined;
+  } catch { return undefined; }
+}
+/**
+ * Whether a lock naming `pid` was written before that process started, so it can't be the one that wrote it: its pid
+ * was reused (after a reboot, say), even by a process whose command line can't be read. `slackMs` for file systems
+ * that keep mtimes coarsely and a clock stepped back a little between the two; a process within it is not judged.
+ */
+export function startedAfterLock(startedAt: number | undefined, writtenAt: number | undefined, slackMs = LOCK_START_SLACK_MS): boolean {
+  return startedAt !== undefined && writtenAt !== undefined && Number.isFinite(writtenAt) && startedAt > writtenAt + slackMs;
+}
+export const LOCK_START_SLACK_MS = 5_000;
 /**
  * A process's command line and start time; undefined when it is gone or can't be seen. A look that timed out is made once
  * more, as retryTimedOut does for the other lookups, and a second timeout is final.
@@ -1438,6 +1545,13 @@ export function sessionLedger(dir: string, key: string, room: string, options: {
     read: () => readSessionLedger(file),
     /** No work for this room any more: it leaves the line. */
     withdraw: () => { if (readSessionLedger(file).pending[room]) quietly(state => { delete state.pending[room]; }); },
+    /**
+     * A run this room's previous watcher left has ended: the turn it held ends too, whoever its watcher was (a watcher the
+     * daemon hosts names the daemon's pid, which lives on, so the turn wouldn't end by itself until its time ran out).
+     */
+    endLeftRun: (run: number) => {
+      if (readSessionLedger(file).running?.run === run) quietly(state => { if (state.running?.room === room && state.running.run === run) delete state.running; });
+    },
     /**
      * This room would wake its session now: it joins the line (once; later calls only say it is still asking), and is
      * given the session if it is its turn and nothing else holds it. Otherwise it is told why it waits.
@@ -1699,9 +1813,12 @@ export const scanToolUses = (path: string): string[] => {
   return names.list();
 };
 
-function runCopilotAcpProgram(invocation: Invocation, options: { cwd: string; env: Record<string, string | undefined>; timeoutMs: number; output: string; onStart?: (pid: number) => void }) {
+function runCopilotAcpProgram(invocation: Invocation, options: RunProgramOptions) {
+  if (options.signal?.aborted) {
+    return Promise.resolve<ProgramResult & { busy?: boolean }>({ exitCode: null, timedOut: false, stdout: '', stderr: '', tools: [], interrupted: true });
+  }
   const acp = invocation.copilotAcp!;
-  return new Promise<{ exitCode: number | null; timedOut: boolean; stdout: string; stderr: string; tools: string[]; error?: string; busy?: boolean }>(done => {
+  return new Promise<ProgramResult & { busy?: boolean }>(done => {
     const paths = [`${options.output}.in`, `${options.output}.out`, `${options.output}.err`];
     writeFresh(paths[0], acp.prompt);
     const lockProblem = acp.sessionId ? copilotSessionLockProblem(acp.sessionId, options.env) : undefined;
@@ -1721,6 +1838,7 @@ function runCopilotAcpProgram(invocation: Invocation, options: { cwd: string; en
     }
 
     let timedOut = false, settled = false, timer: ReturnType<typeof setTimeout>, killTimer: ReturnType<typeof setTimeout> | undefined;
+    let unwatchStop = () => {};
     let carry = '', stderr = '', text = '', protocolError: string | undefined, output: { sessionId?: string; text?: string; stopReason?: string; error?: string; approvalWall?: boolean } | undefined;
     let nextId = 0;
     let promptSession: string | undefined;
@@ -1793,7 +1911,7 @@ function runCopilotAcpProgram(invocation: Invocation, options: { cwd: string; en
       if (permissionRequested) output.approvalWall = true;
       output.text = text;
       const stdout = JSON.stringify(output), stderrTail = stderr;
-      settled = true; clearTimeout(timer); if (killTimer) clearTimeout(killTimer);
+      settled = true; unwatchStop(); clearTimeout(timer); if (killTimer) clearTimeout(killTimer);
       writeFresh(paths[1], `${stdout}\n`); writeFresh(paths[2], stderrTail);
       if (child.pid) reapGroup(child.pid);
       done({ exitCode: code, timedOut, stdout, stderr: stderrTail, tools: [], ...(output.error ? { error: output.error } : {}) });
@@ -1804,7 +1922,7 @@ function runCopilotAcpProgram(invocation: Invocation, options: { cwd: string; en
       stopOwnChild(child);
       killTimer = setTimeout(() => {
         if (settled) return;
-        settled = true;
+        settled = true; unwatchStop();
         const stdout = JSON.stringify({ error: 'Copilot ACP did not stop after its timeout.', text });
         writeFresh(paths[1], `${stdout}\n`); writeFresh(paths[2], stderr);
         done({ exitCode: null, timedOut: true, stdout, stderr, tools: [], error: 'Copilot ACP did not stop after its timeout.' });
@@ -1813,6 +1931,15 @@ function runCopilotAcpProgram(invocation: Invocation, options: { cwd: string; en
     }, options.timeoutMs);
     timer.unref?.();
     if (child.pid) options.onStart?.(child.pid);
+    // Its watcher stopped (see RunProgramOptions.signal): the pipes close as they do when a watcher process ends, and the
+    // run is left to end on its own.
+    unwatchStop = whenStopped(options.signal, () => {
+      if (settled) return;
+      settled = true; unwatchStop(); clearTimeout(timer); if (killTimer) clearTimeout(killTimer);
+      for (const stream of [child.stdin, child.stdout, child.stderr]) try { stream?.destroy(); } catch { /* Already closed. */ }
+      child.unref();
+      done({ exitCode: null, timedOut: false, stdout: '', stderr, tools: [], interrupted: true });
+    });
 
     void (async () => {
       try {
@@ -1840,15 +1967,37 @@ function runCopilotAcpProgram(invocation: Invocation, options: { cwd: string; en
   });
 }
 
+/** How often `runProgram` polls the child's stdout file to scan tool calls while it runs. */
+export const TOOL_SCAN_INTERVAL_MS = 2_000;
+/** How a harness run is started and bounded (runProgram). */
+export type RunProgramOptions = { cwd: string; env: Record<string, string | undefined>; timeoutMs: number; output: string; onStart?: (pid: number) => void;
+  /**
+   * Aborted when the watcher stops (a watcher the daemon hosts has no process of its own to end): the run is let go,
+   * never killed, and resolves at once as `interrupted`, as if the watcher had ended.
+   */
+  signal?: AbortSignal;
+  /** Optional override for the live stdout tool-scan interval (default TOOL_SCAN_INTERVAL_MS). */
+  toolScanIntervalMs?: number };
+export type ProgramResult = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string; tools: string[]; error?: string; interrupted?: boolean };
+/** Calls `stop` once `signal` aborts (at once if it has), and returns a cleanup that detaches the listener. */
+function whenStopped(signal: AbortSignal | undefined, stop: () => void): () => void {
+  if (!signal) return () => {};
+  if (signal.aborted) { stop(); return () => {}; }
+  signal.addEventListener('abort', stop, { once: true });
+  return () => signal.removeEventListener('abort', stop);
+}
 /**
  * Runs one harness invocation to completion (or the timeout), without a shell. The harness is detached and its
  * stdin, stdout and stderr are files (`<output>.in`, `.out`, `.err`), not pipes to this process: a watcher stopped or
  * restarted mid-run leaves the run to finish its turn (on Windows, a child that isn't detached dies with its parent),
  * rather than killing it after it read the room and before it replied. The next watcher waits for it.
  */
-export function runProgram(invocation: Invocation, options: { cwd: string; env: Record<string, string | undefined>; timeoutMs: number; output: string; onStart?: (pid: number) => void }) {
+export function runProgram(invocation: Invocation, options: RunProgramOptions) {
   if (invocation.copilotAcp) return runCopilotAcpProgram(invocation, options);
-  return new Promise<{ exitCode: number | null; timedOut: boolean; stdout: string; stderr: string; tools: string[]; error?: string }>(done => {
+  if (options.signal?.aborted) {
+    return Promise.resolve<ProgramResult>({ exitCode: null, timedOut: false, stdout: '', stderr: '', tools: [], interrupted: true });
+  }
+  return new Promise<ProgramResult>(done => {
     const paths = [`${options.output}.in`, `${options.output}.out`, `${options.output}.err`];
     writeFresh(paths[0], invocation.stdin ?? '');
     const fds = [openSync(paths[0], 'r'), openFresh(paths[1]), openFresh(paths[2])];
@@ -1875,9 +2024,10 @@ export function runProgram(invocation: Invocation, options: { cwd: string; env: 
       } catch { /* the file is gone or unreadable: no more names to add */ }
       finally { if (fd !== undefined) try { closeSync(fd); } catch { /* already closed */ } }
     };
-    let timedOut = false, settled = false, timer: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setInterval> | undefined;
+    let timedOut = false, settled = false, timer: ReturnType<typeof setTimeout> | undefined, killTimer: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setInterval> | undefined;
+    let unwatchStop = () => {};
     const finish = (value: { exitCode: number | null; error?: string }) => {
-      if (settled) return; settled = true; clearTimeout(timer); if (poll) clearInterval(poll);
+      if (settled) return; settled = true; unwatchStop(); clearTimeout(timer); if (killTimer) clearTimeout(killTimer); if (poll) clearInterval(poll);
       // A last scan catches whatever the child wrote between the previous scan and its exit.
       scanStdout();
       const last = toolUseName(scan.carry);
@@ -1894,15 +2044,23 @@ export function runProgram(invocation: Invocation, options: { cwd: string; env: 
       // created elsewhere), by the handle we hold, which needs no `ps`.
       stopOwnChild(child);
       // Should it still not end, the run is settled anyway rather than hold the watcher forever.
-      setTimeout(() => finish({ exitCode: null, error: 'the run did not stop after its timeout' }), 30_000).unref();
+      killTimer = setTimeout(() => finish({ exitCode: null, error: 'the run did not stop after its timeout' }), 30_000);
+      killTimer.unref?.();
     }, options.timeoutMs);
     // Poll the stdout file so the tool scan keeps up with a live run, and so a run killed after its
     // timeout still contributes the tools it called before it died.
-    poll = setInterval(scanStdout, 2_000);
+    poll = setInterval(scanStdout, options.toolScanIntervalMs ?? TOOL_SCAN_INTERVAL_MS);
     poll.unref?.();
     child.on('error', error => finish({ exitCode: null, error: error.message }));
     if (child.pid) options.onStart?.(child.pid);
     child.on('close', code => { if (child.pid) reapGroup(child.pid); finish({ exitCode: code }); });
+    // Its watcher stopped: the run keeps its files and goes on; the next watcher waits for it (watchLoop's orphan).
+    unwatchStop = whenStopped(options.signal, () => {
+      if (settled) return;
+      settled = true; unwatchStop(); clearTimeout(timer); if (killTimer) clearTimeout(killTimer); if (poll) clearInterval(poll);
+      child.unref();
+      done({ exitCode: null, timedOut: false, stdout: '', stderr: '', tools: scan.tools.list(), interrupted: true });
+    });
   });
 }
 
@@ -1925,7 +2083,11 @@ export type WatchDeps = {
    */
   answered?(items: WorkItem[], since: number): string[];
   /** One harness run; `onStart` receives its pid as soon as it runs. `offer`: what it is offered, and what is already answered. */
-  run(onStart: (pid: number, identity?: RunIdentity) => void, offer?: { items: WorkItem[]; answered: string[] }, codexRoomOnly?: { timeoutMs: number }): Promise<RunOutcome>;
+  /**
+   * Runs one wake. `onStart` records the run as it starts; called again with `later` to add to the identity of the run it
+   * recorded (a start time read after the start), which changes nothing once that run is no longer the one recorded.
+   */
+  run(onStart: (pid: number, identity?: RunIdentity, later?: boolean) => void, offer?: { items: WorkItem[]; answered: string[] }, codexRoomOnly?: { timeoutMs: number }): Promise<RunOutcome>;
   /** Starts the bridge's runner if it isn't running, so room messages keep arriving. */
   /** `pauseSince` and `pausedBetween` exclude detected host pauses from stuck/stale checks without forgiving hung time. */
   ensureRunner(pauseSince?: number, pausedBetween?: PausedBetween): Promise<unknown>;
@@ -1945,6 +2107,12 @@ export type WatchDeps = {
   claimSession(): SessionClaim | SessionWait | undefined;
   /** The room has no work for the session any more: it leaves the line. */
   withdrawSession?(): void;
+  /**
+   * A run the previous watcher left (it was stopped mid-run) has ended: its turn in the session and its claim on the live
+   * mailbox end with it. A watcher process's end ends them already (they name its pid); a watcher the daemon hosts names
+   * the daemon's pid, which lives on.
+   */
+  leftRunEnded?(run: number): void;
   /** Why this watcher's binding is no longer the current one, if it isn't: then a finished run changes nothing of its state. */
   fenced?(): string | undefined;
   log(line: string): void;
@@ -1975,7 +2143,12 @@ export type RunOutcome = { exitCode: number | null; timedOut?: boolean; sessionI
   /** The harness reported its session ownership records broken: a coordination failure, never retried into. */
   coordination?: string;
   /** The needs-owner signal the wake left in its folder, checked again by the watcher (readNeedsOwnerSignal). */
-  needsOwner?: NeedsOwnerSignal };
+  needsOwner?: NeedsOwnerSignal;
+  /**
+   * The watcher was stopped during the run (a watcher the daemon hosts, as the daemon stops or restarts): the run goes on
+   * on its own, as when a watcher process ends mid-run, and the next watcher waits for it and settles it.
+   */
+  interrupted?: boolean };
 export const WATCH_TIMING = { pollMs: 1_000, heartbeatMs: LISTEN_HEARTBEAT_MS, runnerCheckMs: 60_000, backoffMs: 30_000, maxNoProgress: 3,
   busyRetryMs: 5 * 60_000, pausedRetryMs: 15 * 60_000, runTimeoutMs: DEFAULT_RUN_TIMEOUT_MINUTES * 60_000, orphanGraceMs: 60_000,
   /** A piece of work a wake read and didn't get done is offered at most this often; then it is flagged (obligations). */
@@ -2101,7 +2274,7 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
   const orphan = state.activeRun;
   let unknownOrphan = false;
   if (orphan) {
-    let alive = deps.runAlive(orphan);
+    let alive = deps.runAlive(orphan), ranOut = false;
     // The watcher halted over this pid, and the operator has bound again since: that is their answer, having checked it.
     // A pid still unidentified then (say one a protected system process got since) is no longer waited for or halted on.
     const checked = state.halted?.pid === orphan.pid && state.halted.generation !== undefined && state.halted.generation !== config.generation;
@@ -2119,7 +2292,7 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
       }
       // Only a run past its time is stopped: a wait cut short (this binding was turned off or bound again meanwhile) leaves
       // a legitimate run alone, for the watcher of the current binding to wait for.
-      if (alive === true && deps.now() >= until) { deps.log(`the previous run (pid ${orphan.pid}) ran past its time; stopping it`); deps.killRun(orphan); }
+      if (alive === true && deps.now() >= until) { deps.log(`the previous run (pid ${orphan.pid}) ran past its time; stopping it`); deps.killRun(orphan); ranOut = true; }
       else if (alive === 'unknown' && !stopped()) {
         unknownOrphan = true;
         state.halted = { reason: `a run from before the restart (pid ${orphan.pid}) may still be going and can't be identified, so no wake is started beside it; check it, then bind again`,
@@ -2127,6 +2300,8 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
         deps.log(`halted: ${state.halted.reason}`);
       }
     }
+    // Over (or stopped past its time): what it held ends with it. A run still going, or unidentified, keeps its holds.
+    if (alive === false || ranOut) deps.leftRunEnded?.(orphan.pid);
   }
   // The previous watcher wrote down what it offered and never settled it (it crashed or was stopped mid-run): its
   // outcome is unknown, so it is settled as interrupted. An orphan that succeeded and chose not to answer an item gets
@@ -2238,17 +2413,25 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
       void deps.ensureRunner(pauses.since(0, now), pauses.pausedBetween).catch(error => deps.log(`runner: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { checking = false; });
     }, timing.heartbeatMs);
     let outcome: RunOutcome;
-    let codexRoomOnly = false;
+    let codexRoomOnly = false, interrupted = false, runEnded = false;
     try {
       const offer = { items, answered: deps.answered?.(items, since) ?? [] };
-      const onStart: Parameters<WatchDeps['run']>[0] = (pid, identity) => {
+      const onStart: Parameters<WatchDeps['run']>[0] = (pid, identity, later) => {
+        if (later) {
+          if (!runEnded && !stopped() && !deps.fenced?.() && state.activeRun?.pid === pid) {
+            state.activeRun = { ...state.activeRun, ...identity };
+            save();
+          }
+          return;
+        }
         state.activeRun = { pid, startedAt: started, ...identity }; save(); claim.started(pid); deps.live?.started(pid);
       };
       outcome = await deps.run(onStart, offer);
+      interrupted = !!outcome.interrupted;
       // The app owns the thread but no turn began. Keep the same live lease, session
       // claim, offer, deadline and wake budget. No retries inside the second launch.
       const remaining = timing.runTimeoutMs - Math.max(0, deps.now() - started);
-      if (config.harness === 'codex' && config.codexDelivery !== 'desktop' && config.session
+      if (!interrupted && config.harness === 'codex' && config.codexDelivery !== 'desktop' && config.session
         && outcome.codexBusyThread === config.session.toLowerCase() && outcome.busy && outcome.exitCode === 1
         && !outcome.timedOut && !outcome.confinementDrift && !outcome.confinementBroken && !outcome.approvalWall
         && !outcome.coordination && !outcome.needsOwner && remaining > 0 && !stopped() && !deps.fenced?.()
@@ -2256,10 +2439,17 @@ export async function watchLoop(config: Pick<WatchConfig, 'maxWakesPerHour' | 'm
         codexRoomOnly = true;
         deps.log('Codex refused the pinned thread before starting. Using one sandboxed room-only wake.');
         outcome = await deps.run(onStart, offer, { timeoutMs: remaining });
+        interrupted = !!outcome.interrupted;
       }
     }
     catch (error) { outcome = { exitCode: null, error: error instanceof Error ? error.message : String(error) }; }
-    finally { clearInterval(ticking); deps.live?.end(); }
+    finally { runEnded = true; clearInterval(ticking); if (!interrupted) deps.live?.end(); }
+    if (interrupted) {
+      // As when a watcher process ends mid-run: the run goes on, and what records it (activeRun, the offer, the live lease,
+      // the session's claim) stays for the next watcher, which waits for the run and settles its offer.
+      deps.log('the watcher stopped during a run: the run goes on, and the next watcher waits for it and settles it');
+      return 'stopped';
+    }
     // A runner that stopped during the run is repaired now, not a minute later.
     runnerChecked = -Infinity;
     // Messages another agent took meanwhile (one that went to every agent, claimed or answered by another agent before this

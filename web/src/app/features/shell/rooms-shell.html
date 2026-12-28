@@ -73,7 +73,6 @@
       [shortcutLabel]="shortcutLabel()"
       [shortcutKeys]="shortcutKeys"
       [inboxRail]="inboxRail()"
-      [roomRail]="roomRail()"
       [pendingRequests]="operatorRequests.pendingCount()"
       [highRiskRequests]="operatorRequests.hasHighRiskPending()"
       (roomSelected)="roomSelected.emit()"
@@ -81,6 +80,11 @@
       (createRequested)="openCreate()"
       (requestsRequested)="openOperatorRequestsInbox()"
     />
+    @if (roomRail() && openRoomId() && !railCollapsed()) {
+      <div class="mr-shell__topics mr-scrollbar-slim">
+        <ng-container [ngTemplateOutlet]="roomRail()" />
+      </div>
+    }
     <mr-mobile-rooms-bar
       [count]="mobileSummaryCount()"
       [isLocal]="isLocal"
@@ -119,10 +123,10 @@
     <p class="mr-shell__intro">{{ text().shell.intro }}</p>
   }
 
+  @if (showPresence()) {
+    <mr-rail-presence class="mr-scrollbar-slim" [agents]="activeAgents()" (openMesh)="openMesh.emit()" />
+  }
   <div class="mr-shell__rail-bottom">
-    @if (showPresence()) {
-      <mr-rail-presence [agents]="activeAgents()" (openMesh)="openMesh.emit()" />
-    }
     @if (showSelf()) {
       <mr-self-card
         [member]="selfMember()"

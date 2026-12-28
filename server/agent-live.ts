@@ -63,11 +63,13 @@ export const MAX_WOKEN_RUNS = 5;
  * (the room id). `sessionProcess` is the process of the session that started it (`--parent`, or the one the listener
  * found), when there is one.
  */
-export type LeaseIdentity = { pid: number; started?: string; fingerprint: string; sessionProcess?: SessionProcess };
+export type LeaseIdentity = { pid: number; started?: string; fingerprint: string; sessionProcess?: SessionProcess;
+  /** Unique per-request token so a retiring same-PID reconnect can never release the replacement request's lease. */
+  token?: string };
 /** What a returned listen consumed: the cursor before and after it, and the agent's own actions in the room then. */
 export type Reoffer = { before: string; after: string; actions: number };
 export type LiveLease = {
-  state: 'attached' | 'pickup' | 'headless'; pid: number; started?: string; fingerprint?: string; session?: string;
+  state: 'attached' | 'pickup' | 'headless'; pid: number; started?: string; fingerprint?: string; session?: string; token?: string;
   attachedAt?: number; heartbeat?: number; returnedAt?: number; pickupUntil?: number; reoffer?: Reoffer; reoffered?: boolean;
   /** The process the live session runs in, and (pickup) when the runner found it gone. */
   sessionProcess?: SessionProcess; sessionGone?: number;
@@ -95,7 +97,9 @@ export function readLease(dir: string): LiveLease | undefined {
 }
 const writeLease = (dir: string, lease: LiveLease) => replaceFile(join(dir, LIVE_LEASE), JSON.stringify(lease));
 const dropLease = (dir: string) => { try { unlinkSync(join(dir, LIVE_LEASE)); } catch { /* Already gone. */ } };
-const ours = (lease: LiveLease | undefined, me: LeaseIdentity) => !!lease && lease.state !== 'headless' && lease.pid === me.pid && lease.started === me.started;
+const ours = (lease: LiveLease | undefined, me: LeaseIdentity) =>
+  !!lease && lease.state !== 'headless' && lease.pid === me.pid && lease.started === me.started
+  && (me.token === undefined || lease.token === me.token);
 
 /**
  * What a lease means now. An attached lease holds while its heartbeat is fresh and its pid runs; past staleMs it holds
@@ -238,6 +242,13 @@ export function beginHeadless(dir: string, watcher: number, untilMs: number, dep
   });
   return done === true;
 }
+/**
+ * A headless run its watcher left (stopped mid-run) has ended: its claim on the mailbox ends with it. Needed for a watcher
+ * the daemon hosts: its claim names the daemon's pid, which lives on, so it would hold until `until`.
+ */
+export function endLeftHeadless(dir: string, run: number, deps: Pick<LiveDeps, 'lock'>) {
+  deps.lock(() => { const lease = readLease(dir); if (lease?.state === 'headless' && lease.run === run) dropLease(dir); });
+}
 /** Records the headless run's own pid, so a listener keeps waiting for a run that outlives its watcher. */
 export function headlessStarted(dir: string, watcher: number, run: number, deps: Pick<LiveDeps, 'lock'>) {
   deps.lock(() => { const lease = readLease(dir); if (lease?.state === 'headless' && lease.pid === watcher) writeLease(dir, { ...lease, run }); });
@@ -321,6 +332,13 @@ export type LiveListenDeps = {
   /** Runs `work` every `ms` until the returned function is called. */
   every(ms: number, work: () => void): () => void;
   log(line: string): void;
+  /**
+   * Served by the daemon for a light client (listen-client.ts): whether to stop now, because the client is gone or the
+   * daemon stops. Checked between steps; `listen` and `sleep` end early on their own meanwhile.
+   */
+  aborted?(): boolean;
+  /** Whether the lease stays when it stops without work: the daemon stops, and the client, still waiting, reattaches to the next. */
+  keep?(): boolean;
 };
 export type LiveListenOptions = { maxWaitMs: number; graceMs: number; timing?: typeof LIVE_TIMING };
 /**
@@ -337,7 +355,9 @@ export async function liveListen(deps: LiveListenDeps, options: LiveListenOption
   const timeout = (last?: SliceResult): { exitCode: number; result: SliceResult } => ({ exitCode: LIVE_EXIT.work, result: { ...(last ?? {}), state: 'timeout' } });
   const parentGone = (last?: SliceResult): { exitCode: number; result: SliceResult } => ({ exitCode: LIVE_EXIT.parentExited, result: { ...(last ?? {}), state: 'parent-exited' } });
   let waitLogged = false;
+  const stopIfAborted = () => { if (deps.aborted?.()) throw Object.assign(new Error('This listen was stopped.'), { code: LISTEN_ABORTED }); };
   for (;;) {
+    stopIfAborted();
     if (deps.parentAlive && !deps.parentAlive()) return parentGone();
     const attached = deps.attach();
     if (attached !== 'busy' && 'refused' in attached) throw Object.assign(new Error(attached.refused), { code: 'LISTENER_ATTACHED' });
@@ -350,6 +370,7 @@ export async function liveListen(deps: LiveListenDeps, options: LiveListenOption
   const stop = deps.every(timing.heartbeatMs, () => { if (!deps.beat()) lost = true; });
   try {
     for (;;) {
+      stopIfAborted();
       if (lost) throw Object.assign(new Error('Another live listener took this agent\'s lease over; this one stops without reading. Run it again only if that one is gone.'), { code: 'LEASE_LOST' });
       if (deps.parentAlive && !deps.parentAlive()) return parentGone(last);
       if (deps.removed()) return { exitCode: LIVE_EXIT.removed, result: { ...(last ?? {}), state: 'removed', error: 'This agent was removed from the room. Stop listening to it; connect again with a new link to rejoin.' } };
@@ -391,13 +412,17 @@ export async function liveListen(deps: LiveListenDeps, options: LiveListenOption
         continue;
       }
       troubleSince = undefined;
+      // Stopped during the slice: whatever it read is not consumed (listenRemembering saves no cursor then).
+      stopIfAborted();
       if (!sliceHasWork(result)) { if (result.state === 'timeout') last = result; continue; }
       deps.pickup({ before, after: deps.cursor(), actions: deps.actions() });
       handedOff = true;
       return { exitCode: LIVE_EXIT.work, result };
     }
-  } finally { stop(); if (!handedOff) deps.release(); }
+  } finally { stop(); if (!handedOff && !deps.keep?.()) deps.release(); }
 }
+/** The code of the error liveListen throws when `aborted` says to stop. */
+export const LISTEN_ABORTED = 'LISTEN_ABORTED';
 
 /** How `connect --session` and `watch` read a harness's session id. */
 export type SessionHarness = 'claude' | 'codex' | 'hermes' | 'agy' | 'copilot' | 'other';

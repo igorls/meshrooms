@@ -119,9 +119,13 @@
   }
 }
 
-/* Every dropdown panel: a menu, a select's list, a picker. The mrPopover directive places it and sets the corner it
-   hangs from as its transform origin, so it opens out of its trigger and closes back into it. */
+/* Every dropdown panel: a menu, a select's list, a picker. The mrPopover directive places it, sets the corner it
+   hangs from as its transform origin and marks its pane with the side it took, so it opens out of its trigger, coming
+   a short way from it, and closes back toward it. */
 .mr-popover-surface {
+  --pop-from-x: 0px;
+  --pop-from-y: 0px;
+
   background: var(--color-surface);
   border: 1px solid var(--color-border-popover);
   border-radius: var(--radius-surface);
@@ -133,7 +137,57 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--color-scrollbar-thumb) transparent;
-  animation: mr-popover-in var(--dur-quick) var(--ease-arrive) both;
+  animation: mr-popover-in var(--dur-pop-in) var(--ease-arrive) both;
+}
+
+/* The overlay is told a side needs room for at least MIN_ROOM (popover.ts) only to choose a side: a short panel stays
+   short. */
+.cdk-overlay-pane.mr-popover-pane {
+  min-block-size: 0 !important;
+}
+
+/* A panel cut to the room on its side scrolls inside. A component between the pane and its surface (the bell's list)
+   passes that room on, so its surface is cut too. */
+.cdk-overlay-pane.mr-popover-pane > :not(.mr-popover-surface, .mr-popover-grab) {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+/* The overlay fits a cut panel's box to the room from its trigger to the window's margin, then moves the pane the
+   6px gap (GAP in popover.ts) away from the trigger: the pane gives that gap back, so it keeps the margin. */
+.cdk-overlay-pane:is(.mr-popover-pane--below, .mr-popover-pane--above) {
+  max-block-size: calc(100% - 6px);
+}
+
+.cdk-overlay-pane:is(.mr-popover-pane--end, .mr-popover-pane--start) {
+  max-inline-size: calc(100% - 6px);
+}
+
+/* The side the panel took: it comes from its trigger, so from above when it hangs below, and so on. */
+.mr-popover-pane--below .mr-popover-surface {
+  --pop-from-y: calc(var(--pop-shift) * -1);
+}
+
+.mr-popover-pane--above .mr-popover-surface {
+  --pop-from-y: var(--pop-shift);
+}
+
+.mr-popover-pane--end .mr-popover-surface {
+  --pop-from-x: calc(var(--pop-shift) * -1);
+}
+
+.mr-popover-pane--start .mr-popover-surface {
+  --pop-from-x: var(--pop-shift);
+}
+
+.mr-popover-pane--end:dir(rtl) .mr-popover-surface {
+  --pop-from-x: var(--pop-shift);
+}
+
+.mr-popover-pane--start:dir(rtl) .mr-popover-surface {
+  --pop-from-x: calc(var(--pop-shift) * -1);
 }
 
 /* A tooltip's pane lets the pointer through to what lies under it, as the tooltip itself does. */
@@ -143,20 +197,20 @@
 
 .mr-popover-pane--closing .mr-popover-surface,
 .mr-popover-surface.is-leaving {
-  animation: mr-popover-out var(--dur-feedback) var(--ease-exit) both;
+  animation: mr-popover-out var(--dur-pop-out) var(--ease-exit) both;
 }
 
 @keyframes mr-popover-in {
   from {
     opacity: 0;
-    transform: scale(var(--pop-scale));
+    transform: translate(var(--pop-from-x), var(--pop-from-y)) scale(var(--pop-scale));
   }
 }
 
 @keyframes mr-popover-out {
   to {
     opacity: 0;
-    transform: scale(var(--pop-scale-out));
+    transform: translate(calc(var(--pop-from-x) * 0.5), calc(var(--pop-from-y) * 0.5)) scale(var(--pop-scale-out));
   }
 }
 
@@ -172,6 +226,55 @@
     to {
       opacity: 0;
     }
+  }
+}
+
+/* The icons on a panel's rows (a menu's, a sheet's actions, a select's tick) arrive just behind the panel, one row
+   after another, and shrink away with it. Past the eighth row they all come at once. */
+.mr-popover-surface > :nth-child(2) { --pop-row: 1; }
+.mr-popover-surface > :nth-child(3) { --pop-row: 2; }
+.mr-popover-surface > :nth-child(4) { --pop-row: 3; }
+.mr-popover-surface > :nth-child(5) { --pop-row: 4; }
+.mr-popover-surface > :nth-child(6) { --pop-row: 5; }
+.mr-popover-surface > :nth-child(7) { --pop-row: 6; }
+.mr-popover-surface > :nth-child(n + 8) { --pop-row: 7; }
+
+.mr-popover-surface :is(.mr-menu-entry, .mr-sheet-action, .mr-popover-option) > svg,
+.mr-popover-surface .mr-popover-icon {
+  --pop-icon-delay: calc(var(--dur-pop-in) * 0.25 + var(--pop-row, 0) * var(--pop-icon-step));
+
+  animation: mr-popover-icon-in var(--dur-pop-in) var(--ease-arrive) both;
+  animation-delay: var(--pop-icon-delay);
+}
+
+.mr-popover-pane--closing .mr-popover-surface :is(.mr-menu-entry, .mr-sheet-action, .mr-popover-option) > svg,
+.mr-popover-pane--closing .mr-popover-surface .mr-popover-icon,
+.mr-popover-surface.is-leaving :is(.mr-menu-entry, .mr-popover-option) > svg {
+  animation: mr-popover-icon-out var(--dur-pop-out) var(--ease-exit) both;
+}
+
+@keyframes mr-popover-icon-in {
+  from {
+    opacity: 0;
+    scale: 0.55;
+    rotate: -14deg;
+  }
+}
+
+@keyframes mr-popover-icon-out {
+  to {
+    opacity: 0;
+    scale: 0.7;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-popover-surface :is(.mr-menu-entry, .mr-sheet-action, .mr-popover-option) > svg,
+  .mr-popover-surface .mr-popover-icon,
+  .mr-popover-pane--closing .mr-popover-surface :is(.mr-menu-entry, .mr-sheet-action, .mr-popover-option) > svg,
+  .mr-popover-pane--closing .mr-popover-surface .mr-popover-icon,
+  .mr-popover-surface.is-leaving :is(.mr-menu-entry, .mr-popover-option) > svg {
+    animation: none;
   }
 }
 
@@ -386,15 +489,69 @@
   color: currentcolor;
 }
 
-/* A chevron that turns over while what it opens is open. */
-.mr-chevron {
+/* A trigger's icon answers its panel: a chevron turns over (`.mr-chevron`), the dots of "more" stand up
+   (`--turn`), a plus turns into a cross (`--cross`), a sort mark flips (`--flip`), a bell swings (`--ring`) and
+   anything else gives a small bounce (`--pop`). They key on the trigger's own `aria-expanded` (or `.is-open`), so the
+   icon turns back as the panel goes. Reduced motion makes the turns at once and drops the swing and the bounce. */
+.mr-chevron,
+.mr-trigger-icon {
   flex: none;
-  transition: rotate var(--dur-base) var(--ease-out);
+  transition: rotate var(--dur-base) var(--ease-out), scale var(--dur-base) var(--ease-out);
 }
 
-[aria-expanded='true'] > .mr-chevron,
+:is([aria-expanded='true'], .is-open) > .mr-chevron,
 .mr-chevron.is-open {
   rotate: 180deg;
+}
+
+.mr-trigger-icon--turn,
+.mr-trigger-icon--cross,
+.mr-trigger-icon--flip {
+  transition-timing-function: var(--ease-spring);
+  transition-duration: var(--dur-glide);
+}
+
+:is([aria-expanded='true'], .is-open) > .mr-trigger-icon--turn {
+  rotate: 90deg;
+}
+
+:is([aria-expanded='true'], .is-open) > .mr-trigger-icon--cross {
+  rotate: 45deg;
+}
+
+:is([aria-expanded='true'], .is-open) > .mr-trigger-icon--flip {
+  scale: 1 -1;
+}
+
+:is([aria-expanded='true'], .is-open) > .mr-trigger-icon--ring,
+:is([aria-expanded='true'], .is-open) > * > .mr-trigger-icon--ring {
+  transform-origin: 50% 15%;
+  animation: mr-trigger-ring var(--dur-bump) var(--ease-out);
+}
+
+:is([aria-expanded='true'], .is-open) > .mr-trigger-icon--pop {
+  animation: mr-trigger-pop var(--dur-glide) var(--ease-spring);
+}
+
+@keyframes mr-trigger-ring {
+  0% { rotate: 0deg; }
+  25% { rotate: 14deg; }
+  50% { rotate: -10deg; }
+  75% { rotate: 5deg; }
+  100% { rotate: 0deg; }
+}
+
+@keyframes mr-trigger-pop {
+  0% { scale: 1; }
+  35% { scale: 0.82; }
+  100% { scale: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is([aria-expanded='true'], .is-open) > :is(.mr-trigger-icon--ring, .mr-trigger-icon--pop),
+  :is([aria-expanded='true'], .is-open) > * > .mr-trigger-icon--ring {
+    animation: none;
+  }
 }
 
 .mr-dialog-header {
@@ -513,6 +670,16 @@
 .mr-btn--link {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* A text button (Not now, Show, Cancel in a band) wears a soft wash of its own color under the pointer, deeper while
+   pressed, so it reads on a surface and on a tinted band alike. */
+.mr-btn--text:hover:not(:disabled) {
+  background: color-mix(in srgb, currentcolor 10%, transparent);
+}
+
+.mr-btn--text:active:not(:disabled) {
+  background: color-mix(in srgb, currentcolor 16%, transparent);
 }
 
 .mr-btn--danger {

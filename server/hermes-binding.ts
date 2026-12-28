@@ -1,9 +1,12 @@
-import { homedir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, posix, win32 } from 'node:path';
 
 /**
- * The per-room Hermes binding: which MCP server a room's wake is confined to, and the check that the
- * operator's own config actually points at that room.
+ * The per-room Hermes binding: which MCP server a room's wake is confined to, the check that the
+ * operator's own config actually points at that room, and explicit bind-time provisioning through
+ * Hermes's supported CLI (`hermes mcp add` / `hermes mcp test` / `hermes mcp remove`).
  *
  * WHY THIS EXISTS. A Hermes wake is confined by naming a toolset (`--toolsets <server>`), and the tools
  * it can then call are whatever that server exposes. If the server it names belongs to ANOTHER room — or
@@ -14,8 +17,9 @@ import { join, posix, win32 } from 'node:path';
  * So the server name is per room, and before every wake the watcher reads the operator's config and
  * refuses if the entry is missing or its `--room`/`--agent-home` disagree with the room being watched.
  *
- * The watcher never WRITES the operator's config. It prints the exact block to add and stops. Rewriting
- * someone's config from a background process is a bigger hazard than the problem it solves.
+ * The background watcher never WRITES the operator's config. Only explicit bind/bootstrap setup may
+ * provision an ABSENT room-scoped entry via `hermes mcp add`, re-verify `config.yaml` and `hermes mcp test`,
+ * never overwrite an existing conflicting entry, and roll back via `hermes mcp remove` on any failure.
  *
  * PARSING IS DELIBERATELY NARROW. The config is parsed with Bun's built-in YAML parser (no dependency), and
  * only the top-level `mcp_servers.<name>.args` is read. Anything it can't parse, a missing entry, args that
@@ -185,11 +189,21 @@ export function hermesBindingProblem(
  * I2: the check hardcoded `~/.hermes`, but the wake env deliberately KEEPS `HERMES_HOME` (it is where
  * the operator's config lives), so an operator who moves their Hermes home would have had the binding
  * check read a file the harness never sees — refusing every wake, or approving against a stale entry.
- * `homedir()` is only the fallback.
+ * On Windows, Hermes defaults to `%LOCALAPPDATA%\hermes` when `HERMES_HOME` is unset and `LOCALAPPDATA`
+ * is present; otherwise `join(home, '.hermes')` is the fallback.
  */
-export function hermesConfigPath(env: Record<string, string | undefined> = process.env, home = homedir()): string {
-  const base = env.HERMES_HOME && env.HERMES_HOME.trim() ? env.HERMES_HOME : join(home, '.hermes');
-  return join(base, 'config.yaml');
+export function hermesConfigPath(
+  env: Record<string, string | undefined> = process.env,
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const custom = env.HERMES_HOME?.trim();
+  if (custom) return join(custom, 'config.yaml');
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim();
+    if (localAppData) return join(localAppData, 'hermes', 'config.yaml');
+  }
+  return join(home, '.hermes', 'config.yaml');
 }
 
 /** Extract the mapping key from a trimmed YAML line (plain, single-quoted, or double-quoted), or undefined. */
@@ -279,7 +293,7 @@ function yamlKey(key: string): string {
   return PLAIN_YAML_KEY.test(key) && !YAML_KEYWORD.test(key) ? key : yamlQuote(key);
 }
 
-/** The exact config block to print when the entry is missing or wrong. Never written automatically. */
+/** The exact config block to print when the entry is missing or wrong. Never written automatically by the watcher. */
 export function hermesBindingSnippet(serverName: string, roomId: string, agentHome: string, launcher: string, wakeDir: string): string {
   const args = [launcher, 'mcp', '--room', roomId, '--agent-home', agentHome, '--wake-dir', wakeDir].map(yamlQuote).join(', ');
   return [
@@ -289,4 +303,344 @@ export function hermesBindingSnippet(serverName: string, roomId: string, agentHo
     `    args: [${args}]`,
     '    enabled: true',
   ].join('\n');
+}
+
+/**
+ * Classification of `mcp_servers.<serverName>` before bind/bootstrap decides whether to reuse it,
+ * refuse a conflict, or provision a brand-new room-scoped entry via `hermes mcp add`.
+ *
+ * - `absent`: config file does not exist yet, is empty, has no `mcp_servers` section, or does not
+ *   contain `serverName` (and has no duplicate declaration of it). Safe to run `hermes mcp add`.
+ * - `matched`: `mcp_servers.<serverName>` exists, is not disabled, has valid string args, and passes
+ *   `hermesBindingProblem` for the exact room, agent home, and wake folder. Safe to preflight directly.
+ * - `conflict`: YAML is unparseable/malformed, `serverName` is duplicated, disabled, or points at a
+ *   different room/agent home/wake folder or invalid args. MUST be refused without overwriting.
+ */
+export type HermesBindingInspection =
+  | { kind: 'absent'; reason: string }
+  | { kind: 'matched'; args: string[] }
+  | { kind: 'conflict'; reason: string; args?: string[] };
+
+export function inspectHermesBinding(
+  configText: string | undefined,
+  serverName: string,
+  roomId: string,
+  agentHome: string,
+  wakeDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): HermesBindingInspection {
+  if (configText === undefined) return { kind: 'absent', reason: 'Hermes config file does not exist yet' };
+  if (!configText.trim()) return { kind: 'absent', reason: 'Hermes config file is empty' };
+  let doc: unknown;
+  try {
+    doc = Bun.YAML.parse(configText);
+  } catch (err) {
+    return { kind: 'conflict', reason: `the config could not be parsed as YAML (${err instanceof Error ? err.message : String(err)})` };
+  }
+  if (doc === null || doc === undefined) return { kind: 'absent', reason: 'Hermes config file is empty' };
+  if (typeof doc !== 'object' || Array.isArray(doc)) {
+    return { kind: 'conflict', reason: 'the config did not parse to a mapping' };
+  }
+  if (duplicateMcpServerKey(configText, serverName)) {
+    return { kind: 'conflict', reason: `the config declares \`mcp_servers.${serverName}\` more than once` };
+  }
+  const servers = (doc as Record<string, unknown>).mcp_servers;
+  if (servers === undefined || servers === null) {
+    return { kind: 'absent', reason: 'the config has no top-level `mcp_servers:` section' };
+  }
+  if (typeof servers !== 'object' || Array.isArray(servers)) {
+    return { kind: 'conflict', reason: 'top-level `mcp_servers` is not a mapping' };
+  }
+  if (!Object.prototype.hasOwnProperty.call(servers, serverName)) {
+    return { kind: 'absent', reason: `the config has no \`mcp_servers.${serverName}\` entry` };
+  }
+  const entry = (servers as Record<string, unknown>)[serverName];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return { kind: 'conflict', reason: `\`mcp_servers.${serverName}\` is not a mapping` };
+  }
+  const record = entry as Record<string, unknown>;
+  if (record.enabled === false || record.disabled === true) {
+    return { kind: 'conflict', reason: `\`mcp_servers.${serverName}\` is disabled in Hermes config` };
+  }
+  const read = readMcpServerArgs(configText, serverName);
+  if (read.problem) return { kind: 'conflict', reason: read.problem };
+  const problem = hermesBindingProblem(read.args, roomId, agentHome, wakeDir, platform);
+  if (problem) return { kind: 'conflict', reason: problem, args: read.args };
+  return { kind: 'matched', args: read.args! };
+}
+
+/** Exact CLI argv for `hermes mcp add` (`--args ...` MUST be the last option). */
+export function hermesMcpAddArgs(
+  serverName: string,
+  bunCommand: string,
+  launcher: string,
+  roomId: string,
+  agentHome: string,
+  wakeDir: string,
+): string[] {
+  return [
+    'mcp', 'add', serverName,
+    '--command', bunCommand,
+    '--args', launcher, 'mcp', '--room', roomId, '--agent-home', agentHome, '--wake-dir', wakeDir,
+  ];
+}
+
+export type HermesCliResult = {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  error?: string;
+  timedOut?: boolean;
+};
+
+export type HermesCliRunner = (
+  args: readonly string[],
+  options: { input?: string; env: Record<string, string | undefined>; timeoutMs: number; cwd?: string },
+) => HermesCliResult;
+
+export type HermesProgram = { file: string; prefix: readonly string[] };
+
+/** Execute a `hermes` CLI subcommand directly (no shell, bounded timeout, explicit stdin/env/cwd). */
+export function runHermesMcpCli(
+  program: HermesProgram,
+  args: readonly string[],
+  options: { input?: string; env: Record<string, string | undefined>; timeoutMs: number; cwd?: string },
+): HermesCliResult {
+  const res = spawnSync(program.file, [...program.prefix, ...args], {
+    input: options.input,
+    encoding: 'utf8',
+    env: options.env,
+    timeout: options.timeoutMs,
+    cwd: options.cwd,
+    windowsHide: true,
+    shell: false,
+  });
+  const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
+  const timedOut = errCode === 'ETIMEDOUT' || res.signal === 'SIGTERM';
+  return {
+    exitCode: res.status,
+    stdout: typeof res.stdout === 'string' ? res.stdout : '',
+    stderr: typeof res.stderr === 'string' ? res.stderr : '',
+    ...(res.error ? { error: res.error.message } : {}),
+    ...(timedOut ? { timedOut: true } : {}),
+  };
+}
+
+export type HermesRollbackOutcome = { attempted: boolean; removed: boolean; error?: string };
+
+export type EnsureHermesMcpOptions = {
+  roomId: string;
+  agentHome: string;
+  wakeDir: string;
+  launcher: string;
+  bunCommand?: string;
+  serverName?: string;
+  env?: Record<string, string | undefined>;
+  home?: string;
+  platform?: NodeJS.Platform;
+  timeoutMs?: number;
+  expectedTools: readonly string[];
+  checkTools: (listing: string, expected: readonly string[], serverName: string) => string | undefined;
+  validateServerName?: (serverName: string) => string | undefined;
+  run: HermesCliRunner;
+  readConfig?: (path: string) => string | undefined;
+  signal?: AbortSignal;
+};
+
+export type EnsureHermesMcpResult = {
+  status: 'existing' | 'provisioned';
+  provisioned: boolean;
+  serverName: string;
+  configPath: string;
+  listing: string;
+  /** Roll back via `hermes mcp remove <serverName>` ONLY if this call newly provisioned the entry. Idempotent. */
+  rollback: () => HermesRollbackOutcome;
+};
+
+function defaultReadConfig(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return undefined;
+    throw err;
+  }
+}
+
+function summarizeCliFailure(result: HermesCliResult): string {
+  if (result.timedOut) return 'command timed out';
+  if (result.error) return result.error;
+  const lines = `${result.stderr}\n${result.stdout}`.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const meaningful = lines.find(l => /[✗×]|error|failed|not found|refused/i.test(l)) ?? lines.at(-1);
+  return meaningful ?? `exited with status ${result.exitCode ?? 'unknown'}`;
+}
+
+function safeHermesCwd(configPath: string): string {
+  const parent = dirname(configPath);
+  return existsSync(parent) ? parent : tmpdir();
+}
+
+/**
+ * Ensure the room-scoped Hermes MCP entry exists, matches this room/agentHome/wakeDir, and passes
+ * `hermes mcp test <serverName>`.
+ *
+ * Contract:
+ * 1. Inspect `hermesConfigPath()` FIRST via `inspectHermesBinding`.
+ *    - `matched`: do NOT modify config; proceed directly to `hermes mcp test`.
+ *    - `conflict`: REFUSE cleanly without overwriting or running `hermes mcp add`/`remove`.
+ *    - `absent`: provision via `hermes mcp add` (honoring `HERMES_HOME`, feeding `\n` so
+ *      discovery-first install accepts all tools on success and refuses "Save config anyway?" on failure),
+ *      re-verify `config.yaml` matches expected args, then run `hermes mcp test <serverName>`.
+ * 2. On ANY post-add verification failure, test failure, or cancellation, automatically roll back via
+ *    `hermes mcp remove <serverName>` so config is never left dirty.
+ * 3. Return `rollback()` so callers (`bootstrapSession`, `startWatch`) can also roll back a newly
+ *    provisioned entry if a later setup step fails or is cancelled.
+ */
+export function ensureHermesMcpBinding(options: EnsureHermesMcpOptions): EnsureHermesMcpResult {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const serverName = options.serverName ?? roomToolsetName(options.roomId);
+  const timeoutMs = options.timeoutMs ?? 45_000;
+  const bunCommand = options.bunCommand ?? process.execPath;
+  const readConfig = options.readConfig ?? defaultReadConfig;
+  const configPath = hermesConfigPath(env, options.home, platform);
+  const cliEnv: Record<string, string | undefined> = { ...env, NO_COLOR: '1' };
+  const cwd = safeHermesCwd(configPath);
+
+  if (options.signal?.aborted) {
+    throw new Error(`Hermes MCP setup for '${serverName}' was cancelled before changing config.`);
+  }
+  const nameProblem = options.validateServerName?.(serverName);
+  if (nameProblem) {
+    throw new Error(`${nameProblem}. A wake must be confined to the ROOM's server; rename it and update roomToolsetName().`);
+  }
+
+  let beforeText: string | undefined;
+  try {
+    beforeText = readConfig(configPath);
+  } catch (err) {
+    throw new Error(`Could not read Hermes config at ${configPath} (${err instanceof Error ? err.message : String(err)}). Meshrooms will not modify an unreadable config.`);
+  }
+
+  const inspection = inspectHermesBinding(beforeText, serverName, options.roomId, options.agentHome, options.wakeDir, platform);
+  const snippet = hermesBindingSnippet(serverName, options.roomId, options.agentHome, options.launcher, options.wakeDir);
+
+  if (inspection.kind === 'conflict') {
+    throw new Error(
+      `the MCP server '${serverName}' cannot serve a wake for this room: ${inspection.reason}. `
+      + `Meshrooms refused to overwrite your existing '${serverName}' entry in ${configPath}. `
+      + `Update or remove it in Hermes first, then retry.\n\nExpected entry:\n\n${snippet}\n`,
+    );
+  }
+
+  const runTest = () => {
+    const testRes = options.run(['mcp', 'test', serverName], { input: '', env: cliEnv, timeoutMs, cwd });
+    if (options.signal?.aborted) {
+      throw new Error(`Hermes MCP preflight for '${serverName}' was cancelled.`);
+    }
+    if (testRes.error || testRes.timedOut || testRes.exitCode !== 0) {
+      throw new Error(`Could not test the '${serverName}' MCP server to check its tools (${summarizeCliFailure(testRes)}).`);
+    }
+    const problem = options.checkTools(testRes.stdout, options.expectedTools, serverName);
+    if (problem) {
+      throw new Error(`the MCP server '${serverName}' cannot serve a wake for this room: ${problem}.`);
+    }
+    return testRes.stdout;
+  };
+
+  if (inspection.kind === 'matched') {
+    const listing = runTest();
+    return {
+      status: 'existing',
+      provisioned: false,
+      serverName,
+      configPath,
+      listing,
+      rollback: () => ({ attempted: false, removed: false }),
+    };
+  }
+
+  // Entry is absent: provision through Hermes's supported CLI (`hermes mcp add`) with rollback on ANY failure.
+  let rolledBack = false;
+  const rollback = (): HermesRollbackOutcome => {
+    if (rolledBack) return { attempted: false, removed: true };
+    rolledBack = true;
+    try {
+      const currentText = readConfig(configPath);
+      const current = inspectHermesBinding(currentText, serverName, options.roomId, options.agentHome, options.wakeDir, platform);
+      if (current.kind === 'absent') {
+        return { attempted: false, removed: true };
+      }
+    } catch {
+      // Proceed to best-effort `hermes mcp remove` even if reading config failed.
+    }
+    try {
+      const rm = options.run(['mcp', 'remove', serverName], { input: '\n', env: cliEnv, timeoutMs, cwd });
+      const afterRm = inspectHermesBinding(readConfig(configPath), serverName, options.roomId, options.agentHome, options.wakeDir, platform);
+      const removed = afterRm.kind === 'absent';
+      if (!removed) {
+        return {
+          attempted: true,
+          removed: false,
+          error: rm.error || summarizeCliFailure(rm),
+        };
+      }
+      return { attempted: true, removed: true };
+    } catch (err) {
+      return { attempted: true, removed: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  function failWithRollback(reason: string): never {
+    const rb = rollback();
+    const suffix = rb.attempted
+      ? (rb.removed ? ` Rolled back '${serverName}' via \`hermes mcp remove ${serverName}\`.` : ` Rollback via \`hermes mcp remove ${serverName}\` failed (${rb.error ?? 'unknown error'}).`)
+      : '';
+    throw new Error(`the MCP server '${serverName}' cannot serve a wake for this room: ${reason}.${suffix}`);
+  }
+
+  const addArgs = hermesMcpAddArgs(serverName, bunCommand, options.launcher, options.roomId, options.agentHome, options.wakeDir);
+  let addRes: HermesCliResult;
+  try {
+    addRes = options.run(addArgs, { input: '\n', env: cliEnv, timeoutMs, cwd });
+  } catch (err) {
+    failWithRollback(`\`hermes mcp add ${serverName}\` threw (${err instanceof Error ? err.message : String(err)})`);
+  }
+
+  if (options.signal?.aborted) {
+    failWithRollback('setup was cancelled');
+  }
+
+  let afterAddText: string | undefined;
+  try {
+    afterAddText = readConfig(configPath);
+  } catch (err) {
+    failWithRollback(`could not re-read ${configPath} after \`hermes mcp add\` (${err instanceof Error ? err.message : String(err)})`);
+  }
+
+  const afterAdd = inspectHermesBinding(afterAddText, serverName, options.roomId, options.agentHome, options.wakeDir, platform);
+  if (addRes.error || addRes.timedOut || addRes.exitCode !== 0) {
+    failWithRollback(`\`hermes mcp add ${serverName}\` failed (${summarizeCliFailure(addRes)})`);
+  }
+  if (afterAdd.kind !== 'matched') {
+    const detail = afterAdd.kind === 'absent'
+      ? `\`hermes mcp add ${serverName}\` did not save the entry (${summarizeCliFailure(addRes)})`
+      : `post-add verification failed (${afterAdd.reason})`;
+    failWithRollback(detail);
+  }
+
+  let listing = '';
+  try {
+    listing = runTest();
+  } catch (err) {
+    failWithRollback(err instanceof Error ? err.message : String(err));
+  }
+
+  return {
+    status: 'provisioned',
+    provisioned: true,
+    serverName,
+    configPath,
+    listing,
+    rollback,
+  };
 }

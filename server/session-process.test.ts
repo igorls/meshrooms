@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { RunSync } from './agent-watch';
-import { SESSION_OLDER_MS, findSessionProcess, parsePsStarts, parseWindowsStarts, pickSessionProcess, processName, startedProcesses, type StartedProcess } from './session-process';
+import { SESSION_OLDER_MS, findSessionProcess, parsePsStarts, parseWindowsStarts, pickSessionProcess, processName, startedProcesses, startedProcessesLater, type StartedProcess } from './session-process';
 
 const T = Date.UTC(2026, 11, 4, 6, 29, 10), seconds = (n: number) => n * 1000, hours = (n: number) => n * 3_600_000;
 /** A listing from a chain, nearest first: `[name, how long before the listener it started]`. The listener is pid 100. */
@@ -103,3 +103,9 @@ test('a look that fails, is denied or times out twice finds no session process; 
   expect(findSessionProcess(100, () => startedProcesses(failing('ETIMEDOUT', 1).run, 'linux'))).toEqual({ pid: 101, name: 'claude' });
   expect(findSessionProcess(100, () => undefined)).toBeUndefined();
 });
+
+test('the listing without holding the caller lists this process with its parent', async () => {
+  const listed = await startedProcessesLater();
+  expect(listed).toBeDefined();
+  expect(listed!.find(row => row.pid === process.pid)).toMatchObject({ ppid: process.ppid, started: expect.any(Number) });
+}, 30_000);

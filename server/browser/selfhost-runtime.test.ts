@@ -1,11 +1,22 @@
 import { expect, test } from 'bun:test';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { deviceId } from '../../src/browser/protocol';
 import { CURRENT_AGENT_VERSION } from './agent-version';
 import { browserConfig } from './config';
 import { browserHandler } from './http';
 import { BrowserLobby } from './lobby';
+import {
+  OrgTrustVerifier,
+  encodeBase64,
+  exportEd25519PublicKey,
+  signAdmissionProof,
+  signNodeCertificateV2,
+  signOrgRevocation,
+  signProxyRequestProof,
+} from './meshguard-org';
 import { parseReleaseEnvRevision, resolveRevision, SERVER_VERSION } from './revision';
 import {
   isLoopbackHost,
@@ -16,7 +27,7 @@ import {
   parseTrustedProxy,
   resolveClientAddress,
 } from './trusted-proxy';
-import { testOrigin as origin } from './test-client';
+import { client, currentProtocolHeader, testOrigin as origin } from './test-client';
 
 const REPO_ROOT = resolve(import.meta.dir, '../..');
 
@@ -232,4 +243,182 @@ test('#457: Dockerfile and compose.yml stay pinned to .bun-version and enforce c
   expect(envExample).toContain('MESHROOMS_BROWSER_ORIGIN=');
   expect(envExample).toContain('MESHROOMS_BROWSER_HOST=');
   expect(envExample).toContain('MESHROOMS_TRUSTED_PROXIES=');
+});
+
+test('#470: browserConfig allows non-loopback HTTPS with MESHROOMS_TRUSTED_ORG_PUBKEYS and validates org-trust env combinations', () => {
+  const org = generateKeyPairSync('ed25519');
+  const orgPubB64 = encodeBase64(exportEd25519PublicKey(org.publicKey));
+
+  // Non-loopback bind + HTTPS origin + MeshGuard org pubkey succeeds without CIDR lists or loopback flag.
+  const cfg = browserConfig({
+    MESHROOMS_BROWSER_HOST: '0.0.0.0',
+    MESHROOMS_BROWSER_ORIGIN: 'https://rooms.example',
+    MESHROOMS_TRUSTED_ORG_PUBKEYS: orgPubB64,
+  });
+  expect(cfg.host).toBe('0.0.0.0');
+  expect(cfg.trustLoopbackProxy).toBe(false);
+  expect(cfg.trustedProxies).toEqual([]);
+  expect(cfg.orgTrust?.trustedOrgPubkeys.has(orgPubB64)).toBe(true);
+  expect(cfg.orgCertAdmission).toBe(false);
+  expect(cfg.apiLimit).toBe(3600);
+
+  // Opt-in org-cert admission requires MESHROOMS_TRUSTED_ORG_PUBKEYS and strictly accepts "1" or "0".
+  expect(() => browserConfig({ MESHROOMS_ORG_CERT_ADMISSION: '1' })).toThrow('MESHROOMS_TRUSTED_ORG_PUBKEYS');
+  expect(() => browserConfig({ MESHROOMS_TRUSTED_ORG_PUBKEYS: orgPubB64, MESHROOMS_ORG_CERT_ADMISSION: 'yes' })).toThrow('MESHROOMS_ORG_CERT_ADMISSION');
+  expect(() => browserConfig({ MESHROOMS_ORG_REVOCATIONS_FILE: '/nonexistent' })).toThrow('MESHROOMS_TRUSTED_ORG_PUBKEYS');
+  expect(() => browserConfig({ MESHROOMS_TRUSTED_ORG_PUBKEYS: orgPubB64, MESHROOMS_ORG_REVOCATIONS_FILE: join(tmpdir(), `missing-${crypto.randomUUID()}`) })).toThrow('MESHROOMS_ORG_REVOCATIONS_FILE');
+
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-org-cfg-'));
+  try {
+    const revFile = join(dir, 'revoked.bin');
+    writeFileSync(revFile, new Uint8Array(0));
+    const full = browserConfig({
+      MESHROOMS_BROWSER_HOST: '192.0.2.10',
+      MESHROOMS_BROWSER_ORIGIN: 'https://rooms.example',
+      MESHROOMS_TRUSTED_ORG_PUBKEYS: orgPubB64,
+      MESHROOMS_ORG_REVOCATIONS_FILE: revFile,
+      MESHROOMS_ORG_CERT_ADMISSION: '1',
+    });
+    expect(full.orgTrust?.revocationsPath).toBe(revFile);
+    expect(full.orgCertAdmission).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#470: browserHandler enforces MeshGuard org-cert proxy proofs end-to-end and supports opt-in org-cert room creation', async () => {
+  const org = generateKeyPairSync('ed25519');
+  const orgPub = exportEd25519PublicKey(org.publicKey);
+  const orgPubB64 = encodeBase64(orgPub);
+  const proxy = generateKeyPairSync('ed25519');
+  const proxyPub = exportEd25519PublicKey(proxy.publicKey);
+  const member = generateKeyPairSync('ed25519');
+  const memberPub = exportEd25519PublicKey(member.publicKey);
+  const wgPubkey = new Uint8Array(32).fill(0x99);
+
+  let nowMs = 1_800_000_200_000;
+  const clock = () => nowMs;
+  const nowSec = () => Math.floor(nowMs / 1000);
+
+  const proxyCert = signNodeCertificateV2({
+    orgPrivateKey: org.privateKey,
+    orgPubkey: orgPub,
+    nodePubkey: proxyPub,
+    wgPubkey,
+    nodeName: 'mesh-edge',
+    issuedAt: nowSec() - 60,
+    expiresAt: nowSec() + 3600,
+  });
+  const memberCert = signNodeCertificateV2({
+    orgPrivateKey: org.privateKey,
+    orgPubkey: orgPub,
+    nodePubkey: memberPub,
+    wgPubkey,
+    nodeName: 'operator-node',
+    issuedAt: nowSec() - 60,
+    expiresAt: nowSec() + 3600,
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), 'meshrooms-org-http-'));
+  try {
+    const verifier = new OrgTrustVerifier({ trustedOrgPubkeys: [orgPubB64], revocationsPath: dir, now: clock });
+    const lobby = new BrowserLobby(':memory:', {
+      origin,
+      invites: 'required',
+      orgTrust: verifier,
+      orgCertAdmission: true,
+      now: clock,
+    });
+    const handler = browserHandler(lobby, origin, '.', {
+      apiLimit: 2,
+      orgTrust: verifier,
+      now: clock,
+      log: () => {},
+    });
+    try {
+      // Health advertises orgTrustEnabled and orgCertAdmission when configured.
+      const health = await (await handler(new Request(`${origin}/api/lobby/health`))).json() as {
+        ok: boolean; orgTrustEnabled?: boolean; orgCertAdmission?: boolean; inviteRequired: boolean;
+      };
+      expect(health.ok).toBe(true);
+      expect(health.orgTrustEnabled).toBe(true);
+      expect(health.orgCertAdmission).toBe(true);
+      expect(health.inviteRequired).toBe(true);
+
+      const peer = '192.0.2.88'; // non-loopback mesh peer, zero CIDR allowlists configured
+      const reqPath = `/api/lobby/rooms/${crypto.randomUUID()}`;
+      const proxiedReq = (clientIp: string, ts = nowSec()) => {
+        const proof = signProxyRequestProof({
+          certBytes: proxyCert,
+          nodePrivateKey: proxy.privateKey,
+          method: 'GET',
+          path: reqPath,
+          forwardedIp: clientIp,
+          timestampSec: ts,
+        });
+        return handler(new Request(`${origin}${reqPath}`, { headers: { 'x-forwarded-for': `203.0.113.1, ${clientIp}`, ...proof } }), peer);
+      };
+
+      // Client A behind org-certified proxy gets its own rate-limit bucket (2 allowed, 3rd -> 429).
+      expect((await proxiedReq('198.51.100.1')).status).toBe(404);
+      expect((await proxiedReq('198.51.100.1')).status).toBe(404);
+      expect((await proxiedReq('198.51.100.1')).status).toBe(429);
+
+      // Client B behind the same non-loopback proxy gets an independent bucket.
+      expect((await proxiedReq('198.51.100.2')).status).toBe(404);
+
+      // Spoofed X-Forwarded-For without proof, tampered IP, and stale timestamp all fail closed to peer's own bucket!
+      const badTamperedProof = signProxyRequestProof({
+        certBytes: proxyCert,
+        nodePrivateKey: proxy.privateKey,
+        method: 'GET',
+        path: reqPath,
+        forwardedIp: '198.51.100.3',
+        timestampSec: nowSec(),
+      });
+      expect((await handler(new Request(`${origin}${reqPath}`, { headers: { 'x-forwarded-for': '198.51.100.90' } }), peer)).status).toBe(404);
+      expect((await handler(new Request(`${origin}${reqPath}`, { headers: { 'x-real-ip': '198.51.100.91', ...badTamperedProof } }), peer)).status).toBe(404);
+      expect((await proxiedReq('198.51.100.92', nowSec() - 120)).status).toBe(429); // peer bucket already at 2 -> 3rd fails closed!
+
+      // Revoking the proxy cert immediately causes its signed requests to fail closed to the peer bucket (already full -> 429).
+      writeFileSync(join(dir, 'proxy.revoke'), signOrgRevocation({
+        orgPrivateKey: org.privateKey,
+        orgPubkey: orgPub,
+        nodePubkey: proxyPub,
+        reason: 1,
+        lamport: 1,
+      }));
+      expect((await proxiedReq('198.51.100.77')).status).toBe(429);
+
+      // End-to-end POST /api/lobby room creation with valid orgProof bypasses invite gate cleanly.
+      const creator = await client(lobby, clock);
+      const creatorId = await deviceId(creator.publicKey);
+      const roomId = crypto.randomUUID();
+      const signedCreate = await creator.signed('create', roomId, {
+        title: 'Self-Hosted Org Room',
+        name: 'Alice',
+        label: 'Laptop',
+        orgProof: signAdmissionProof({
+          certBytes: memberCert,
+          nodePrivateKey: member.privateKey,
+          origin,
+          action: 'create',
+          roomId,
+          deviceId: creatorId,
+          timestampSec: nowSec(),
+        }),
+      });
+      const createRes = await handler(new Request(`${origin}/api/lobby`, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json', ...currentProtocolHeader },
+        body: JSON.stringify(signedCreate),
+      }), '203.0.113.40');
+      expect(createRes.status).toBe(200);
+      expect(await createRes.json()).toEqual({ roomId });
+    } finally {
+      lobby.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

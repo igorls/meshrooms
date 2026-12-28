@@ -1,4 +1,4 @@
-@if (!findTrigger() && showToolbar() && !findOpen()) {
+@if (!findTrigger() && showToolbar()) {
   <div class="mr-conversation__bar">
     <div class="mr-conversation__bar-end">
       @if (roomStore.admitted()) {
@@ -9,11 +9,12 @@
           size="compact"
           type="button"
           class="mr-conversation__find-btn"
+          aria-haspopup="dialog"
           [attr.aria-expanded]="findOpen()"
-          [mrTooltip]="text().find.openTitle"
-          (click)="openFind()"
+          [mrTooltip]="findOpen() ? null : text().find.openTitle"
+          (click)="toggleFind()"
         >
-          <svg mrIcon name="search" [size]="15"></svg>
+          <svg mrIcon name="search" class="mr-trigger-icon mr-trigger-icon--pop" [size]="15"></svg>
           <span>{{ text().find.openButton }}</span>
         </button>
       }
@@ -21,18 +22,32 @@
   </div>
 }
 
-<!-- Once loaded, the bar's code stays: the @if inside lets the bar itself animate in and out. -->
-@defer (when findOpen()) {
-  @if (findOpen()) {
-    <mr-find-bar
-      animate.enter="is-entering"
-      animate.leave="is-leaving"
-      [focusTick]="findFocusTick()"
-      (jumpRequested)="onFindJump($event)"
-      (closed)="closeFind()"
-    />
-  }
-}
+<!-- Where Find hangs from when no Find control is on screen (a phone picks it from the room actions menu): the top
+     inline-end corner of the conversation. -->
+<span #findAnchor class="mr-conversation__find-anchor" aria-hidden="true"></span>
+
+<!-- Find is a popover from the control that opened it, over the conversation: it never pushes the room down under the
+     bands already there. On a phone it stays a dropdown, not a sheet, so the matches behind it stay in view. -->
+<ng-template
+  mrPopover
+  placement="below-end"
+  [sheet]="false"
+  [origin]="findOrigin() ?? findAnchor"
+  [open]="findOpen()"
+  (dismissed)="onFindDismissed($event)"
+>
+  <div class="mr-popover-surface mr-find-pop" [id]="findPanelId">
+    @defer (on immediate; prefetch on idle) {
+      <mr-find-bar
+        [focusTick]="findFocusTick()"
+        (jumpRequested)="onFindJump($event)"
+        (closed)="closeFind()"
+      />
+    } @placeholder {
+      <div class="mr-find-pop__placeholder"></div>
+    }
+  </div>
+</ng-template>
 
 <mr-transcript
   [reading]="reading()"

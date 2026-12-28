@@ -11,7 +11,7 @@ import { DIALOG_DATA, DIALOG_REF, type DialogRef, type DialogService } from '../
 import { Icon } from '../../ui/icon/icon';
 import type { IconName } from '../../ui/icon/icons';
 import { openDesktopPairingDialog } from '../desktop-pairing/desktop-pairing-dialog';
-import { LocalePicker, ThemePicker } from '../shell/shell';
+import { DarkPalettePicker, LocalePicker, ThemePicker } from '../shell/shell';
 import { AccountSection } from './account-section';
 import { NotificationsPage } from './notifications-page';
 import { SettingsHeader } from './settings-header';
@@ -52,7 +52,7 @@ export function openSettingsDialog(dialogs: DialogService, page?: SettingsPage):
  */
 @Component({
   selector: 'mr-settings-dialog',
-  imports: [Button, Icon, LocalePicker, ThemePicker, AccountSection, NotificationsPage, SettingsHeader],
+  imports: [Button, Icon, DarkPalettePicker, LocalePicker, ThemePicker, AccountSection, NotificationsPage, SettingsHeader],
   templateUrl: './settings-dialog.html',
   styleUrl: './settings-dialog.css',
 })

@@ -136,6 +136,11 @@ test('upgrade: a desktop binding made before the choice stays on, runs headless,
     const list = listBindings(), row = list.bindings.find(b => b.roomId === roomId);
     expect(row).toMatchObject({ codexDelivery: 'headless', notice: CODEX_DESKTOP_FALLBACK });
     expect(bindingsTable({ ...list, bindings: [row!] })).toContain(`\n          notice: ${CODEX_DESKTOP_FALLBACK}`);
+    // The daemon's answer to the app (agent-cli.ts appAnswers) leaves out whether work waits: the same row otherwise.
+    expect(row!.pending).toMatchObject({ now: false });
+    const quick = listBindings(Date.now(), undefined, { pending: false }).bindings.find(b => b.roomId === roomId)!;
+    expect(quick.pending).toEqual({ ...(row!.pending as object), now: null });
+    expect({ ...quick, pending: undefined }).toEqual({ ...row!, pending: undefined });
     expect(CODEX_DESKTOP_FALLBACK).toContain(`--codex-delivery desktop ${CODEX_DESKTOP_FLAG}`);
     // The binding file itself is left as the operator authorised it.
     expect(JSON.parse(readFileSync(join(agent.dir, WATCH_CONFIG), 'utf8'))).toEqual(earlier);

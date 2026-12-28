@@ -1,5 +1,5 @@
 import type { Provider } from '@angular/core';
-import { THEME_PERSISTENCE, type ThemeChoice } from '../../platform/theme-store';
+import { THEME_PERSISTENCE, type DarkPalette, type ThemeChoice } from '../../platform/theme-store';
 import { STORAGE_KEYS } from './storage-names';
 
 export function readThemePref(): ThemeChoice {
@@ -24,12 +24,34 @@ export function writeThemePref(choice: ThemeChoice): void {
   }
 }
 
+export function readDarkPalettePref(): DarkPalette {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.darkPalette) === 'graphite' ? 'graphite' : 'navy';
+  } catch {
+    return 'navy';
+  }
+}
+
+export function writeDarkPalettePref(palette: DarkPalette): void {
+  try {
+    if (palette === 'navy') {
+      localStorage.removeItem(STORAGE_KEYS.darkPalette);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.darkPalette, palette);
+    }
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
+
 export function provideThemePersistence(): Provider {
   return {
     provide: THEME_PERSISTENCE,
     useValue: {
       read: readThemePref,
       write: writeThemePref,
+      readDarkPalette: readDarkPalettePref,
+      writeDarkPalette: writeDarkPalettePref,
     },
   };
 }

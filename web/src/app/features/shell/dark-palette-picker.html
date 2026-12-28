@@ -1,0 +1,7 @@
+<mr-select
+  [options]="options()"
+  [value]="themeStore.darkPalette()"
+  (valueChange)="onSelect($event)"
+  [ariaLabel]="text().theme.darkPalette.label"
+  [size]="size()"
+/>

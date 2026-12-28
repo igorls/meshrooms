@@ -84,6 +84,11 @@
       <span>{{ err }}</span>
     </div>
   }
+  @if (pageNotice(); as info) {
+    <div mrNotice tone="info" live="status">
+      <span>{{ info }}</span>
+    </div>
+  }
 
   @if (v.level === 'list' && supported()) {
     <section class="mr-devices-page__machines" [attr.aria-label]="copy.machines.title">
@@ -173,6 +178,9 @@
       (openSession)="onOpenSession($event)"
       (refreshMachine)="refreshMachineData($event)"
       (revokeMachine)="onRevokeMachine($event)"
+      (refreshHermes)="onRefreshHermes($event)"
+      (bindHermes)="onBindHermes($event)"
+      (controlHermes)="onControlHermes($event)"
     />
   } @else if (v.level === 'session') {
     <div class="mr-devices-page__screen mr-devices-page__pane">

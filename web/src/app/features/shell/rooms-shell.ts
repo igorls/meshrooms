@@ -1,4 +1,4 @@
-import { DOCUMENT } from '@angular/common';
+import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   ElementRef,
@@ -51,6 +51,7 @@ import { OperatorRequestToast } from '../operator-requests/operator-requests';
 @Component({
   selector: 'mr-rooms-shell',
   imports: [
+    NgTemplateOutlet,
     RouterLink,
     Button,
     Icon,
@@ -124,8 +125,8 @@ export class RoomsShell {
   readonly signInRequired = input<boolean>(false);
   /** Agents in the open room for the rail's "Active in room" card (shown only when at least one is actively working). */
   readonly activeAgents = input<readonly RailAgent[]>([]);
-  /** The open room's own part of the rail (its topics), drawn under its row. */
   readonly inboxRail = input<TemplateRef<unknown> | null>(null);
+  /** Topics have their own scroll area so their number never displaces room links. */
   readonly roomRail = input<TemplateRef<unknown> | null>(null);
 
   readonly roomSelected = output();

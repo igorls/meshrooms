@@ -39,7 +39,7 @@ export const ENROL_WAIT_MS = 15 * 60_000;
 /** Replies kept for the page: this many, this many bytes, this long. */
 export const MAX_KEPT_PACKETS = 256, MAX_KEPT_BYTES = 8 * 1024 * 1024, KEPT_MS = 60 * 60_000;
 /** What the page may send: the requests a controller makes, nothing a machine says. */
-export const CONTROLLER_OPS = ['hello', 'sessions', 'prompt', 'cancel'] as const;
+export const CONTROLLER_OPS = ['hello', 'sessions', 'prompt', 'cancel', 'hermes-agents', 'hermes-bind', 'hermes-control'] as const;
 const MAX_LINKS = 64, MAX_WAIT_MS = 30_000;
 
 const HEX64 = /^[a-f0-9]{64}$/, BASE64_88 = /^[A-Za-z0-9+/]{86}[A-Za-z0-9+/=]{2}$/, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

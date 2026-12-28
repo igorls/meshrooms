@@ -13,7 +13,7 @@
   [attr.aria-expanded]="open()"
   (click)="toggle()"
 >
-  <svg mrIcon name="react" [size]="16" />
+  <svg mrIcon name="react" class="mr-trigger-icon mr-trigger-icon--pop" [size]="16" />
 </button>
 
 <ng-template
@@ -39,7 +39,7 @@
       <button
         ngOption
         type="button"
-        class="mr-reaction-picker__option"
+        class="mr-reaction-picker__option mr-popover-icon"
         [value]="item"
         [label]="item"
         (click)="onOptionClick(item)"

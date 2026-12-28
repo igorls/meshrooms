@@ -21,6 +21,7 @@ export const CANVAS_LOCAL_DB_NAME = 'meshrooms-canvas-local-v1';
 export const STORAGE_KEYS = {
   locale: LOCALE_KEY,
   theme: THEME_KEY,
+  darkPalette: `${P}dark-palette`,
   rail: RAIL_KEY,
   boardWidth: `${P}board-width`,
   boardDone: BOARD_DONE_KEY,

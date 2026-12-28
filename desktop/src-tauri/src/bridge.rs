@@ -151,6 +151,8 @@ fn limit(args: &[&str]) -> Duration {
         // Enrolling a browser adds it and opens the control socket at its service; the Remote control window's first read
         // runs each harness to see which are here.
         ["person", "control-enrol", ..] | ["person", "remote-status", "--harnesses", ..] => Duration::from_secs(60),
+        // Approving a Hermes binding may run `hermes mcp add` and `hermes mcp test` preflight.
+        ["agent", "approve", ..] => Duration::from_secs(120),
         // The notification feed is a long poll of up to 30 s.
         ["person", "notifications", ..] => Duration::from_secs(60),
         _ => Duration::from_secs(30),

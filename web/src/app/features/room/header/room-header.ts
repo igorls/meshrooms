@@ -63,6 +63,15 @@ export class RoomHeader {
   private readonly injector = inject(Injector);
   private readonly copy = inject(Copy);
   private readonly layout = inject(LayoutState);
+  private readonly element = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+
+  /**
+   * What Find hangs from when it was opened from the room actions menu: the header's buttons at its end, where the
+   * menu came from (not the whole header, whose start is the window's own edge).
+   */
+  findAnchor(): Element {
+    return this.element.querySelector('.mr-room-header__actions') ?? this.element;
+  }
   protected readonly sidePanel = inject(SidePanelStore);
 
   protected readonly text = this.copy.select('room');
@@ -84,6 +93,8 @@ export class RoomHeader {
   readonly historyForNewcomers = input<boolean>(false);
   readonly openDecisions = input<number>(0);
   readonly openTasks = input<number>(0);
+  /** Find is open: its button shows it, and pressing it again closes Find. */
+  readonly findOpen = input<boolean>(false);
   readonly isLocal = input<boolean>(false);
   readonly appPaired = input<boolean>(false);
   /** Whether the room's shared documents are offered here (the data plane runs them). */

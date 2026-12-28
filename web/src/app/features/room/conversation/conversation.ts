@@ -20,13 +20,15 @@ import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
+import { IdFactory } from '../../../ui/id-factory';
+import { Popover, type PopoverDismissal } from '../../../ui/popover/popover';
 import { FindBar } from './find-bar';
 import { Transcript } from './transcript';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-conversation',
-  imports: [Button, Icon, FindBar, Transcript, Tooltip],
+  imports: [Button, Icon, FindBar, Popover, Transcript, Tooltip],
   templateUrl: './conversation.html',
   styleUrl: './conversation.css',
   host: {
@@ -39,13 +41,13 @@ import { Tooltip } from '../../../ui/tooltip/tooltip';
 })
 export class Conversation {
   private readonly doc = inject(DOCUMENT);
-  private readonly hostEl = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private readonly copy = inject(Copy);
   private readonly roomStore = inject(RoomStore);
   private readonly timelineStore = inject(TimelineStore);
 
   protected readonly text = this.copy.select('room');
+  protected readonly findPanelId = inject(IdFactory).next('mr-find-pop');
 
   private readonly transcript = viewChild.required(Transcript);
   private readonly findBtn = viewChild<ElementRef<HTMLButtonElement>>('findBtn');
@@ -53,8 +55,11 @@ export class Conversation {
   readonly roomId = input.required<string>();
   readonly reading = input(true);
   readonly jumpLatestTick = input<number>(0);
-  /** Opens Find: picked from the phone's room actions menu, where the Find button over the transcript is not shown. */
+  /** The header's Find button, on layouts that show one: Find hangs from it. */
   readonly findTrigger = input<HTMLButtonElement>();
+  /** The room header's buttons: Find hangs from them when no Find button is on screen (a phone opens it from the menu). */
+  readonly findAnchor = input<Element>();
+  /** Bumped by the header's Find button (opens or closes Find) and by Find in the phone's room actions menu. */
   readonly findTick = input<number>(0);
   readonly jumpToKeyRequest = input<{ readonly seq: number; readonly key: string } | null>(null);
 
@@ -64,9 +69,13 @@ export class Conversation {
   readonly invitePersonRequested = output();
   readonly connectAgentRequested = output();
   readonly filesDropped = output<readonly File[]>();
+  /** Whether Find is open, for the header's Find button to show it. */
+  readonly findOpenChange = output<boolean>();
 
   protected readonly findOpen = signal(false);
   protected readonly findFocusTick = signal(0);
+  /** What Find hangs from this time it opened; null hangs it from the conversation's top corner. */
+  protected readonly findOrigin = signal<Element | null>(null);
   protected readonly dragging = signal(false);
   private dragDepth = 0;
 
@@ -83,9 +92,13 @@ export class Conversation {
     effect(() => {
       if (this.findTick() > 0) {
         untracked(() => {
-          if (this.roomStore.admitted()) this.openFind();
+          if (this.roomStore.admitted()) this.toggleFind();
         });
       }
+    });
+
+    effect(() => {
+      this.findOpenChange.emit(this.findOpen());
     });
 
     effect(() => {
@@ -117,16 +130,47 @@ export class Conversation {
     })
   );
 
-  /** Opens the find bar with the caret in the field; if it is already open, moves focus back to the field. */
+  /** Opens Find with the caret in the field; if it is already open, moves focus back to the field. */
   openFind(): void {
     const wasOpen = this.findOpen();
+    if (!wasOpen) this.findOrigin.set(this.visibleFindControl());
     this.findOpen.set(true);
     if (wasOpen) this.findFocusTick.update(n => n + 1);
   }
 
+  /** A Find button opens Find, and closes it when it is open (Ctrl/Cmd+F only ever opens it). */
+  protected toggleFind(): void {
+    if (this.findOpen()) {
+      this.closeFind();
+    } else {
+      this.openFind();
+    }
+  }
+
+  /**
+   * What Find hangs from: the Find control on screen (the header's, or the pill over the transcript), else the room
+   * header's edge, else (null) the conversation's top corner.
+   */
+  private visibleFindControl(): Element | null {
+    for (const el of [this.findTrigger(), this.findBtn()?.nativeElement, this.findAnchor()]) {
+      if (el?.isConnected && el.getClientRects().length > 0) return el;
+    }
+    return null;
+  }
+
+  /**
+   * A press elsewhere closes an empty Find; with a search in it, Find stays, as a browser's does, so the matches stay
+   * lit while the person reads or scrolls the conversation. Escape and its close button always close it.
+   */
+  protected onFindDismissed(reason: PopoverDismissal): void {
+    if (reason === 'outside' && this.timelineStore.findQuery().trim()) return;
+    this.closeFind();
+  }
+
   closeFind(): void {
+    if (!this.findOpen()) return;
     const active = this.doc.activeElement;
-    const findHost = this.hostEl.nativeElement.querySelector('mr-find-bar');
+    const findHost = this.doc.getElementById(this.findPanelId);
     const restoreFocus = Boolean(active && findHost?.contains(active));
     this.findOpen.set(false);
     this.timelineStore.clearFind();

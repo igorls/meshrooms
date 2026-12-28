@@ -80,6 +80,50 @@
     "noRoomsServed": "Not serving any room",
     "loadSessions": "Load sessions"
   },
+  "hermesAutoBind": {
+    "title": "Hermes automatic replies",
+    "subtitle": "Enable or manage room-scoped Hermes replies on this machine. Every new binding is confirmed in Approvals on that computer.",
+    "refreshButton": "Refresh Hermes",
+    "empty": "No Hermes room agents found on this machine yet. Add a Hermes agent to a room first.",
+    "roomFallback": "Room {id}",
+    "state": {
+      "unbound": "Not enabled",
+      "awaitingApproval": "Awaiting approval",
+      "starting": "Starting",
+      "ready": "Ready",
+      "paused": "Paused",
+      "off": "Off",
+      "error": "Error"
+    },
+    "bindingKind": {
+      "new": "New room-only session",
+      "existing": "Existing session"
+    },
+    "mention": {
+      "handled": "Mention handled",
+      "handledCount": "Mention handled ({n})",
+      "pending": "Mention waiting for reply",
+      "noMentions": "Listening · no mentions yet",
+      "notListening": "Not listening"
+    },
+    "modeLegend": "Session choice",
+    "modeNewLabel": "New room-only session (recommended)",
+    "modeNewHint": "Starts an empty Hermes session confined to this room's wake folder with no terminal or repo-editing tools.",
+    "modeExistingLabel": "Use an existing Hermes session (advanced)",
+    "modeExistingWarning": "Warning: binding an existing session makes its prior transcript available to room-triggered runs. You must review and approve it in Approvals on {machine}.",
+    "existingSessionLabel": "Existing Hermes session",
+    "existingSessionPlaceholder": "Choose a Hermes session",
+    "noSessions": "No existing Hermes sessions were found on this machine.",
+    "enableAction": "Enable automatic replies",
+    "submitToApprovals": "Send to Approvals",
+    "cancelAction": "Cancel",
+    "pauseAction": "Pause",
+    "resumeAction": "Resume",
+    "turnOffAction": "Turn off",
+    "checkMentionAction": "Check mention",
+    "awaitingApprovalNotice": "Review and approve this request in the Meshrooms app's Approvals window on {machine} to start Hermes automatic replies.",
+    "approvalRequestedNotice": "Request sent to Approvals on {machine}."
+  },
   "sessionPane": {
     "eyebrow": "Session control",
     "emptyTitle": "Select a session",

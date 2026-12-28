@@ -11,6 +11,7 @@
       >
         <svg mrIcon [name]="collapsed() ? 'chevron-right' : 'chevron-down'" [size]="12" />
         {{ t.railHeading }}
+        <span class="mr-topic-tree__room" dir="auto" [attr.title]="roomTitle()">{{ roomTitle() }}</span>
       </button>
     </h3>
     @if (list.length > 0 && !adding() && !collapsed()) {

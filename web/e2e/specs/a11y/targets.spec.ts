@@ -19,15 +19,24 @@ async function assertNoControlOverlap(page: import('@playwright/test').Page): Pr
     const sidePane = openDialogs.length === 0 ? document.querySelector('#browser-room-details') : null;
     const sidePaneBox =
       sidePane && getComputedStyle(sidePane).position === 'fixed' ? sidePane.getBoundingClientRect() : null;
+    const overlays: Array<{ el: Element; box: DOMRect }> = [];
+    if (sidePaneBox && sidePaneBox.width > 0) overlays.push({ el: sidePane!, box: sidePaneBox });
+    if (openDialogs.length === 0) {
+      for (const pop of Array.from(document.querySelectorAll('.mr-popover-surface'))) {
+        const cs = getComputedStyle(pop);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const box = pop.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) overlays.push({ el: pop, box });
+      }
+    }
     const isOccluded = (el: Element, r: DOMRect): boolean =>
-      Boolean(
-        sidePaneBox &&
-          sidePaneBox.width > 0 &&
-          !el.closest('#browser-room-details') &&
-          r.right > sidePaneBox.left &&
-          r.left < sidePaneBox.right &&
-          r.bottom > sidePaneBox.top &&
-          r.top < sidePaneBox.bottom
+      overlays.some(
+        ({ el: ov, box }) =>
+          !ov.contains(el) &&
+          r.right > box.left &&
+          r.left < box.right &&
+          r.bottom > box.top &&
+          r.top < box.bottom
       );
     const visibleRect = (el: Element): DOMRect | null => {
       const r = el.getBoundingClientRect();
@@ -153,11 +162,21 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
       // 4. Connect agent -> AgentStrip + MeshDialog sheet
       const scripted = agents.create();
       await scripted.connect(match![0]);
-      const admit = room.admitButton().first();
-      if (await admit.isVisible().catch(() => false)) {
-        await admit.click();
-      }
-      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+      const meshReady = page
+        .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
+        .first();
+      await expect
+        .poll(
+          async () => {
+            const admit = room.admitButton().first();
+            if (await admit.isVisible().catch(() => false)) {
+              await admit.click().catch(() => undefined);
+            }
+            return meshReady.isVisible();
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(true);
       if (isCoarse) await expectTouchTargets(page, 44);
 
       await room.openMesh();

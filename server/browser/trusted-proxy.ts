@@ -1,8 +1,21 @@
 import { isIP } from 'node:net';
+import {
+  PROXY_CERT_HEADER,
+  PROXY_SIGNATURE_HEADER,
+  PROXY_TIMESTAMP_HEADER,
+  type OrgTrustVerifier,
+} from './meshguard-org';
 
 export type TrustedProxyRule =
   | { family: 4; network: number; mask: number; prefix: number; raw: string }
   | { family: 6; network: bigint; mask: bigint; prefix: number; raw: string };
+
+export type OrgProxyRequestContext = {
+  verifier: OrgTrustVerifier;
+  method: string;
+  path: string;
+  nowMs?: number;
+};
 
 const IPV4_MAPPED_PREFIX = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i;
 const IPV6_ALL_ONES = (1n << 128n) - 1n;
@@ -132,19 +145,76 @@ export function matchesTrustedProxy(address: string, rules: readonly TrustedProx
   return false;
 }
 
+/** Whether the request carries any MeshGuard cryptographic proxy proof header. */
+export function hasMeshguardProxyHeaders(headers: Headers): boolean {
+  return headers.has(PROXY_CERT_HEADER)
+    || headers.has(PROXY_TIMESTAMP_HEADER)
+    || headers.has(PROXY_SIGNATURE_HEADER);
+}
+
+/**
+ * Extracts candidate client IPs asserted by a reverse proxy for cryptographic verification:
+ * `X-Real-IP` first (if a valid single IP), followed by the rightmost `X-Forwarded-For` hop
+ * (if a valid IP) so a proxy that appends to XFF without stripping a client-injected X-Real-IP
+ * still succeeds only for the exact IP its node key signed.
+ */
+function candidateForwardedIps(headers: Headers): string[] {
+  const candidates: string[] = [];
+  const realIp = headers.get('x-real-ip')?.trim();
+  if (realIp && isIP(realIp) !== 0) candidates.push(realIp);
+  const xff = headers.get('x-forwarded-for');
+  if (xff) {
+    const hops = xff.split(',').map(part => part.trim()).filter(Boolean);
+    const rightmost = hops.at(-1);
+    if (rightmost && isIP(rightmost) !== 0 && !candidates.includes(rightmost)) {
+      candidates.push(rightmost);
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Verifies MeshGuard org-cert reverse-proxy proof headers and returns the signed client IP,
+ * or `undefined` when missing, malformed, expired, revoked, untrusted, or mis-signed (fail closed).
+ */
+export function resolveOrgProxyClientAddress(
+  headers: Headers,
+  orgProxy: OrgProxyRequestContext,
+): string | undefined {
+  const candidates = candidateForwardedIps(headers);
+  if (!candidates.length) return undefined;
+  const verdict = orgProxy.verifier.verifyProxyRequest({
+    headers,
+    method: orgProxy.method,
+    path: orgProxy.path,
+    candidateIps: candidates,
+    nowMs: orgProxy.nowMs,
+  });
+  return verdict.ok ? verdict.ip : undefined;
+}
+
 /**
  * Resolves the effective client address for rate limiting and admission caps.
  *
- * Headers are consulted ONLY when the TCP peer (`remoteAddress`) matches `trustedProxies`:
- * 1. `X-Real-IP`: single IP address overwritten by the reverse proxy (takes precedence for Nginx compatibility).
- * 2. `X-Forwarded-For`: walked right-to-left, skipping trusted intermediate proxies until the first untrusted IP.
- *    If any encountered hop is not a valid IP, falls back to `remoteAddress` (fail closed).
+ * Trust evaluation order:
+ * 1. When `orgProxy` is configured and MeshGuard proxy proof headers are present, verify the
+ *    org-certified proxy signature over `(method, path, forwardedIp, timestamp)` within ±60s.
+ *    If valid, return the signed client IP; if invalid (expired, revoked, untrusted org, stale
+ *    timestamp, tampered IP/method/path, or bad signature), fail closed immediately to `remoteAddress`.
+ * 2. Otherwise, consult forwarding headers ONLY when the TCP peer (`remoteAddress`) matches `trustedProxies`:
+ *    - `X-Real-IP`: single IP address overwritten by the reverse proxy (takes precedence for Nginx compatibility).
+ *    - `X-Forwarded-For`: walked right-to-left, skipping trusted intermediate proxies until the first untrusted IP.
+ *      If any encountered hop is not a valid IP, falls back to `remoteAddress` (fail closed).
  */
 export function resolveClientAddress(
   remoteAddress: string,
   headers: Headers,
   trustedProxies: readonly TrustedProxyRule[],
+  orgProxy?: OrgProxyRequestContext,
 ): string {
+  if (orgProxy && hasMeshguardProxyHeaders(headers)) {
+    return resolveOrgProxyClientAddress(headers, orgProxy) ?? remoteAddress;
+  }
   if (!trustedProxies.length || !matchesTrustedProxy(remoteAddress, trustedProxies)) {
     return remoteAddress;
   }

@@ -23,16 +23,18 @@ export function zombie(pid: number) {
  * mid-connect keeps it). Locks are created already naming their process, so a live connect's lock never looks
  * ownerless; a file that names no process is never taken over. Returns what the lock looked like when found stale,
  * so a takeover can check it is replacing that same file. `gone` judges the owner when the default (it has exited) isn't
- * enough: a pid the system gave another program after a reboot.
+ * enough: a pid the system gave another program after a reboot. It is told when the lock was written (its mtime), so a
+ * process that started after that can be told apart from the one that wrote it.
  *
  * `maxAgeMs`, for a lock only ever held for moments: one older than that is stale whoever it names, so a holder that
  * crashed and whose pid another process got since, or a file that names no process, ages out.
  */
-export function staleLock(path: string, gone: (pid: number) => boolean = pid => !running(pid), maxAgeMs?: number) {
+export type LockOwnerGone = (pid: number, writtenAt?: number) => boolean;
+export function staleLock(path: string, gone: LockOwnerGone = pid => !running(pid), maxAgeMs?: number) {
   try {
     const found = statSync(path), owner = readFileSync(path, 'utf8');
     const old = maxAgeMs !== undefined && Date.now() - found.mtimeMs > maxAgeMs;
-    return old || (/^\d{1,10}$/.test(owner) && gone(Number(owner))) ? `${found.ino}:${found.mtimeMs}:${owner}` : undefined;
+    return old || (/^\d{1,10}$/.test(owner) && gone(Number(owner), found.mtimeMs)) ? `${found.ino}:${found.mtimeMs}:${owner}` : undefined;
   } catch { return undefined; }
 }
 /** Hard-link errors that mean this file system does not support hard links; anything else (EEXIST, ENOSPC, EROFS) stands. */
@@ -57,7 +59,7 @@ export const exists = (error: unknown) => (error as { code?: string }).code === 
  * still the same stale file, so two processes can never both take it. `what` names the holder in errors; `gone`, when
  * the lock's holder is gone, and `maxAgeMs` (see staleLock): a reclaim marker that old is removed too, rather than reported.
  */
-export function tryLock(lock: string, what: string, gone?: (pid: number) => boolean, options: { maxAgeMs?: number } = {}): boolean {
+export function tryLock(lock: string, what: string, gone?: LockOwnerGone, options: { maxAgeMs?: number } = {}): boolean {
   const reclaim = `${lock}.reclaim`, { maxAgeMs } = options;
   try { takeLock(lock); return true; }
   catch (error) {

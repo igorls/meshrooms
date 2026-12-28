@@ -40,7 +40,6 @@
 .mr-room-title__chevron {
   flex-shrink: 0;
   color: var(--color-text-subtle);
-  transition: rotate var(--dur-base) var(--ease-out);
 }
 
 .mr-room-title__btn:hover,
@@ -51,10 +50,6 @@
 .mr-room-title__btn:hover .mr-room-title__chevron,
 .mr-room-title__btn.is-open .mr-room-title__chevron {
   color: var(--color-text);
-}
-
-.mr-room-title__btn.is-open .mr-room-title__chevron {
-  rotate: 180deg;
 }
 
 /* The panel: the name (and, for the host, renaming it) on top, then the parts of Room details about the room. */

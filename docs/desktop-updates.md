@@ -7,8 +7,9 @@ release is built, signed and published, and how the Windows build goes to the Mi
 
 - **When it checks.** A minute after the app starts, then every six hours, plus whenever the person presses **Check for
   updates** (tray, or the status window). After a failed check, the next comes 30 minutes later.
-- **What it reads.** One manifest per platform, `https://meshrooms.wormdb.dev/desktop/<platform>/latest.json`
-  (`windows-x86_64`, `darwin-aarch64`), in Tauri's updater format: a version, a URL and a signature, plus `sha256`
+- **What it reads.** One manifest per platform, `https://meshrooms.ai/desktop/<platform>/latest.json`
+  (`windows-x86_64`, `darwin-aarch64`; `meshrooms.wormdb.dev` continues serving during transition for older installed
+  clients), in Tauri's updater format: a version, a URL and a signature, plus `sha256`
   (of `url`), `installerSha256` on macOS (of the sibling `.dmg` installer, or `installer: false` on an archive-only
   update), and `checksumsUrl` (`/desktop/releases/<version>/SHA256SUMS.txt`) for the web download dialog. Each platform
   is published on its own, so a Windows release never points a Mac at the wrong file.
@@ -109,9 +110,10 @@ What the Store needs, and where each comes from:
 - **Signed executables.** The installer and the app are signed through `MESHROOMS_WINDOWS_SIGN_COMMAND`, with a
   certificate that chains to the Microsoft Trusted Root Program. `--store` refuses to build without it. It checks
   that the installer, the app and the bundled Bun (signed by its publisher) all carry valid signatures.
-- **A versioned HTTPS URL.** Use `https://meshrooms.wormdb.dev/desktop/releases/<version>/Meshrooms_<version>_x64-store-setup.exe`,
+- **A versioned HTTPS URL.** Use `https://meshrooms.ai/desktop/releases/<version>/Meshrooms_<version>_x64-store-setup.exe`,
   published with `--file`. It never changes. A new Store version is a new URL, submitted in Partner Center.
-- **A privacy policy URL.** Not on the site yet.
+- **A privacy policy URL.** `https://meshrooms.ai/privacy/` (served from `website/privacy/index.html`, matching
+  [Privacy & Trust](privacy.md)).
 
 Store installs and direct installs are the same app, at the same per-user location, so both update from the same
 Windows manifest.

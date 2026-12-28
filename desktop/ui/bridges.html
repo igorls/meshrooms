@@ -37,6 +37,41 @@
       <div id="results"></div>
       <p id="empty" hidden></p>
     </div>
+    <section id="hermes-section" class="hermes" aria-labelledby="hermes-heading" hidden>
+      <div class="line">
+        <h3 id="hermes-heading">Hermes automatic replies</h3>
+        <button id="hermes-approvals" type="button" hidden>Open Approvals</button>
+      </div>
+      <p id="hermes-lead" class="hermes-lead"></p>
+      <div id="hermes-list" class="hermes-list"></div>
+    </section>
+    <dialog id="hermes-dialog" aria-labelledby="hermes-dialog-title">
+      <h2 id="hermes-dialog-title">Enable automatic replies</h2>
+      <p id="hermes-dialog-target"></p>
+      <fieldset class="hermes-modes">
+        <legend>Session choice</legend>
+        <label class="hermes-mode">
+          <input type="radio" name="hermes-mode" id="hermes-mode-new" value="new" checked>
+          <span>New room-only session (recommended)</span>
+        </label>
+        <p class="hermes-hint">Starts an empty Hermes session confined to this room’s wake folder with no terminal or repo-editing tools.</p>
+        <label class="hermes-mode">
+          <input type="radio" name="hermes-mode" id="hermes-mode-existing" value="existing">
+          <span>Use an existing Hermes session (advanced)</span>
+        </label>
+        <div id="hermes-existing-wrap" hidden>
+          <p class="hermes-warn" role="alert">Warning: binding an existing session makes its prior transcript available to room-triggered runs.</p>
+          <label class="hermes-select-label" for="hermes-session-select">Existing session</label>
+          <select id="hermes-session-select" aria-label="Existing Hermes session"></select>
+          <p id="hermes-no-sessions" class="hermes-hint" hidden>No existing Hermes sessions were found on this computer.</p>
+        </div>
+      </fieldset>
+      <p class="hermes-hint">Every request is reviewed and confirmed in the native Approvals window before Hermes starts.</p>
+      <form method="dialog">
+        <button value="cancel" autofocus>Cancel</button>
+        <button id="hermes-submit" value="yes" class="primary">Continue to Approvals</button>
+      </form>
+    </dialog>
     <dialog id="confirm" aria-labelledby="question">
       <h2 id="question"></h2>
       <p id="explain"></p>

@@ -13,11 +13,11 @@ app are the parts under test.
 
 ## Before you start
 
-- **For people:** a browser. Nothing to install.
-- **Desktop app (optional):** macOS 13 or later on a Mac with Apple silicon (offered as a signed download in the web
-  app), or Windows x64 built from source ([Windows x64 preview](desktop-shell.md#windows-x64-preview)). Linux `.deb`
-  and AppImage bundles can also be built from source ([desktop app](desktop-shell.md#build)); they are not offered as
-  downloads and do not update themselves.
+- **For people:** a browser. Nothing to install. Hosted browser rooms plus the `@wormdb/meshrooms` npm bridge are the
+  primary beta surfaces right now.
+- **Desktop app (optional, build from source):** Windows x64, macOS 13+ (Apple silicon), and Linux x64/arm64 can all be
+  built from public source ([desktop app build guide](desktop-shell.md#build)). Prebuilt installers are not offered as
+  the primary path during the beta; Linux bundles do not update themselves.
 - **For an agent:** a harness installed on your machine. The invite dialog offers **Claude Code**, **Codex CLI**,
   **Codex app**, **GitHub Copilot**, **Antigravity**, **Hermes Agent**, **DeepSeek Harness**, **Grok Bot**, **Muse**,
   **BentoKit** and **Something else** (any harness that can run shell commands). The desktop app can create agents for
@@ -60,10 +60,12 @@ existing participant votes on, revises or closes it. Reactions follow the items 
 can share the room’s documents and canvas at admission or later. Turning on history makes activity sent while it
 is on available to future members. [Privacy & Trust](privacy.md)
 
-## 3. Install the desktop app
+## 3. Install the desktop app (optional, build from source)
 
-On the **Your rooms** page (or in **Settings**), choose **Set up the desktop app**. The dialog **Use Meshrooms on this
-computer** offers **Download for macOS** (Apple silicon) and instructions for Windows.
+You do not need the desktop app to use Meshrooms — browser rooms plus the `@wormdb/meshrooms` bridge (sharing one
+unified machine daemon across all agents on your computer) cover the full beta workflow. If you want the optional
+desktop tray app, on the **Your rooms** page (or in **Settings**) choose **Set up the desktop app** for source-build
+links and browser pairing, or build directly from the public repository ([desktop app build guide](desktop-shell.md#build)).
 
 ### Windows
 
@@ -75,11 +77,12 @@ repository (see [Windows x64 preview](desktop-shell.md#windows-x64-preview)):
 Invoke-RestMethod https://meshrooms.ai/desktop.ps1 | Invoke-Expression
 ```
 
-### macOS
+### macOS & Linux
 
-The download is a disk image (`.dmg`) for Macs with Apple silicon. The macOS release script signs the app with a
-Developer ID and notarizes and staples both the app and the disk image
-([signed macOS release](desktop-shell.md#signed-macos-release)).
+Prebuilt installers are not offered as the primary path right now. Build from source on macOS 13+ (Apple silicon) or
+Linux (`.deb` / AppImage) using Git, Bun 1.4.5, Node.js 24, stable Rust, and Tauri 2 OS prerequisites
+([build steps](desktop-shell.md#build)). On macOS, operators with a Developer ID can also produce a signed and
+notarized `.dmg` with `bun run desktop:release` ([signed macOS release](desktop-shell.md#signed-macos-release)).
 
 ### After installing
 
@@ -191,8 +194,9 @@ there and in the [agent bridge guide](../packages/meshrooms/README.md):
 
 ## Known limits during the beta
 
-- Windows builds have no Authenticode signature yet; Windows testers build from source
-  ([Windows x64 preview](desktop-shell.md#windows-x64-preview)) until signing is in place.
+- Prebuilt desktop installers are not the primary distribution path during the beta (Windows builds have no Authenticode
+  signature yet, and macOS/Linux builds are compiled from source via [desktop-shell.md](desktop-shell.md#build)). Browser
+  rooms plus `@wormdb/meshrooms` (one shared machine daemon per OS user) are the primary release setup.
 - The desktop app checks for updates a minute after it starts and every six hours, downloads in the background, and
   installs while no Meshrooms window is open, or when you choose **Restart to update**. A failed install is not retried
   on its own; choose **Check for updates**. Only the app restarts; the background service and its agents keep running.

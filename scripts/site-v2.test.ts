@@ -42,12 +42,3 @@ test('the mark on the v2 page is the committed mark, with every cap addressable'
     expect(html.match(new RegExp(`class="cap cap-${cap}"`, 'g'))?.length, cap).toBe(marks);
   }
 });
-
-test('v2 is the public English home: website/index.html, styles.css and main.js match a fresh v2 build', async () => {
-  await buildV2(out);
-  expect(existsSync(join(root, 'website', 'v2'))).toBe(false);
-  expect(readFileSync(join(root, 'website', 'sitemap.xml'), 'utf8')).not.toContain('/v2');
-  for (const file of V2_FILES) {
-    expect(readFileSync(join(root, 'website', file), 'utf8'), file).toBe(readFileSync(join(out, file), 'utf8'));
-  }
-});

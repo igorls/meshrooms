@@ -65,9 +65,18 @@ frozen during the beta and must stay bound to loopback if built from source.
   (`ownRosterMember`), and a roster that does not list it as a person refuses both before the
   service hears of them; only with no roster yet is the service's word all there is, and the
   room's first roster lists its host under that same member. Which device hosts comes from the
-  roster too: only the device the verified roster names as host signs the next one, and
-  hosting moves only by a handoff that host signs. The service naming another member as
-  owner, or leaving the host out of its device list, makes no other device sign a roster.
+  roster too: only the device the verified roster names as host, or another non-delegated,
+  capable human device of that same host member already listed in `prevBody.devices`
+  (multi-device host failover, strictly excluding agents, delegated entries, non-host
+  members, removed devices, and waiting devices), may sign the next roster; cross-member
+  hosting moves only by an explicit handoff the current host signs. Publishing a
+  same-member failover roster is capability-gated on room `hostFailover` readiness so
+  active rooms containing legacy v2-only devices are not split before upgrading, and
+  concurrent publishers are serialized by the coordinator (`409 stale-roster`) with a
+  single persisted CAS candidate (`roster-pending-cas`) and a short online-host debounce
+  when `prev.host` is visibly online so losers converge cleanly without local forks or
+  host ping-pong. The service naming another member as
+  owner, or leaving the host out of its device list, makes no other member's device sign a roster.
   Unpairing the desktop app asks the roster it kept, not the service, whether it is a room's
   only host device; a service that names another owner, lists another device or answers
   that the room is gone does not make it delete that key without the person going on anyway.
@@ -332,8 +341,11 @@ frozen during the beta and must stay bound to loopback if built from source.
   hello that opens a direct connection and in the signed fields of every relay envelope it
   sends (envelope format 2). A claim counts
   only from a device the verified roster lists, under that device's signature, and only
-  holds anything if its head verifies under the host key of the roster this device holds:
-  only the host can make a claim true. A claim whose head does not verify (missing,
+  holds anything if its head verifies under the host key of the roster this device holds
+  (or another non-delegated human device of that same host member listed in the roster,
+  or a chain of `tv: 1` transfer statements starting from one of those authorized host
+  keys):
+  only an authorized host device can make a claim true. A claim whose head does not verify (missing,
   garbage, a real head relabelled, or a head from a host this device does not know because
   a transfer happened while it was away) holds nothing and is never taken as a fork; it
   earns one background catch-up from the room service, at most once per claiming device
@@ -840,9 +852,14 @@ frozen during the beta and must stay bound to loopback if built from source.
   Hearing of a newer roster from another device holds a device only when the claim is
   signed by the host this device knows: after a host transfer that the room service hides
   from a device, later changes (a removal included) reach that device only through the room
-  service, and the staleness window is the bound. A room whose host device is lost
-  without a handoff to another device cannot get a new roster: it stops on every device
-  when the staleness window ends, and there is no recovery but a new room. A link passed on with its pin taken out cannot be told from a link that never had
+  service, and the staleness window is the bound. A room whose host member loses every
+  non-delegated human device listed in the roster without a handoff to another member (or
+  whose single host device is lost in a legacy room before all remaining admitted devices
+  advertise `hostFailover`) cannot get a new roster: it stops on every device when the
+  staleness window ends, and there is no recovery but a new room. When another
+  non-delegated human device of the host member remains in the verified roster and all
+  remaining admitted devices advertise `hostFailover`, that surviving device can claim
+  `body.host` in `N+1`, remove the lost host device, and rotate document keys. A link passed on with its pin taken out cannot be told from a link that never had
   one; a device that already saved a pin for the room keeps it. It can put a
   key of its own behind a request the host admits without a proof (an older link, a link
   made on another of the host's devices, a link reopened after a reload), and behind any device the host

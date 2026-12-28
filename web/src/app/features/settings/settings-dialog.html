@@ -62,6 +62,14 @@
             </div>
             <mr-theme-picker size="regular" />
           </div>
+          <div class="mr-settings-row" data-settings-dark-palette>
+            <span class="mr-settings-row__icon"><svg mrIcon name="palette" [size]="21" /></span>
+            <div class="mr-settings-row__meta">
+              <h4>{{ c.theme.darkPalette.label }}</h4>
+              <p class="mr-muted">{{ text().generalDarkPaletteRowHint }}</p>
+            </div>
+            <mr-dark-palette-picker size="regular" />
+          </div>
           <figure class="mr-settings-preview">
             <figcaption>{{ text().workspacePreview }}</figcaption>
             <div class="mr-settings-preview__window" aria-hidden="true">

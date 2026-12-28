@@ -17,6 +17,60 @@ import {
   type RemoteTurnRecord,
 } from './control-storage';
 
+export type HermesBindLifecycle =
+  | 'unbound'
+  | 'awaiting-approval'
+  | 'starting'
+  | 'ready'
+  | 'paused'
+  | 'off'
+  | 'error';
+
+export interface HermesMentionCheck {
+  readonly checkedAt: string;
+  readonly status: 'handled' | 'pending' | 'no-mentions' | 'not-listening';
+  readonly handledCount: number;
+  readonly lastMentionAt: string | null;
+  readonly lastHandledAt: string | null;
+  readonly lastWakeAt: string | null;
+  readonly lastExitCode: number | null;
+}
+
+export interface HermesRemoteAgent {
+  readonly identityId: string;
+  readonly name: string;
+  readonly model: string | null;
+  readonly roomId: string;
+  readonly roomTitle: string | null;
+  readonly memberId: string | null;
+  readonly roomState: 'connected' | 'waiting' | 'closed' | 'removed';
+  readonly state: HermesBindLifecycle;
+  readonly bindingKind: 'new' | 'existing' | null;
+  readonly session: string | null;
+  readonly approvalId: string | null;
+  readonly approvalKind: 'bind-new' | 'bind-existing' | null;
+  readonly reason: string | null;
+  readonly error: string | null;
+  readonly canBind: boolean;
+  readonly canPause: boolean;
+  readonly canResume: boolean;
+  readonly canTurnOff: boolean;
+  readonly mention: HermesMentionCheck;
+}
+
+export interface HermesBindRequest {
+  readonly roomId: string;
+  readonly identityId: string;
+  readonly mode: 'new' | 'existing';
+  readonly sessionId?: string;
+}
+
+export interface HermesControlRequest {
+  readonly roomId: string;
+  readonly identityId: string;
+  readonly action: 'pause' | 'resume' | 'off' | 'check';
+}
+
 export interface MachineHello {
   readonly ok: boolean;
   readonly machine: { readonly name: string; readonly platform: string };
@@ -58,6 +112,10 @@ interface ReplyEnvelope {
   readonly policy?: MachineHello['policy'];
   readonly trusted?: boolean;
   readonly cancelled?: boolean;
+  readonly agents?: readonly HermesRemoteAgent[];
+  readonly approval?: 'pending';
+  readonly approvalId?: string;
+  readonly mention?: HermesMentionCheck;
 }
 
 interface PendingPromptContext {
@@ -83,6 +141,7 @@ export class DevicesStore {
   private readonly _connectionState = signal<ControlState>('closed');
   private readonly _hellos = signal<Readonly<Record<string, MachineHello>>>({});
   private readonly _sessions = signal<Readonly<Record<string, SessionListing>>>({});
+  private readonly _hermesAgents = signal<Readonly<Record<string, readonly HermesRemoteAgent[]>>>({});
   private readonly _turns = signal<Readonly<Record<string, readonly RemoteTurnRecord[]>>>({});
   private readonly _enrolment = signal<ActiveEnrolment | null>(null);
   private readonly _words = signal<string | null>(null);
@@ -97,6 +156,7 @@ export class DevicesStore {
   readonly connectionState = this._connectionState.asReadonly();
   readonly hellos = this._hellos.asReadonly();
   readonly sessions = this._sessions.asReadonly();
+  readonly hermesAgents = this._hermesAgents.asReadonly();
   readonly turns = this._turns.asReadonly();
   readonly enrolment = this._enrolment.asReadonly();
   /** The five words for the Meshrooms app, once the person typed the code it shows; null before. */
@@ -305,6 +365,53 @@ export class DevicesStore {
     const key = `${machineDevice}:${harness}`;
     this._sessions.update(prev => ({ ...prev, [key]: listing }));
     return listing;
+  }
+
+  async fetchHermesAgents(machineDevice: string): Promise<readonly HermesRemoteAgent[] | null> {
+    const reply = await this.sendRequest(machineDevice, { op: 'hermes-agents' });
+    const agents = reply.agents;
+    if (!reply.ok || !agents) return null;
+    this._hermesAgents.update(prev => ({ ...prev, [machineDevice]: agents }));
+    return agents;
+  }
+
+  async requestHermesBind(
+    machineDevice: string,
+    req: HermesBindRequest
+  ): Promise<{ readonly approvalId: string; readonly agents: readonly HermesRemoteAgent[] } | null> {
+    const reply = await this.sendRequest(machineDevice, {
+      op: 'hermes-bind',
+      roomId: req.roomId,
+      identityId: req.identityId,
+      mode: req.mode,
+      ...(req.mode === 'existing' && req.sessionId ? { sessionId: req.sessionId } : {}),
+    });
+    if (!reply.ok) return null;
+    const existing = Object.prototype.hasOwnProperty.call(this._hermesAgents(), machineDevice)
+      ? this._hermesAgents()[machineDevice]
+      : [];
+    const agents: readonly HermesRemoteAgent[] = reply.agents ?? existing;
+    this._hermesAgents.update(prev => ({ ...prev, [machineDevice]: agents }));
+    return { approvalId: reply.approvalId ?? '', agents };
+  }
+
+  async controlHermesAgent(
+    machineDevice: string,
+    req: HermesControlRequest
+  ): Promise<{ readonly mention: HermesMentionCheck | null; readonly agents: readonly HermesRemoteAgent[] } | null> {
+    const reply = await this.sendRequest(machineDevice, {
+      op: 'hermes-control',
+      roomId: req.roomId,
+      identityId: req.identityId,
+      action: req.action,
+    });
+    if (!reply.ok) return null;
+    const existing = Object.prototype.hasOwnProperty.call(this._hermesAgents(), machineDevice)
+      ? this._hermesAgents()[machineDevice]
+      : [];
+    const agents: readonly HermesRemoteAgent[] = reply.agents ?? existing;
+    this._hermesAgents.update(prev => ({ ...prev, [machineDevice]: agents }));
+    return { mention: reply.mention ?? null, agents };
   }
 
   async loadSessionTurns(

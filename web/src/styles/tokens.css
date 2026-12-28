@@ -301,51 +301,51 @@
   :root:not([data-theme='light']) {
     color-scheme: dark;
 
-    --color-text: #f4f4fa;
-    --color-text-muted: #a4a9bd;
-    --color-text-subtle: #bebed2;
-    --color-text-secondary: #b2b4c9;
-    --color-text-placeholder: #9395ac;
-    --color-text-inactive-tab: #a4a9bd;
+    --color-text: #f1f5fa;
+    --color-text-muted: #9cacbe;
+    --color-text-subtle: #b3c2d4;
+    --color-text-secondary: #a8b8ca;
+    --color-text-placeholder: #8999ab;
+    --color-text-inactive-tab: #9cacbe;
     --color-text-on-accent: #ffffff;
 
-    --color-surface: #181a20;
-    --color-workspace-side: #15161c;
-    --color-surface-2: #1f222b;
-    --color-surface-soft: #242630;
-    --color-surface-switch: #323543;
-    --color-page: #181a20;
+    --color-surface: #101b27;
+    --color-workspace-side: #0d1723;
+    --color-surface-2: #142335;
+    --color-surface-soft: #17283a;
+    --color-surface-switch: #203751;
+    --color-page: #101b27;
 
-    --color-border: #30323e;
-    --color-border-field: #505365;
-    --color-border-field-hover: #777991;
+    --color-border: #21344a;
+    --color-border-field: #3e5672;
+    --color-border-field-hover: #647e9b;
     --field-halo-mix: 36%;
-    --color-border-control: #3b3e4d;
-    --color-border-popover: #505367;
+    --color-border-control: #29415b;
+    --color-border-popover: #3e5772;
 
-    --color-accent: #6254be;
-    --color-accent-hover: #5043aa;
-    --color-accent-ink: #bab6ff;
-    --color-accent-tint: #302f48;
-    --color-accent-pressed: #3a365b;
-    --color-accent-pressed-line: #6b6298;
-    --color-accent-line: #625c94;
-    --color-accent-soft: #252538;
-    --color-highlight: #322f48;
+    --color-accent: #2d63d9;
+    --color-accent-hover: #2052bf;
+    --color-accent-ink: #98bfff;
+    --color-accent-tint: #25324c;
+    --color-accent-pressed: #283b61;
+    --color-accent-pressed-line: #4e6aa1;
+    --color-accent-line: #46639d;
+    --color-accent-soft: #1d273b;
+    --color-highlight: #25334c;
     --color-find-mark-bg: #5c4314;
     --color-find-mark-text: #fef08a;
-    --color-find-active-bg: #332f55;
-    --color-find-active-ring: #a299ff;
-    --color-focus: #b5afff;
+    --color-find-active-bg: #20345b;
+    --color-find-active-ring: #71a5ff;
+    --color-focus: #8fb9ff;
 
-    --color-rail: #121318;
-    --color-rail-active: #2a2d3f;
-    --color-rail-text: #f2f2f8;
-    --color-rail-secondary: #adb0c4;
+    --color-rail: #0b141e;
+    --color-rail-active: #183049;
+    --color-rail-text: #eff3f8;
+    --color-rail-secondary: #a4b3c5;
 
-    --color-tooltip: #2d303b;
-    --color-tooltip-text: #f2f2f8;
-    --color-tooltip-secondary: #adb0c4;
+    --color-tooltip: #1f3246;
+    --color-tooltip-text: #eff3f8;
+    --color-tooltip-secondary: #a4b3c5;
     --color-tooltip-border: #ffffff26;
 
     --color-rail-mono-0-bg: #1f3b4d;
@@ -389,10 +389,10 @@
     --color-working-3: #f0c46c;
     --color-online: #54b28d;
     --color-live: #4ba994;
-    --color-offline: #687689;
+    --color-offline: #697685;
     --color-path-direct: #4ab28a;
-    --color-path-turn: #b5afff;
-    --color-path-relay: #687689;
+    --color-path-turn: #8fb9ff;
+    --color-path-relay: #697685;
 
     --color-agent: #4db89d;
     --color-agent-soft: #15312a;
@@ -405,9 +405,9 @@
 
     --color-backdrop: #070c12bf;
 
-    --color-sheet-grab: #8f9db099;
-    --color-selection-bg: #1c3a2f;
-    --color-scrollbar-thumb: #3b4c63;
+    --color-sheet-grab: #8e9aa899;
+    --color-selection-bg: #2f4675;
+    --color-scrollbar-thumb: #3a495a;
 
     --canvas-selection-fill: #7ba1ff24;
     --canvas-stroke-red: #8c443b;
@@ -434,51 +434,51 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --color-text: #f4f4fa;
-  --color-text-muted: #a4a9bd;
-  --color-text-subtle: #bebed2;
-  --color-text-secondary: #b2b4c9;
-  --color-text-placeholder: #9395ac;
-  --color-text-inactive-tab: #a4a9bd;
+  --color-text: #f1f5fa;
+  --color-text-muted: #9cacbe;
+  --color-text-subtle: #b3c2d4;
+  --color-text-secondary: #a8b8ca;
+  --color-text-placeholder: #8999ab;
+  --color-text-inactive-tab: #9cacbe;
   --color-text-on-accent: #ffffff;
 
-  --color-surface: #181a20;
-  --color-workspace-side: #15161c;
-  --color-surface-2: #1f222b;
-  --color-surface-soft: #242630;
-  --color-surface-switch: #323543;
-  --color-page: #181a20;
+  --color-surface: #101b27;
+  --color-workspace-side: #0d1723;
+  --color-surface-2: #142335;
+  --color-surface-soft: #17283a;
+  --color-surface-switch: #203751;
+  --color-page: #101b27;
 
-  --color-border: #30323e;
-  --color-border-field: #505365;
-  --color-border-field-hover: #777991;
+  --color-border: #21344a;
+  --color-border-field: #3e5672;
+  --color-border-field-hover: #647e9b;
   --field-halo-mix: 36%;
-  --color-border-control: #3b3e4d;
-  --color-border-popover: #505367;
+  --color-border-control: #29415b;
+  --color-border-popover: #3e5772;
 
-  --color-accent: #6254be;
-  --color-accent-hover: #5043aa;
-  --color-accent-ink: #bab6ff;
-  --color-accent-tint: #302f48;
-  --color-accent-pressed: #3a365b;
-  --color-accent-pressed-line: #6b6298;
-  --color-accent-line: #625c94;
-  --color-accent-soft: #252538;
-  --color-highlight: #322f48;
+  --color-accent: #2d63d9;
+  --color-accent-hover: #2052bf;
+  --color-accent-ink: #98bfff;
+  --color-accent-tint: #25324c;
+  --color-accent-pressed: #283b61;
+  --color-accent-pressed-line: #4e6aa1;
+  --color-accent-line: #46639d;
+  --color-accent-soft: #1d273b;
+  --color-highlight: #25334c;
   --color-find-mark-bg: #5c4314;
   --color-find-mark-text: #fef08a;
-  --color-find-active-bg: #332f55;
-  --color-find-active-ring: #a299ff;
-  --color-focus: #b5afff;
+  --color-find-active-bg: #20345b;
+  --color-find-active-ring: #71a5ff;
+  --color-focus: #8fb9ff;
 
-  --color-rail: #121318;
-  --color-rail-active: #2a2d3f;
-  --color-rail-text: #f2f2f8;
-  --color-rail-secondary: #adb0c4;
+  --color-rail: #0b141e;
+  --color-rail-active: #183049;
+  --color-rail-text: #eff3f8;
+  --color-rail-secondary: #a4b3c5;
 
-  --color-tooltip: #2d303b;
-  --color-tooltip-text: #f2f2f8;
-  --color-tooltip-secondary: #adb0c4;
+  --color-tooltip: #1f3246;
+  --color-tooltip-text: #eff3f8;
+  --color-tooltip-secondary: #a4b3c5;
   --color-tooltip-border: #ffffff26;
 
   --color-rail-mono-0-bg: #1f3b4d;
@@ -522,10 +522,10 @@
   --color-working-3: #f0c46c;
   --color-online: #54b28d;
   --color-live: #4ba994;
-  --color-offline: #687689;
+  --color-offline: #697685;
   --color-path-direct: #4ab28a;
-  --color-path-turn: #b5afff;
-  --color-path-relay: #687689;
+  --color-path-turn: #8fb9ff;
+  --color-path-relay: #697685;
 
   --color-agent: #4db89d;
   --color-agent-soft: #15312a;
@@ -538,9 +538,9 @@
 
   --color-backdrop: #070c12bf;
 
-  --color-sheet-grab: #8f9db099;
-  --color-selection-bg: #1c3a2f;
-  --color-scrollbar-thumb: #3b4c63;
+  --color-sheet-grab: #8e9aa899;
+  --color-selection-bg: #2f4675;
+  --color-scrollbar-thumb: #3a495a;
 
   --canvas-selection-fill: #7ba1ff24;
   --canvas-stroke-red: #8c443b;
@@ -561,6 +561,112 @@
   --shadow-sheet: 0 -12px 40px #03070ca6;
   --shadow-tab: 0 1px 3px #04080d66;
   --shadow-picker: 0 10px 28px #04080d80;
+}
+
+/* Graphite: the dark palette the app wore before Navy, kept as a choice. The same lightness ladder and contrast as Navy,
+   on a near-neutral violet-grey with a violet accent. Only what differs from Navy is restated here. */
+@media (prefers-color-scheme: dark) {
+  :root[data-dark-palette='graphite']:not([data-theme='light']) {
+    --color-text: #f4f4fa;
+    --color-text-muted: #a4a9bd;
+    --color-text-subtle: #bebed2;
+    --color-text-secondary: #b2b4c9;
+    --color-text-placeholder: #9395ac;
+    --color-text-inactive-tab: #a4a9bd;
+
+    --color-surface: #181a20;
+    --color-workspace-side: #15161c;
+    --color-surface-2: #1f222b;
+    --color-surface-soft: #242630;
+    --color-surface-switch: #323543;
+    --color-page: #181a20;
+
+    --color-border: #30323e;
+    --color-border-field: #505365;
+    --color-border-field-hover: #777991;
+    --color-border-control: #3b3e4d;
+    --color-border-popover: #505367;
+
+    --color-accent: #6254be;
+    --color-accent-hover: #5043aa;
+    --color-accent-ink: #bab6ff;
+    --color-accent-tint: #302f48;
+    --color-accent-pressed: #3a365b;
+    --color-accent-pressed-line: #6b6298;
+    --color-accent-line: #625c94;
+    --color-accent-soft: #252538;
+    --color-highlight: #322f48;
+    --color-find-active-bg: #332f55;
+    --color-find-active-ring: #a299ff;
+    --color-focus: #b5afff;
+
+    --color-rail: #121318;
+    --color-rail-active: #2a2d3f;
+    --color-rail-text: #f2f2f8;
+    --color-rail-secondary: #adb0c4;
+
+    --color-tooltip: #2d303b;
+    --color-tooltip-text: #f2f2f8;
+    --color-tooltip-secondary: #adb0c4;
+
+    --color-offline: #687689;
+    --color-path-turn: #b5afff;
+    --color-path-relay: #687689;
+    --color-sheet-grab: #8f9db099;
+    --color-selection-bg: #1c3a2f;
+    --color-scrollbar-thumb: #3b4c63;
+  }
+}
+
+:root[data-theme='dark'][data-dark-palette='graphite'] {
+  --color-text: #f4f4fa;
+  --color-text-muted: #a4a9bd;
+  --color-text-subtle: #bebed2;
+  --color-text-secondary: #b2b4c9;
+  --color-text-placeholder: #9395ac;
+  --color-text-inactive-tab: #a4a9bd;
+
+  --color-surface: #181a20;
+  --color-workspace-side: #15161c;
+  --color-surface-2: #1f222b;
+  --color-surface-soft: #242630;
+  --color-surface-switch: #323543;
+  --color-page: #181a20;
+
+  --color-border: #30323e;
+  --color-border-field: #505365;
+  --color-border-field-hover: #777991;
+  --color-border-control: #3b3e4d;
+  --color-border-popover: #505367;
+
+  --color-accent: #6254be;
+  --color-accent-hover: #5043aa;
+  --color-accent-ink: #bab6ff;
+  --color-accent-tint: #302f48;
+  --color-accent-pressed: #3a365b;
+  --color-accent-pressed-line: #6b6298;
+  --color-accent-line: #625c94;
+  --color-accent-soft: #252538;
+  --color-highlight: #322f48;
+  --color-find-active-bg: #332f55;
+  --color-find-active-ring: #a299ff;
+  --color-focus: #b5afff;
+
+  --color-rail: #121318;
+  --color-rail-active: #2a2d3f;
+  --color-rail-text: #f2f2f8;
+  --color-rail-secondary: #adb0c4;
+
+  --color-tooltip: #2d303b;
+  --color-tooltip-text: #f2f2f8;
+  --color-tooltip-secondary: #adb0c4;
+
+  --color-offline: #687689;
+  --color-path-turn: #b5afff;
+  --color-path-relay: #687689;
+  --color-sheet-grab: #8f9db099;
+  --color-selection-bg: #1c3a2f;
+  --color-scrollbar-thumb: #3b4c63;
 }
 
 /* The invite masthead's glow eases between tab tones. */

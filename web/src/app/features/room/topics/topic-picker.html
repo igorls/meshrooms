@@ -17,7 +17,7 @@
 >
   <svg mrIcon name="hash" [size]="15" class="mr-topic-picker__glyph" />
   <span class="mr-topic-picker__value" dir="auto">{{ display() }}</span>
-  <svg mrIcon name="chevron-down" [size]="14" class="mr-topic-picker__chevron" />
+  <svg mrIcon name="chevron-down" [size]="14" class="mr-chevron mr-topic-picker__chevron" />
 </button>
 
 <ng-template
@@ -30,7 +30,7 @@
 >
   <div class="mr-topic-picker__popup mr-popover-surface">
     <div class="mr-topic-picker__search" [class.is-invalid]="invalid()">
-      <svg mrIcon name="search" [size]="14" />
+      <svg mrIcon name="search" class="mr-popover-icon" [size]="14" />
       <input
         #search
         type="text"
@@ -69,11 +69,11 @@
         >
           @switch (option.kind) {
             @case ('none') {
-              <svg mrIcon name="close" [size]="13" class="mr-topic-picker__lead" />
+              <svg mrIcon name="close" [size]="13" class="mr-topic-picker__lead mr-popover-icon" />
               <span class="mr-topic-picker__name">{{ option.label }}</span>
             }
             @case ('create') {
-              <svg mrIcon name="plus" [size]="13" class="mr-topic-picker__lead" />
+              <svg mrIcon name="plus" [size]="13" class="mr-topic-picker__lead mr-popover-icon" />
               <span class="mr-topic-picker__name">{{ option.label }}</span>
             }
             @default {

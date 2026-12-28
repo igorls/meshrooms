@@ -52,6 +52,7 @@
   "previewMessage": "É assim que as mensagens aparecem nas suas salas.",
   "generalLanguageHint": "Idioma da interface nas salas e janelas.",
   "generalAppearanceRowHint": "Siga o tema do dispositivo ou escolha claro ou escuro.",
+  "generalDarkPaletteRowHint": "As cores do Meshrooms sempre que ele estiver escuro.",
   "desktopAppHeading": "Aplicativo para computador",
   "desktopAppHint": "O Meshrooms funciona melhor com o aplicativo para computador: ele mantém você nas suas salas sem nenhuma aba aberta.",
   "desktopAppButton": "Configurar o aplicativo",

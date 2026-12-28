@@ -22,9 +22,16 @@
   --shift-2: 10px;
   --slide: 28px;
 
-  /* A dropdown panel grows out of the corner it hangs from, and shrinks a little less on the way back. */
-  --pop-scale: 0.96;
-  --pop-scale-out: 0.98;
+  /* A dropdown panel grows out of the corner it hangs from, coming a short way from its trigger, and goes back
+     toward it faster, shrinking a little less. The icons in its rows arrive one after another just behind it. */
+  --pop-scale: 0.95;
+  --pop-scale-out: 0.97;
+  --pop-shift: 6px;
+  --dur-pop-in: 200ms;
+  --dur-pop-out: 130ms;
+  --pop-icon-step: 24ms;
+  /* A soft spring that overshoots a little and settles: a trigger's icon turning as its panel opens. */
+  --ease-spring: linear(0, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%, 0.937 38.1%, 0.991 45.7%, 1.015 55%, 1.017 63.9%, 1.001 85.9%, 1);
 
   /* A dialog rises a little as it fades in and leaves faster than it came; a sheet travels its whole height. */
   --dur-dialog-in: 260ms;
@@ -111,6 +118,10 @@
 
     --pop-scale: 1;
     --pop-scale-out: 1;
+    --pop-shift: 0px;
+    --dur-pop-in: 120ms;
+    --dur-pop-out: 120ms;
+    --pop-icon-step: 0ms;
 
     /* Dialogs and sheets keep a short fade (the movement is dropped in ui/dialog/modal-dialog.css). */
     --dur-dialog-in: 120ms;

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { inspectProcess, linuxStart, parseProcStart, processInfo, retryTimedOut, runIdentity, sameRun, sameStart, type RunSync } from './agent-watch';
+import { inspectProcess, LOCK_START_SLACK_MS, linuxStart, parseProcStart, processInfo, processStartedAt, retryTimedOut, runIdentity, sameRun, sameStart, startedAfterLock, type RunSync } from './agent-watch';
 import { commandLine, runnerStarted, sameRunner } from './agent-cli';
 
 const room = '00000000-0000-4000-8000-000000000001';
@@ -107,3 +107,41 @@ test('a look that timed out is made once more before anything is decided on it: 
   expect(runnerStarted(2_147_483_000, pid => inspectProcess(pid, start.run), () => {}, 1_000)).toBeTruthy();
   expect(start.calls).toHaveLength(2);
 });
+
+test('processStartedAt reads the creation time Windows recorded, even with no command line, and nothing elsewhere', () => {
+  const calls: string[][] = [];
+  const answer = (out: string): RunSync => (_file, args) => { calls.push(args); return out; };
+  expect(processStartedAt(10256, answer('2026-12-16T13:56:18.2520690Z\r\n'), 'win32')).toBe(Date.parse('2026-12-16T13:56:18.252Z'));
+  expect(calls[0].join(' ')).toContain('ProcessId=10256');
+  // Gone (no output), an answer that isn't a time, or a failed look: unknown.
+  expect(processStartedAt(1, answer(''), 'win32')).toBeUndefined();
+  expect(processStartedAt(1, answer('not a time'), 'win32')).toBeUndefined();
+  expect(processStartedAt(1, () => { throw Object.assign(new Error('denied'), { status: 1 }); }, 'win32')).toBeUndefined();
+  // A timeout is looked at once more.
+  let tries = 0;
+  expect(processStartedAt(1, () => { if (tries++ === 0) throw Object.assign(new Error('slow'), { code: 'ETIMEDOUT' }); return '2026-12-16T13:56:18Z'; }, 'win32'))
+    .toBe(Date.parse('2026-12-16T13:56:18Z'));
+  // Elsewhere: never asked (ps's wall-clock start moves with the clock).
+  const before = calls.length;
+  expect(processStartedAt(1, answer('2026-12-16T13:56:18Z'), 'linux')).toBeUndefined();
+  expect(processStartedAt(1, answer('2026-12-16T13:56:18Z'), 'darwin')).toBeUndefined();
+  expect(calls.length).toBe(before);
+});
+
+test('a lock written before its named process started was not written by it; within the slack, or unknown, nothing is judged', () => {
+  const lockAt = Date.parse('2026-12-14T08:08:06.460Z');
+  expect(startedAfterLock(Date.parse('2026-12-16T13:56:18.252Z'), lockAt)).toBe(true);
+  expect(startedAfterLock(lockAt - 60_000, lockAt)).toBe(false);
+  expect(startedAfterLock(lockAt + LOCK_START_SLACK_MS, lockAt)).toBe(false);
+  expect(startedAfterLock(lockAt + LOCK_START_SLACK_MS + 1, lockAt)).toBe(true);
+  expect(startedAfterLock(undefined, lockAt)).toBe(false);
+  expect(startedAfterLock(lockAt + 86_400_000, undefined)).toBe(false);
+  expect(startedAfterLock(lockAt + 86_400_000, NaN)).toBe(false);
+});
+
+test.skipIf(process.platform !== 'win32')('on Windows processStartedAt agrees with the start inspectProcess reports', () => {
+  const info = inspectProcess(process.pid);
+  expect(info?.started).toBeTruthy();
+  expect(processStartedAt(process.pid)).toBe(Date.parse(info!.started!));
+  expect(processStartedAt(process.pid)! <= Date.now()).toBe(true);
+}, 60_000);

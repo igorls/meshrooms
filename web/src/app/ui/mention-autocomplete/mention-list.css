@@ -12,6 +12,15 @@
   transform-origin: 0 100%;
 }
 
+/* It stands over the message box, so it rises out of it and sinks back into it. */
+:host(.mr-mention-list) {
+  --pop-from-y: var(--pop-shift);
+}
+
+:host(.mr-mention-list:dir(rtl)) {
+  transform-origin: 100% 100%;
+}
+
 .mr-mention-list__avatar {
   inline-size: 24px;
   block-size: 24px;

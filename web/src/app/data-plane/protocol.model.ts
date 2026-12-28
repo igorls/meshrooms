@@ -228,6 +228,7 @@ export interface TimelineWindow {
 }
 
 export interface PageResult {
+  readonly rev?: number;
   readonly ops: readonly TimelineOp[];
   readonly window: TimelineWindow;
   readonly found?: boolean;
@@ -670,10 +671,14 @@ export interface RoomTrustView {
   readonly attestedRequests?: readonly string[];
   /** Devices trusted on a certificate alone: listed once the host's device signs its next roster (device-listing.ts). */
   readonly certified?: readonly string[];
+  /** This device's own human member as the host-signed roster lists it; absent without an unheld verified roster. */
+  readonly ownMember?: string;
   /** The devices the verified roster lists under this person's own member; absent without a verified roster. */
   readonly ownDevices?: readonly string[];
   /** Admission times of the devices listed in the host-signed roster this device verified. */
   readonly deviceAdmissions?: Readonly<Record<string, number>>;
+  /** Verified agent bindings (`memberId` and `operatorId`) listed in the host-signed roster this device verified. */
+  readonly deviceOperators?: Readonly<Record<string, { readonly memberId: string; readonly operatorId: string }>>;
 }
 
 export interface BoardView {

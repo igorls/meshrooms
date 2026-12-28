@@ -530,6 +530,7 @@ export class HtmlArtifactFrame {
     // Push theme changes live over the connected MessagePort without reloading the iframe.
     effect(() => {
       const theme = this.resolvedTheme();
+      this.themeStore?.appearance();
       const activeBridge = this.bridge;
       if (!activeBridge) return;
       const vars = readHostArtifactThemeVars(this.doc, theme);

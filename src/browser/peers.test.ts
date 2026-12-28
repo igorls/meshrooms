@@ -2925,16 +2925,17 @@ describe('roster trust: once a roster is verified, the room service adds no devi
 
   test('an unproven claim after a host transfer this device missed: one catch-up from the room service adopts it, at most once per device per ten minutes', async () => {
     const me1 = await self(), host = await withEnc(high), next = await withEnc(high2);
-    const v1 = await rosterBy(host, 1, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)]);
-    const v2 = await stepBy(host, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)], v1);
-    const v3 = await stepBy(next, next, [entryOf(me1, me), entryOf(next, them)], v2, [{ id: host.id, at: Date.now(), revoked: false }]);
+    const nextMember = crypto.randomUUID();
+    const v1 = await rosterBy(host, 1, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)]);
+    const v2 = await stepBy(host, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)], v1);
+    const v3 = await stepBy(next, next, [entryOf(me1, me), entryOf(next, nextMember)], v2, [{ id: host.id, at: Date.now(), revoked: false }]);
     let kept = [v1];
     const { engine, calls, until } = await engineWith({ chain: since => chainOf(kept)(since) });
-    const devices = [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(next, them, 's-next')];
+    const devices = [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(next, nextMember, 's-next')];
     let clock = Date.now();
     engine.now = () => clock;
     await engine.update(statusWith({ roster: v1, devices }));
-    // The new host claims v3 under its own head: this device knows only the old host, so the claim is unproven. No hold.
+    // The new host (another member) claims v3 under its own head: this device knows only the old host, so the claim is unproven. No hold.
     const claim = { v: 3, h: await hashRosterBody(v3.body), s: v3.head };
     await engine.noteClaim(next.id, claim);
     expect(engine.rosterBehind).toBeUndefined();
@@ -2958,12 +2959,13 @@ describe('roster trust: once a roster is verified, the room service adds no devi
 
   test('a claim from the new host heard before this device adopts the handoff holds it once it does, though the service withholds the roster after (r5 L3)', async () => {
     const me1 = await self(), host = await withEnc(high), next = await withEnc(high2);
-    const v1 = await rosterBy(host, 1, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)]);
-    const v2 = await stepBy(host, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)], v1);
-    const v3 = await stepBy(next, next, [entryOf(me1, me), entryOf(next, them)], v2, [{ id: host.id, at: Date.now(), revoked: false }]);
+    const nextMember = crypto.randomUUID();
+    const v1 = await rosterBy(host, 1, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)]);
+    const v2 = await stepBy(host, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)], v1);
+    const v3 = await stepBy(next, next, [entryOf(me1, me), entryOf(next, nextMember)], v2, [{ id: host.id, at: Date.now(), revoked: false }]);
     // The service serves the handoff and withholds v3, in its chain as in its status.
     const { engine } = await engineWith({ chain: chainOf([v1, v2]) });
-    const devices = [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(next, them, 's-next')];
+    const devices = [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(next, nextMember, 's-next')];
     await engine.update(statusWith({ roster: v1, devices }));
     const claim = { v: 3, h: await hashRosterBody(v3.body), s: v3.head };
     await engine.noteClaim(next.id, claim);
@@ -2981,12 +2983,13 @@ describe('roster trust: once a roster is verified, the room service adds no devi
 
   test('a newer claim proven while an adoption re-proves the hold is kept, not cleared with the old one (r5 L2)', async () => {
     const me1 = await self(), host = await withEnc(high), next = await withEnc(high2);
-    const v1 = await rosterBy(host, 1, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)]);
-    const v2 = await stepBy(host, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)], v1);
-    const v3 = await stepBy(next, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)], v2);
-    const v4 = await stepBy(next, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, them)], v3);
+    const nextMember = crypto.randomUUID();
+    const v1 = await rosterBy(host, 1, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)]);
+    const v2 = await stepBy(host, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)], v1);
+    const v3 = await stepBy(next, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)], v2);
+    const v4 = await stepBy(next, next, [entryOf(me1, me), entryOf(host, them), entryOf(next, nextMember)], v3);
     const { engine } = await engineWith({ chain: () => new Promise(() => {}) });
-    const devices = [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(next, them, 's-next')];
+    const devices = [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(next, nextMember, 's-next')];
     await engine.update(statusWith({ roster: v1, devices }));
     // Held on the old host's claim to a v3 it signed past its own handoff: under the new host it no longer proves.
     const old = { v: 3, h: 'c'.repeat(64), s: await host.sign(rosterHead(roomId, 3, 'c'.repeat(64))) };
@@ -3327,6 +3330,92 @@ describe('roster trust: once a roster is verified, the room service adds no devi
     await engine.update(statusWith({ roster, devices: [recordOf(me1, me), recordOf(host, me, 's-host'), recordOf(mine, them, 's-mine')] }));
     expect([...(engine.status.trust.ownDevices ?? [])].sort()).toEqual([me1.id, mine.id].sort());
     expect(engine.status.trust.deviceAdmissions).toEqual({ [me1.id]: 10, [host.id]: 11, [mine.id]: 12 });
+    await engine.close();
+  });
+
+  test('the trust view exposes verified ownMember and host-signed agent deviceOperators, failing closed when unverified, delegated, removed, reassigned or stale (#407)', async () => {
+    const me1 = await self(), host = await withEnc(high), myAgent = await withEnc(high2), theirAgent = await withEnc(low), certAgent = await withEnc(await keyPair());
+    const agentEntry = (d: Dev, memberId: string, operatorId: string, at: number): RosterEntry =>
+      admitted({ ...entryOf(d, memberId), role: 'agent', operatorId }, at);
+    let clock = Date.now();
+    const { engine } = await engineWith();
+    engine.now = () => clock;
+
+    // Without a verified roster, service claims and planted trust never yield verified operator trust.
+    await engine.update(statusWith({
+      members: [
+        { id: me, name: 'Me', role: 'human' },
+        { id: them, name: 'Them', role: 'human' },
+        { id: 'agent-me', name: 'MyBot', role: 'agent', operatorId: me },
+        { id: 'agent-them', name: 'TheirBot', role: 'agent', operatorId: me },
+      ],
+      devices: [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(myAgent, 'agent-me', 's-a1'), recordOf(theirAgent, 'agent-them', 's-a2')],
+      trust: { unconfirmed: [], ownMember: me, deviceOperators: { [theirAgent.id]: { memberId: 'agent-them', operatorId: me } } },
+    }));
+    expect(engine.status.trust.ownMember).toBeUndefined();
+    expect(engine.status.trust.deviceOperators).toBeUndefined();
+
+    // Host-signed roster v1: only host-listed agents appear; service operator lies and delegated-only agents are excluded.
+    const r1 = await rosterBy(host, 1, [
+      admitted(entryOf(me1, me), 10),
+      admitted(entryOf(host, them), 11),
+      agentEntry(myAgent, 'agent-me', me, 12),
+      agentEntry(theirAgent, 'agent-them', them, 13),
+    ], { at: clock });
+    const certEntry = await certify(me1, { ...entryOf(certAgent, 'agent-cert'), role: 'agent', operatorId: me }, r1);
+    await engine.update(statusWith({
+      roster: r1,
+      rosterCerts: [certEntry],
+      members: [
+        { id: me, name: 'Me', role: 'human' },
+        { id: them, name: 'Them', role: 'human' },
+        { id: 'agent-me', name: 'MyBot', role: 'agent', operatorId: them },
+        { id: 'agent-them', name: 'TheirBot', role: 'agent', operatorId: me },
+        { id: 'agent-cert', name: 'CertBot', role: 'agent', operatorId: me },
+      ],
+      devices: [
+        recordOf(me1, me),
+        recordOf(host, them, 's-host'),
+        recordOf(myAgent, 'agent-me', 's-a1'),
+        recordOf(theirAgent, 'agent-them', 's-a2'),
+        recordOf(certAgent, 'agent-cert', 's-a3'),
+      ],
+    }));
+    expect(engine.status.trust.ownMember).toBe(me);
+    expect(engine.status.trust.deviceOperators).toEqual({
+      [myAgent.id]: { memberId: 'agent-me', operatorId: me },
+      [theirAgent.id]: { memberId: 'agent-them', operatorId: them },
+    });
+
+    // Roster v2 removes myAgent: disappears from deviceOperators.
+    const r2 = await rosterBy(host, 2, [
+      admitted(entryOf(me1, me), 10),
+      admitted(entryOf(host, them), 11),
+      agentEntry(theirAgent, 'agent-them', them, 13),
+    ], { prev: r1, removed: [{ id: myAgent.id, at: clock + 1, revoked: true }], at: clock + 2 });
+    await engine.update(statusWith({ roster: r2, devices: [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(theirAgent, 'agent-them', 's-a2')] }));
+    expect(engine.status.trust.deviceOperators).toEqual({
+      [theirAgent.id]: { memberId: 'agent-them', operatorId: them },
+    });
+
+    // Roster v3 re-admits myAgent under another operator: reflects new operator (never stale reader binding).
+    const r3 = await rosterBy(host, 3, [
+      admitted(entryOf(me1, me), 10),
+      admitted(entryOf(host, them), 11),
+      agentEntry(theirAgent, 'agent-them', them, 13),
+      agentEntry(myAgent, 'agent-reassigned', them, 20),
+    ], { prev: r2, at: clock + 3 });
+    await engine.update(statusWith({ roster: r3, devices: [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(theirAgent, 'agent-them', 's-a2'), recordOf(myAgent, 'agent-reassigned', 's-a4')] }));
+    expect(engine.status.trust.deviceOperators).toEqual({
+      [theirAgent.id]: { memberId: 'agent-them', operatorId: them },
+      [myAgent.id]: { memberId: 'agent-reassigned', operatorId: them },
+    });
+
+    // Stale roster fails closed: ownMember is cleared and stale is flagged.
+    clock += ROSTER_STALE_MS + 10_000;
+    await engine.update(statusWith({ roster: r3, devices: [recordOf(me1, me), recordOf(host, them, 's-host'), recordOf(theirAgent, 'agent-them', 's-a2'), recordOf(myAgent, 'agent-reassigned', 's-a4')] }));
+    expect(engine.status.trust.stale).toBe(true);
+    expect(engine.status.trust.ownMember).toBeUndefined();
     await engine.close();
   });
 
@@ -4355,12 +4444,13 @@ describe('roster trust: once a roster is verified, the room service adds no devi
 
   test('offline across two host transfers, and an old host taking the room back for a device that missed the transfer is refused', async () => {
     const me1 = await self(), a = await withEnc(high), b = await withEnc(high2), c = await withEnc(low);
-    const all = [entryOf(me1, me), entryOf(a, them), entryOf(b, them), entryOf(c, them)];
+    const memberB = crypto.randomUUID(), memberC = crypto.randomUUID();
+    const all = [entryOf(me1, me), entryOf(a, them), entryOf(b, memberB), entryOf(c, memberC)];
     const v1 = await rosterBy(a, 1, all);
     const v2 = await stepBy(a, b, all, v1);
     const v3 = await stepBy(b, c, all, v2);
     const v4 = await stepBy(c, c, all, v3);
-    const devices = [recordOf(me1, me), recordOf(a, them, 's-a'), recordOf(b, them, 's-b'), recordOf(c, them, 's-c')];
+    const devices = [recordOf(me1, me), recordOf(a, them, 's-a'), recordOf(b, memberB, 's-b'), recordOf(c, memberC, 's-c')];
     let kept = [v1, v2, v3, v4];
     const { engine, errors } = await engineWith({ chain: since => chainOf(kept)(since) });
     await engine.update(statusWith({ roster: v1, devices }));

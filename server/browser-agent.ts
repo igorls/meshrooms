@@ -108,6 +108,7 @@ import {
   type PeerHealthState, type SyncRequest,
 } from '../src/browser/pacer';
 import { PeerHello, peerHelloKey } from '../src/browser/peer-hello';
+import { localPeerConnectionFor, registerLocalRunner } from './browser/local-peer';
 import {
   QuotaDrops,
   ReceiveQuota,
@@ -121,12 +122,13 @@ import {
   exportRawPublicKey, generateEncKeyPair, hashRosterBody, importEncPrivateJwk, parseHostPin, sealAgentState, verifyRelayEnvelopeSig,
   alteredLinkParameter, removedMemberOf, signEncBinding, signRoster, stripHostPinFromFragment, unsealAgentState, verifyEncBinding,
   type AgentKeySecret, type DecryptedRelayEnvelope, type RelayEnvelope, type RelayLane, type RemovedRosterEntry,
-  type DeviceCapability, type RosterBody, type RosterEntry, type RosterTransfer, type SignedRoster,
+  type DeviceCapability, type MemberAdk, type RosterBody, type RosterEntry, type RosterTransfer, type SignedRoster,
 } from '../src/browser/relay-crypto';
-import { rosterKnown, rosterUsable, signDelegatedEntry, signDeviceCapability, splitByCapability, verifyDeviceCapability, verifyRoster } from '../src/browser/roster-crypto';
+import { isValidMemberAdkShape, rosterKnown, rosterUsable, signDelegatedEntry, signDeviceCapability, splitByCapability, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from '../src/browser/roster-crypto';
 import { DEFAULT_HEARTBEAT_INTERVAL_MS, RelayClient, type RelayClientOptions, type SendPacketOptions } from '../src/browser/relay-client';
 import {
-  MAX_LOCAL_REMOVALS, NO_ROSTER_CLAIM, ROSTER_MAX_AHEAD_MS, UNPUBLISHED_NOTICE_AFTER, ROSTER_STALE_MS, ROSTER_UNPROVEN_CATCH_UP_MS, TrustedDevices, bindingHolds, compareToAnchor, isRosterClaim, judgeClaim, newlyRemoved, isMemberBinding, packetSender, rosterMemberView,
+  canDeviceFailoverHost, hasOtherFailoverHost, HOST_FAILOVER_ONLINE_DEBOUNCE_MS, isEligibleHostPublisher, isStaleRosterError,
+  MAX_LOCAL_REMOVALS, NO_ROSTER_CLAIM, roomSupportsHostFailover, ROSTER_MAX_AHEAD_MS, UNPUBLISHED_NOTICE_AFTER, ROSTER_STALE_MS, ROSTER_UNPROVEN_CATCH_UP_MS, TrustedDevices, bindingHolds, compareToAnchor, isRosterClaim, judgeClaim, newlyRemoved, isMemberBinding, packetSender, rosterMemberView,
   excludesEntry, exclusionsOf, isLocalRemoval, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim,
 } from '../src/browser/roster-trust';
 import { formerSigner, rosterSigner, verifiedPriorHosts, type VerifiedHostChain } from '../src/browser/roster-signer';
@@ -531,6 +533,8 @@ export type DeviceChannelStatus = {
   online: boolean;
   state: 'open' | 'connecting' | 'none';
   iceConnectionState?: string;
+  /** Connected in memory to a runner of this process (browser/local-peer.ts). */
+  inProcess?: true;
   lastGather?: {
     at: number;
     relay: boolean;
@@ -622,6 +626,8 @@ type Peer = {
   iceKey?: string; remoteUfrag?: string;
   /** True when this peer was created STUN-only (direct-first) while TURN servers are also configured. */
   directOnly?: boolean;
+  /** Connected in memory to a runner of this process (browser/local-peer.ts), not over WebRTC. */
+  inProcess?: true;
   /** Candidate/gathering errors observed during this peer's ICE gathering (credentials stripped). */
   gatherErrors: IceGatherError[];
   sent: Map<string, number>; queue?: SendQueue; resync: Resync;
@@ -653,7 +659,11 @@ const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value
 export function replaceFile(path: string, data: string | Uint8Array, rename: (from: string, to: string) => void = renameSync) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   writeFileSync(temporary, data, { mode: 0o600 });
-  try { whileBusy(() => rename(temporary, path)); } catch (error) { rmSync(temporary, { force: true }); throw error; }
+  try { whileBusy(() => rename(temporary, path)); } catch (error) {
+    // Best-effort retry on Windows AV contention so cleanup neither leaks .tmp files nor masks the rename error.
+    try { whileBusy(() => rmSync(temporary, { force: true }), 500); } catch { /* Never mask the rename error. */ }
+    throw error;
+  }
 }
 function writeJson(path: string, value: unknown) { replaceFile(path, JSON.stringify(value)); }
 export function readJson<T>(path: string, fallback: T, read: (p: string) => string = p => readFileSync(p, 'utf8'), platform = process.platform): T {
@@ -1241,7 +1251,7 @@ export function localRemovalsFor(dir: string, self: string): LocalRemoval[] {
  * RemovalsUnreadable when the record cannot be read.
  */
 export function removedHere(agent: { person: boolean; dir: string }, roster: SignedRoster | undefined, self: string): Exclusions {
-  return agent.person && roster?.body.host === self ? exclusionsOf(localRemovalsFor(agent.dir, self), self) : NO_EXCLUSIONS;
+  return agent.person && !!roster && isEligibleHostPublisher(roster.body, self) ? exclusionsOf(localRemovalsFor(agent.dir, self), self) : NO_EXCLUSIONS;
 }
 /** Kept in the room's folder by the device that made the room, before the room service answers: only it starts the room's first roster. */
 export const ROOM_CREATED_FILE = 'created.json';
@@ -1426,6 +1436,8 @@ type MemoryRoomState = {
   rosterMarked?: boolean;
   rosterHold?: Record<string, unknown>;
   rosterUnpublished?: SignedRoster[];
+  rosterPendingCas?: SignedRoster;
+  hostFailoverAdvertised?: string;
   operatorRequests?: OperatorRequestStoreState;
   listenCursor?: ListenCursor;
   activity?: Activity;
@@ -1456,6 +1468,12 @@ function emptyMemoryRoomState(): MemoryRoomState {
  * When constructed with `stateless` (from `MESHROOMS_AGENT_KEY`), all identity and room state stays strictly in memory
  * and nothing is created or written on local disk.
  */
+/**
+ * How long listenMessages keeps a parsed messages.json it has seen unchanged before reading it again anyway: a cheap guard
+ * against a change its mark could miss (two writes of the same size within the clock's resolution).
+ */
+export const LISTEN_REREAD_MS = 30_000;
+
 export class BrowserAgent {
   readonly agentHome: string;
   readonly dir: string;
@@ -2191,6 +2209,27 @@ export class BrowserAgent {
     if (queue.length) writeJson(this.path('roster-unpublished.json'), queue);
     else rmSync(this.path('roster-unpublished.json'), { force: true });
   }
+  /** Single persisted multi-device CAS roster candidate (`roster-pending-cas.json`), kept without adopting until server confirms. */
+  rosterPendingCas(): SignedRoster | undefined {
+    const raw = this.mem ? this.mem.rosterPendingCas : readJsonStrict<unknown>(this.path('roster-pending-cas.json'), undefined);
+    if (raw === undefined) return undefined;
+    if (!isSignedRosterShape(raw, this.roomId)) throw new Error("Corrupt roster-pending-cas.json: expected one of this room's rosters.");
+    return raw as SignedRoster;
+  }
+  recordRosterPendingCas(roster: SignedRoster | undefined) {
+    if (this.mem) { this.mem.rosterPendingCas = roster; return; }
+    if (roster) writeJson(this.path('roster-pending-cas.json'), roster);
+    else rmSync(this.path('roster-pending-cas.json'), { force: true });
+  }
+  /** Last encryption key (`enc|encVersion`) for which this room advertised `hostFailover: true`, avoiding per-command profile writes on legacy v2 servers. */
+  hostFailoverAdvertised(): string | undefined {
+    const raw = this.mem ? this.mem.hostFailoverAdvertised : readJson<unknown>(this.path('host-failover-advertised.json'), undefined);
+    return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+  }
+  recordHostFailoverAdvertised(capKey: string) {
+    if (this.mem) { this.mem.hostFailoverAdvertised = capKey; return; }
+    try { writeJson(this.path('host-failover-advertised.json'), capKey); } catch { /* best effort */ }
+  }
   /** Assembles locally held signed room state into the Layer 1 `AuditRoomInput` shape. */
   auditInput(opts?: {
     selfDeviceId?: string;
@@ -2340,7 +2379,7 @@ export class BrowserAgent {
    * its current transcript reader for a synchronous policy check. Only materialize that
    * history if the rule asks for it. Ordinary callers still get an eager snapshot.
    */
-  view(readMessages?: () => Stored[]) {
+  view(readMessages?: () => Stored[], memo = false) {
     const { memberId, members } = this.members();
     const self = this.person ? 'human' as const : 'agent' as const;
     const participants: Participant[] = members.map(m => ({ id: m.id, name: m.name, role: m.id === memberId ? self : m.role ?? 'human',
@@ -2350,9 +2389,40 @@ export class BrowserAgent {
     const room = { memberId, participants, floor: settings.floor, ...(settings.agentLoopGuard ? { agentLoopGuard: settings.agentLoopGuard } : {}), agentAssignmentsWake: !!settings.agentAssignmentsWake, historyForNewcomers: !!settings.historyForNewcomers, claims: settings.claims ?? [], tasks: boardTasks(ops), boardRevision: this.boardCursor(ops) };
     if (!readMessages) return { ...room, messages: this.viewMessages(this.messages(), participants) };
     let messages: Message[] | undefined;
-    const load = () => this.viewMessages(readMessages(), participants);
+    // Not for a stateless agent: its in-memory transcript can change without becoming a new array.
+    const load = () => memo && !this.mem ? this.memoViewMessages(readMessages(), participants) : this.viewMessages(readMessages(), participants);
     return { ...room, get messages() { return messages ??= load(); } };
   }
+  /**
+   * messages.json as parsed, kept while the file stays the same (its size, modification time and file id), for the
+   * read-only checks `listen` and the watcher repeat every half second (listenPlan, listenSnapshot, peekWork): a large
+   * room's history is otherwise parsed again each time. Read again at least every LISTEN_REREAD_MS all the same. Only
+   * for code that never changes what it is given; everything else calls messages(), which reads afresh.
+   */
+  listenMessages(): Stored[] {
+    if (this.mem) return this.mem.messages;
+    let mark = '';
+    try { const found = statSync(this.path('messages.json')); mark = `${found.mtimeMs}:${found.size}:${found.ino}`; } catch { /* None yet. */ }
+    const now = Date.now(), held = this.listenRead;
+    if (held && held.mark === mark && now - held.at < LISTEN_REREAD_MS) return held.stored;
+    // Marked before reading: a file replaced in between reads as the newer one, and the next check sees its mark and reads it again.
+    const stored = this.messages();
+    this.listenRead = { mark, at: now, stored };
+    return stored;
+  }
+  private listenRead?: { mark: string; at: number; stored: Stored[] };
+  /**
+   * viewMessages for the same stored array (listenMessages hands back the one it holds) and the same members: what was
+   * built last time. Building it for every message of a large room is most of what a listen check costs.
+   */
+  private memoViewMessages(stored: Stored[], participants: Participant[]): Message[] {
+    const key = JSON.stringify(participants), held = this.shownMemo;
+    if (held && held.stored === stored && held.key === key) return held.messages;
+    const messages = this.viewMessages(stored, participants);
+    this.shownMemo = { stored, key, messages };
+    return messages;
+  }
+  private shownMemo?: { stored: Stored[]; key: string; messages: Message[] };
   private viewMessages(stored: Stored[], participants: Participant[]): Message[] {
     const canonicalKeys = canonicalMessageKeys(stored);
     // An id more than one stored message has: each of them also carries its `<deviceId>:<id>` (messageKey), which names it alone.
@@ -2615,6 +2685,10 @@ export const roomClosedAnswer = (error: unknown) => (error as { status?: unknown
  * request that times out (10 s) plus some signalling, so this is well above that.
  */
 export const RUNNER_STALE_MS = 30_000;
+/** How often a file the runner saves every pass is written though unchanged (runBridge `keep`). */
+export const KEPT_REFRESH_MS = 30_000;
+/** The same for settings.json, whose `checkedAt` `doctor` reads as live only within 30 s (agent-cli `floorLive`). */
+export const SETTINGS_REFRESH_MS = 5_000;
 /**
  * After a host pause or a timed-out poll, lobby requests use a new connection for this long (`keepalive: false`).
  * One fresh request is not enough: the dead keep-alive socket stays in the pool, and the request after the fresh
@@ -2626,8 +2700,10 @@ export const LOBBY_FRESH_MS = 6 * 60_000;
  * lobby's 25 s presence window and recovers quickly once the lobby answers again.
  */
 export const STALL_POLL_BACKOFF_MAX_MS = 10_000;
+/** How often the runner's background ticker updates runner-alive.json and checks session/activity state. */
+export const RUNNER_HEARTBEAT_MS = 1_000;
 /** After this long without a new proof of life, a proof naming a process that no longer exists is not worth waiting out. */
-const RUNNER_GONE_MS = 5_000;
+export const RUNNER_GONE_MS = 5_000;
 const processGone = (pid: unknown) => {
   if (!Number.isSafeInteger(pid) || (pid as number) <= 1) return false;
   try { process.kill(pid as number, 0); return false; } catch (error) { return (error as { code?: string }).code === 'ESRCH'; }
@@ -2646,7 +2722,7 @@ export function runnerTrouble(agent: BrowserAgent, since: number, now = Date.now
   if (staleAge > RUNNER_STALE_MS) return 'stopped';
   // Only a proof from since onwards names the runner to check: an older one is the runner this one replaced, whose
   // process is gone by design while the new one starts up (bun, the version check) before its first proof.
-  if (at >= floor && staleAge > RUNNER_GONE_MS && processGone(proof?.pid)) return 'stopped';
+  if (at >= floor && staleAge > LISTEN_TIMING.runnerGoneMs && processGone(proof?.pid)) return 'stopped';
   return runnerStuck(proof, now, floor, pausedBetween) ? 'stuck' : undefined;
 }
 /** Whether the runner a command waited on since `since` stopped, or its loop is stuck (see runnerTrouble). */
@@ -2949,6 +3025,19 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     vfsOpenBackoffBaseMs?: number;
     /** Bounded shutdown deadline for `BridgeVfsRuntime.close()` in `retireAll` (default 5,000 ms; F4). */
     vfsCloseDeadlineMs?: number;
+    /**
+     * A turn to open the VFS runtime, for runners that share one process (hosted by the daemon): opening a large room
+     * store decrypts every entry, and one thread opening many at once makes each take as long as all of them. Returns
+     * the release when this runner may open now; undefined while another opens, and the next pass asks again (the
+     * pass's vfs step doesn't wait for it, so a wait for a turn is never taken for a step that never finishes).
+     */
+    vfsOpenTurn?: () => (() => void) | undefined;
+    /**
+     * Whether this runner connects in memory to the runners of this process that share its room (browser/local-peer.ts),
+     * instead of over WebRTC: the daemon turns it on for the runners it hosts. Off by default: a runner process of its
+     * own has no other runner to reach, and tests that run two runners in one process test WebRTC between them.
+     */
+    localPeers?: boolean;
     vfsRelayBudget?: VfsRelayBudget;
     vfsSyncTracker?: VfsSyncTracker;
     onVfsTransportReady?: (transport: BridgeVfsTransport) => void;
@@ -2968,9 +3057,21 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     deniedExitMs?: number;
     /** Optional override for Curator role lease renewal interval (defaults to `ROLE_LEASE_TTL_MS * ROLE_LEASE_RENEW_RATIO`). */
     roleLeaseRenewMs?: number;
+    /** Optional override for how often unchanged settings.json is refreshed on disk (default SETTINGS_REFRESH_MS). */
+    settingsRefreshMs?: number;
+    /** Optional override for how often `sessionGone` is probed (default SESSION_PROBE_MS). */
+    sessionProbeMs?: number;
+    /** Optional override for how long a new peer offer polls each pass (default CONNECTING_POLL_MS). */
+    connectingPollMs?: number;
+    /** Optional override for the runner's heartbeat ticker interval (default RUNNER_HEARTBEAT_MS). */
+    heartbeatMs?: number;
   } = {}) {
   const deadlines: PassDeadlines = { ...PASS_DEADLINES, ...options.deadlines }, pause = options.pause ?? ((ms: number) => Bun.sleep(ms));
   const now = options.now ?? (() => Date.now()), gatherMs = options.gatherMs ?? 1500;
+  const settingsRefreshMs = options.settingsRefreshMs ?? SETTINGS_REFRESH_MS;
+  const sessionProbeMs = options.sessionProbeMs ?? SESSION_PROBE_MS;
+  const connectingPollMs = options.connectingPollMs ?? CONNECTING_POLL_MS;
+  const heartbeatMs = options.heartbeatMs ?? RUNNER_HEARTBEAT_MS;
   const vfsEnabled = !agent.stateless && (
     options.vfs !== undefined
       ? options.vfsEnabled !== false
@@ -3148,6 +3249,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let unpublished: SignedRoster[] = [];
   let unpublishedTries = 0;
   let unpublishedLost = false;
+  let pendingCas: SignedRoster | undefined;
+  let pendingCasLost = false;
+  let pendingCasStaleAt = 0;
+  let failoverWait: { version: number; since: number } | undefined;
+  let hostFailoverAskedFor: string | undefined;
   // The newest roster this bridge verified for the room is where verification resumes after a restart: nothing older,
   // and nothing else under the same version, is taken from the room service again.
   {
@@ -3162,6 +3268,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     try { unpublished = agent.rosterUnpublished(); } catch (error) {
       unpublishedLost = true;
       log(`saved unsent rosters unreadable, so this bridge signs no roster: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try { pendingCas = agent.rosterPendingCas(); } catch (error) {
+      pendingCasLost = true;
+      log(`saved pending CAS roster unreadable, so this bridge signs no multi-device roster: ${error instanceof Error ? error.message : String(error)}`);
     }
     const unkept = unpublished.filter(step => !history.some(r => r.body.version === step.body.version));
     if (unkept.length) history = [...history, ...unkept].sort((a, b) => a.body.version - b.body.version);
@@ -3286,6 +3396,15 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   /** When the runner next asks the room service which bridge is current (BRIDGE_CURRENT_FILE). */
   let bridgeCheckAt = 0;
   let openingVfsRuntime: Promise<void> | undefined;
+  /**
+   * Set as the runner ends (retireAll). Work it gave up on can still finish afterwards (a step that never finished keeps
+   * running): what such work opens then is closed at once, not kept. A runner process ended there anyway; a runner the
+   * daemon hosts shares the daemon's process, and an open room store would hold the folder's VFS lock (it names the
+   * daemon's pid, alive) from every runner after it, or a relay client would serve a device that has a runner again.
+   */
+  let ended = false;
+  /** While this runner runs, the runners of this process that share its room connect to it in memory (localPeers). */
+  const unregisterLocal = options.localPeers ? registerLocalRunner(agent.roomId, identity.id, session, () => !ended) : () => {};
   /** Stops a person device's VFS_CHANGED_FILE marks (set while its runtime is open). */
   let unwatchVfsChanges: (() => void) | undefined;
   let vfsOpenFailures = 0;
@@ -3611,7 +3730,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (lease && localUntil !== undefined) nextLocal.curator = localUntil; else delete nextLocal.curator;
         if (Object.keys(nextLocal).length) rules.roleLeaseLocalUntil = nextLocal; else delete rules.roleLeaseLocalUntil;
         if (serverClockOffsetMs !== undefined) rules.serverClockOffsetMs = serverClockOffsetMs;
-        keep('settings.json', rules);
+        keepRules(rules);
       }
     };
     if (!eligible) {
@@ -3780,16 +3899,22 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    * device claims, forked, or offered a newer roster dated past this computer's clock (rosterAhead). Held, it sends nothing on any transport, opens no connection, grants no document key and
    * takes nothing new from other devices. The roster's host never is.
    */
-  const rosterHeld = (): boolean => (!!rosterAnchor && rosterAnchor.body.host !== identity.id && (rosterStale() || !!rosterBehind || !!rosterFork || !!rosterAhead))
-    || removalsUnreadable !== undefined || pastHistory !== undefined;
+  const rosterHeld = (): boolean => (!!rosterAnchor && (
+    (rosterAnchor.body.host !== identity.id && rosterStale())
+    || !!rosterBehind || !!rosterFork || !!rosterAhead
+  )) || removalsUnreadable !== undefined || pastHistory !== undefined;
   /**
    * Whether this bridge authors nothing now (src/browser/peers.ts authorHeld): held, or its kept rosters lost with none
    * verified since. What it would sign could follow a device list the host already replaced: its outbox waits, unsigned.
-   * One case is not: the roster's own host held only because its removals cannot be read (a host is held by nothing else
-   * but being past the service's history). Its roster is its own, so it signs as on the roster base, and nothing leaves
-   * while it is held. Past the service's history (a host change in particular) it signs nothing.
+   * One case is not: the roster's own host held only because its removals cannot be read. Its roster is its own, so it
+   * signs as on the roster base, and nothing leaves while it is held. Past the service's history, behind a proven
+   * failover/handoff claim, forked, or ahead, it signs nothing.
    */
-  const authorHeld = (): boolean => (rosterHeld() && !(rosterAnchor?.body.host === identity.id && pastHistory === undefined)) || (lostAnchor && !verifiedRoster);
+  const authorHeld = (): boolean => (rosterHeld() && !(
+    rosterAnchor?.body.host === identity.id
+    && pastHistory === undefined
+    && !rosterBehind && !rosterFork && !rosterAhead
+  )) || (lostAnchor && !verifiedRoster);
   /**
    * Every channel to another device sends only while the room is not held (rosterHeld), whatever sends on it (messages,
    * tasks, reactions, decisions, retractions, documents, operator packets, activity): held, a send throws, so what is
@@ -3801,7 +3926,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     return channel;
   };
   /** The hold that also closes connections: stale, forked, or behind with a catch-up that failed. */
-  const rosterHeldHard = (): boolean => rosterHeld() && (rosterStale() || !!rosterFork || !!rosterBehind?.failed || pastHistory !== undefined);
+  const rosterHeldHard = (): boolean => rosterHeld() && (
+    (rosterAnchor?.body.host !== identity.id && rosterStale())
+    || !!rosterFork || !!rosterBehind?.failed || pastHistory !== undefined
+  );
   /** The version, body hash, head and recent transfer statements of `roster`, for the relay envelopes this bridge signs. */
   const rosterStamp = (roster: SignedRoster): { rosterVersion: number; rosterHash?: string; rosterHead?: string; rosterTransfers?: RosterTransfer[] } => {
     const hash = rosterHashes.get(roster);
@@ -4347,7 +4475,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   // Whether the agent's live session ended is looked at every few seconds, and what was found is announced until the next look.
   let sessionGoneAt: number | undefined, sessionProbedAt = -Infinity;
   const probeSession = (t: number) => {
-    if (!options.sessionGone || t - sessionProbedAt < SESSION_PROBE_MS) return;
+    if (!options.sessionGone || t - sessionProbedAt < sessionProbeMs) return;
     sessionProbedAt = t;
     try { sessionGoneAt = options.sessionGone(); } catch (error) { log(`session check: ${error instanceof Error ? error.message : String(error)}`); }
   };
@@ -4443,6 +4571,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             online: !!d.session,
             state,
             ...(peer?.pc.iceConnectionState ? { iceConnectionState: peer.pc.iceConnectionState } : {}),
+            ...(peer?.inProcess ? { inProcess: true as const } : {}),
             ...(gather ? { lastGather: gather } : {}),
           };
         });
@@ -4509,7 +4638,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     prove();
     probeSession(t);
     activity.tick();
-  }, 1000);
+  }, heartbeatMs);
 
   const flush = () => {
     if (rosterHeld()) return;
@@ -6346,7 +6475,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       historyInFlight.delete(id);
       healthOf(peer);
       syncedAt ??= Date.now();
-      log(`channel open to ${id.slice(0, 8)}`);
+      log(`channel open to ${id.slice(0, 8)}${peer.inProcess ? ' (in this process)' : ''}`);
       sendState(id, peer);
       sendHistoryHave(id, peer);
       if (vfsEngine) {
@@ -6442,10 +6571,13 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const expanded = expandIceServers(iceServers);
     const useTurn = needsTurnFor(device.id, remoteSdp);
     const peerServers = useTurn ? expanded : expanded.filter(s => !isTurnUrl(s.urls));
-    const pc = makePc({ iceServers: peerServers, ...policy() });
+    // A device whose runner runs in this process (or a local offer from one): connected in memory, not over WebRTC.
+    const local = options.localPeers ? localPeerConnectionFor({ room: agent.roomId, device: device.id, session: device.session, remoteSdp }) : undefined;
+    const pc = local ? local as unknown as RTCPeerConnection : makePc({ iceServers: peerServers, ...policy() });
     const peer: Peer = {
       pc, session: device.session!, started: now(), iceKey,
-      directOnly: !useTurn && hasTurnServers(iceServers),
+      ...(local ? { inProcess: true as const } : {}),
+      directOnly: !local && !useTurn && hasTurnServers(iceServers),
       gatherErrors: [],
       sent: new Map(), resync: new Resync(),
     };
@@ -6582,6 +6714,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   };
   /** Every peer, as the room closes or runner stops; waits for the closes at most `deadlines.close`. */
   const retireAll = async () => {
+    ended = true;
+    unregisterLocal();
     if (!agent.person && heldCuratorLease) {
       heldCuratorLease = null;
       nextCuratorRenewAt = 0;
@@ -6615,6 +6749,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     canvasPeerFullBackoff.clear();
     if (relayClient) { relayClient.stop(); relayClient = undefined; }
     await within(Promise.allSettled([...peers].map(([id, peer]) => retire(id, peer))), deadlines.close);
+    if (openingVfsRuntime) {
+      const opening = openingVfsRuntime;
+      if (!await within(opening, vfsCloseDeadlineMs)) {
+        log(`vfs open did not finish within ${Math.round(vfsCloseDeadlineMs / 100) / 10} s; continuing shutdown`);
+      }
+    }
     if (ownedVfsRuntime) {
       const rt = ownedVfsRuntime;
       ownedVfsRuntime = undefined;
@@ -6677,7 +6817,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (peers.get(id) === peer && !isClosed()) log(`gathering for ${id.slice(0, 8)} failed after its description was sent: ${error instanceof Error ? error.message : String(error)}`);
       });
     } finally { (watching as { unSubscribe?: () => void } | undefined)?.unSubscribe?.(); }
-    if (complete && gatherMs > 0) await new Promise(r => setTimeout(r, gatherMs)); // werift gathers host/srflx candidates quickly.
+    if (complete && gatherMs > 0 && !peer.inProcess) await new Promise(r => setTimeout(r, gatherMs)); // werift gathers host/srflx candidates quickly.
     if (peers.get(id) !== peer || isClosed()) return;
     const local = peer.pc.localDescription;
     if (!local) throw new Error(`no local description for ${id.slice(0, 8)} within ${gatherDeadlineMs / 1000} s`);
@@ -6773,13 +6913,17 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   /** Opens the runner-owned persistent `BridgeVfsRuntime` once admission (`memberId`) is known. */
   const ensureVfsRuntime = async (next: RoomStatus) => {
     // F4: Stateless runners have no reachable filesystem IPC outbox and must not open a VFS runtime.
-    if (vfsEngine || !vfsEnabled || agent.stateless || !agent.dir || !next.memberId) return;
+    if (ended || vfsEngine || !vfsEnabled || agent.stateless || !agent.dir || !next.memberId) return;
     // Its member does not have the room's workspace (src/browser/roster-workspace.ts): no engine, judged from the roster
     // this device verified (none yet, while it holds one to verify or a host pin waiting for one: wait).
     if (!workspaceGate(workspaceRoster(), !unanchored(), identity.id)) return;
-    if (openingVfsRuntime) { await openingVfsRuntime; return; }
+    // Sharing a process: an open under way is not waited on by the pass, nor is a turn (see vfsOpenTurn).
+    if (openingVfsRuntime) { if (!options.vfsOpenTurn) await openingVfsRuntime; return; }
     if (now() < vfsNextOpenAttemptAt) return;
+    const release = options.vfsOpenTurn ? options.vfsOpenTurn() : () => {};
+    if (!release) return;
     openingVfsRuntime = (async () => {
+      const openStarted = performance.now();
       try {
         const encPrivateKey = await agent.encPrivateKey();
         // From the roster this bridge holds the room under when there is one (rosterAnchor: one from before capabilities
@@ -6813,6 +6957,13 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           now,
           ...options.vfsOptions,
         });
+        if (ended) {
+          // The runner ended while this opened: closed, so its lock is not held past the runner.
+          await within(rt.close().catch(() => {}), vfsCloseDeadlineMs);
+          return;
+        }
+        const openSeconds = (performance.now() - openStarted) / 1000;
+        if (openSeconds >= 5) log(`vfs: opened the room store in ${Math.round(openSeconds)} s`);
         ownedVfsRuntime = rt;
         vfsEngine = rt.engine;
         vfsEngine.noteRosterStanding?.(trust.anchored && !trust.has(identity.id));
@@ -6859,9 +7010,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         scheduleVfsOutboxDrain();
       } finally {
         openingVfsRuntime = undefined;
+        release();
       }
     })();
-    await openingVfsRuntime;
+    if (!options.vfsOpenTurn) await openingVfsRuntime;
   };
   /**
    * Host-side automatic Epoch 1 bootstrap, revocation rotation, and admitted-human key grants:
@@ -7426,14 +7578,28 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   const failing = new Map<string, number>();
   /** The room's rules as the room service last gave them, kept in memory so each status rewrites them. */
   let rules: RoomRules | undefined;
-  const keep = (file: string, value: unknown) => {
+  /**
+   * What each file was last saved with (`same`: its content, less what changes every save) and when. Every pass saves
+   * these, and in a daemon hosting the runners every room's passes share one thread, where an unchanged file rewritten
+   * (written whole, then renamed over the old one) was most of its work. So one unchanged since it was saved isn't
+   * written again until `refreshMs` has passed: in case something else rewrote it, and for what does change every save.
+   */
+  const kept = new Map<string, { same: string; at: number }>();
+  const keep = (file: string, value: unknown, same = JSON.stringify(value), refreshMs = KEPT_REFRESH_MS) => {
     if (agent.stateless || !agent.dir) return;
-    try { writeJson(join(agent.dir, file), value); failing.delete(file); }
+    const last = kept.get(file), at = Date.now();
+    if (last && last.same === same && at - last.at >= 0 && at - last.at < refreshMs) return;
+    try { writeJson(join(agent.dir, file), value); failing.delete(file); kept.set(file, { same, at }); }
     catch (error) {
       if (Date.now() - (failing.get(file) ?? 0) < 60_000) return;
       failing.set(file, Date.now());
       log(`${file}: ${error instanceof Error ? error.message : String(error)} (keeping the last saved copy)`);
     }
+  };
+  /** settings.json: `checkedAt` changes every pass, so it is left out of the comparison and kept fresh by the refresh. */
+  const keepRules = (value: RoomRules) => {
+    const { checkedAt: _checkedAt, ...rest } = value;
+    keep('settings.json', value, JSON.stringify(rest), settingsRefreshMs);
   };
   let pruned = 0;
   /**
@@ -7611,6 +7777,13 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     highestRosterVersion = Math.max(highestRosterVersion, adopted.roster.body.version);
     pinnedHost = adopted.host;
     rosterUnlisted = false;
+    failoverWait = undefined;
+    if (pendingCas && adopted.roster.body.version >= pendingCas.body.version) {
+      pendingCas = undefined;
+      pendingCasStaleAt = 0;
+      unpublishedTries = 0;
+      try { agent.recordRosterPendingCas(undefined); } catch { /* Best-effort cleanup after adoption. */ }
+    }
     // Caught up (or brought back by a link): no longer waiting for a link from the host.
     pastHistory = undefined;
     if (!agent.stateless && agent.dir) { try { rmSync(join(agent.dir, RELINK_FILE), { force: true }); rmSync(join(agent.dir, HOST_CHANGED_FILE), { force: true }); } catch { /* Said again next pass if still so. */ } }
@@ -7752,6 +7925,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       return undefined;
     }
     keepUnpublished([]);
+    pendingCas = undefined;
+    pendingCasStaleAt = 0;
+    failoverWait = undefined;
+    try { agent.recordRosterPendingCas(undefined); } catch { /* Best-effort cleanup on reanchor. */ }
     try { agent.replaceRosterHistory(incoming, past.host); } catch (error) { log(`re-anchor: ${error instanceof Error ? error.message : String(error)}`); return undefined; }
     drop(RELINK_FILE);
     drop(HOST_CHANGED_FILE);
@@ -7855,10 +8032,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     await refreshTrust(next);
     if (rosterBehind && !rosterBehind.running) void catchUpToClaim();
     if (rosterStale()) trustNotice(`roster-stale:${rosterAnchor!.body.version}`, `room roster version ${rosterAnchor!.body.version} has not been renewed by the room's host for over ${Math.round(ROSTER_STALE_MS / 86_400_000)} days: this bridge sends nothing, opens no connection, grants no document keys and takes nothing new from other devices until a newer roster verifies (messages wait in the outbox); check this computer's connection, and if it lasts, the room's host device may be offline`);
-    // A removal this host asked for that the service ignores: its rosters leave the device out regardless (F7).
+    // A removal this host (or failover-eligible host device) asked for that the service ignores: its rosters leave the device out regardless (F7).
     // During an upgrade (a roster from before capabilities held) too: a removal only takes devices out.
     let removals: LocalRemoval[] = [];
-    if (agent.person && rosterAnchor?.body.host === identity.id) {
+    if (agent.person && rosterAnchor && isEligibleHostPublisher(rosterAnchor.body, identity.id)) {
       try { removals = localRemovalsFor(agent.dir, identity.id); } catch (error) { if (!(error instanceof RemovalsUnreadable)) throw error; removalsUnreadable = error.message; }
     }
     for (const r of removals) {
@@ -7866,26 +8043,35 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     }
     // 2. Publish this device's ECDH key binding if missing or rotated on a relay-capable coordinator.
     const selfDev = next.devices?.find(d => d.id === identity.id);
-    // The capability statement goes with it (src/browser/relay-crypto.ts, DeviceCapability); a service that does not keep
-    // it is asked again once a minute.
+    // The capability statement goes with it (src/browser/relay-crypto.ts, DeviceCapability); also advertise
+    // `hostFailover: true` once per key so rooms can engage multi-device host failover without looping against old servers.
     const keyShown = !!selfDev?.enc && selfDev.enc === identity.encPublicKey && selfDev.encVersion === identity.encVersion;
-    if ((next.relayUrl || next.roster) && next.memberId && selfDev && (!keyShown || !await agent.capabilityShown(selfDev)) && now() - lastEncPublishAt >= (keyShown ? 60_000 : 5_000)) {
+    const capKey = `${identity.encPublicKey}|${identity.encVersion}`;
+    const capShown = keyShown && await agent.capabilityShown(selfDev);
+    const needsFailoverFlag = capShown && selfDev?.hostFailover !== true && hostFailoverAskedFor !== capKey;
+    if ((next.relayUrl || next.roster) && next.memberId && selfDev && (!capShown || needsFailoverFlag) && now() - lastEncPublishAt >= (keyShown && !needsFailoverFlag ? 60_000 : 5_000)) {
       lastEncPublishAt = now();
       try {
-        await agent.command('profile', await agent.encBinding());
+        await agent.command('profile', { ...(await agent.encBinding()), hostFailover: true });
+        hostFailoverAskedFor = capKey;
       } catch (error) {
         log(`enc publish: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     // 2b. A person device certifies the admissions it made (LOCAL_AGENTS_FILE, LOCAL_ADMISSIONS_FILE).
     if (agent.person && next.memberId && verifiedRoster) await certifyLocalAdmissions(next);
-    // A setting or share asked for on this device's page is for the roster's host to sign: another host's roster drops it.
-    if (agent.person && rosterAnchor && rosterAnchor.body.host !== identity.id) {
+    const removedIds = new Set(removals.map(r => r.id));
+    const canFailoverHere = !!rosterAnchor
+      && Boolean(canDeviceFailoverHost(rosterAnchor.body, identity.id))
+      && roomSupportsHostFailover(next, identity.id, { removedIds });
+    // A setting or share asked for on this device's page is for the roster's host (or failover-ready host device) to sign.
+    if (agent.person && rosterAnchor && rosterAnchor.body.host !== identity.id && !canFailoverHere) {
       wantedHistory(agent.dir, rosterAnchor, false);
       wantedShares(agent.dir, rosterAnchor, false);
     }
-    // 3. When this device is a host device, sign a host-signed monotonic SignedRoster on changes and adopt it at once (the
-    // host is the authority for its own chain), then deliver the ones the room service has not taken yet, in order.
+    // 3. When this device is an eligible host device, sign a host-signed monotonic SignedRoster on changes.
+    // Single-host / legacy rooms adopt immediately and deliver in order; multi-device failover rooms publish via
+    // CAS-first (`pendingCas`) so concurrent `409 stale-roster` races converge without local forks or ping-pong.
     if (agent.person && next.memberId && now() - lastRosterPublishAt >= 2_000) {
       // What the service serves, if it shows it holds one of them (holdsStep), and every roster before that, it has.
       for (let i = unpublished.length - 1; next.roster && i >= 0; i--) {
@@ -7895,88 +8081,172 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
       // One kept before a restart and not adopted yet is adopted now, never signed again.
       for (const step of unpublished) if (rosterAnchor && step.body.version === rosterAnchor.body.version + 1) await adoptOwn(step, next);
-      // Whether this bridge hosts: from the roster it verified (one from before capabilities included), never the
-      // service's word; only without one, the service's.
-      const hosting = rosterAnchor ? rosterAnchor.body.host === identity.id : next.ownerId === next.memberId;
-      if (hosting && selfDev?.enc && selfDev.encVersion && selfDev.encSig) {
-        // Who hosts comes from the roster this bridge holds, never from the service: a roster another device hosts is
-        // that device's to renew, whatever the service says of who owns the room or which devices are in it (a handoff
-        // that host signs is what moves it). Without a roster, only a bridge the room's pin names starts one, never one
-        // whose kept roster it lost, and only in a room whose service serves none (one this bridge could not verify included).
-        // The roster it builds on is the newest it verified, a roster from before capabilities included.
-        // Waiting for a room link (RELINK_FILE), the host signs nothing: the roster it holds is behind one it signed itself
-        // and no longer keeps, so a roster built on it would fork its own chain and trust again whom it removed since,
-        // and adopting it would end the hold. Its operator opening a room link of its own (reanchor) ends it.
-        const canPublish = removalsUnreadable === undefined && pastHistory !== 'relink' && (rosterAnchor ? rosterAnchor.body.host === identity.id
-          : !next.roster && !lostAnchor && !rosterUnlisted && (!pinnedHost || identity.id.startsWith(pinnedHost)) && roomCreatedHere(agent.dir));
-        if (canPublish && (unpublishedLost || unpublished.length >= MAX_ROSTER_HISTORY)) {
-          trustNotice(`roster-unsent-full:${unpublished.length}`, unpublishedLost
-            ? 'this bridge signs no room roster: the rosters it signed that the room service has not taken yet cannot be read, so it cannot tell which versions it signed'
-            : `the room service has not taken the last ${unpublished.length} rosters this bridge signed as the room's host: the other members have not received those changes, and this bridge signs no more until the service takes them`);
-        } else if (canPublish) {
-          // A device this bridge trusts by a certificate keeps the member the certificate gives it; one admitted from the
-          // app's page comes in only as the member it was admitted as, and not after a removal the admission predates.
-          if (rosterAnchor) settleLocalAdmissions(agent.dir, rosterAnchor, next);
-          const anchor = rosterAnchor;
-          // The rosters this bridge keeps bound the service's join times when the roster before carries none (the
-          // upgrade: stampAdmissions). Read strictly: a kept history that cannot be read signs no such roster, rather
-          // than the service's times unbounded from below. A roster before that carries times needs none of them.
-          let keptRosters: SignedRoster[] | undefined;
-          try { keptRosters = agent.rosterHistory({ strict: true }); } catch { keptRosters = undefined; }
-          const takesServiceTimes = !!anchor && !anchor.body.devices.some(d => d.admittedAt !== undefined);
-          if (!keptRosters && takesServiceTimes) {
-            trustNotice('roster-upgrade-history-unreadable', 'this bridge signs no room roster: the rosters it keeps cannot be read, and its next roster would take the room service\'s join times, which they bound');
-          }
-          // While a roster waits for delivery, none is signed only to renew it: a renewal only refreshes the date.
-          // While one waits, only a membership change is signed (not a renewal, not a new encryption key).
-          const built = !keptRosters && takesServiceTimes ? undefined : await buildNextHostRoster(next, identity.id, anchor, v => agent.sign(v), now(), unpublished.length ? Infinity : ROSTER_REFRESH_MS, d => {
-            const known = trust.get(d.id);
-            if (known) return known.sign === d.publicKey ? { memberId: known.memberId, role: known.role, ...(known.operatorId ? { operatorId: known.operatorId } : {}) } : false;
-            return localAdmissionBinding(agent.dir, d, next, anchor) ?? false;
-            // History for newcomers and workspace shares as the person last asked for them from this device's page, for
-            // the roster this builds on (HISTORY_WANTED_FILE, WORKSPACE_SHARE_FILE); otherwise as the roster has them.
-          }, await agent.capability(), removals, unpublished.length > 0, trustedBefore, id => trust.get(id) ?? trustedMembers.get(id), keptRosters ?? [], wantedHistory(agent.dir, anchor, true), new Set([...wantedShares(agent.dir, anchor, true), ...admissionShares(agent.dir)]), (() => {
-            const kr = vfsEngine && vfsEngine.keyring.activeEpoch >= 1 ? vfsEngine.keyring : undefined;
-            if (!kr) return { prunedRemoved: prunedRemovedIds };
-            const activeHolders = anchor ? anchor.body.devices.filter(d => d.id !== identity.id && deviceHasWorkspace(anchor, d.id)) : [];
-            return {
-              prunedRemoved: prunedRemovedIds,
-              isRemovedTurned: (entry: RemovedRosterEntry) => kr.hasTurnedForRemoval(entry.id, entry.at) && (!entry.revoked || kr.hasRotatedRevoked(entry.id)),
-              wasDeviceTurned: (id: string) => kr.hasRotatedRevoked(id) || kr.hasRotatedRetired(id),
-              hasRemovalCutoff: (id: string) => !!kr.getRevocationCutoff(id) || (vfsEngine?.getCanvasRevocationCutoffs(id).length ?? 0) > 0,
-              allHoldersInstalledRemoval: (entry: RemovedRosterEntry) => {
-                if (activeHolders.length === 0) return true;
-                const cutoffs = (vfsEngine?.getRevocationCutoffs(entry.id) ?? []).filter(c => !c.unheld);
-                const targetEpoch = cutoffs.length > 0 ? cutoffs[cutoffs.length - 1]!.epoch : kr.activeEpoch;
-                return activeHolders.every(d => {
-                  const g = kr.getGrantedDevice(d.id);
-                  return !!g && g.epoch >= targetEpoch && g.encVersion === (d.encVersion ?? 1);
-                });
-              },
-            };
-          })());
-          // Never a second roster under a version this bridge signed: one kept, or one it accepted, holds it already.
-          if (built && !unpublished.some(r => r.body.version >= built.body.version) && built.body.version > highestRosterVersion) {
-            lastRosterPublishAt = now();
-            let kept = false;
-            try {
-              agent.recordRosterUnpublished([...unpublished, built]);
-              unpublished = [...unpublished, built];
-              kept = true;
-            } catch (error) {
-              log(`roster not signed: the rosters this bridge signed could not be kept: ${error instanceof Error ? error.message : String(error)}`);
-            }
-            if (kept) await adoptOwn(built, next);
-          }
+      // Reconcile any persisted multi-device CAS candidate against the current anchor and served roster.
+      if (pendingCas) {
+        if (rosterAnchor && pendingCas.body.version <= rosterAnchor.body.version) {
+          pendingCas = undefined; pendingCasStaleAt = 0; unpublishedTries = 0;
+          try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+        } else if (rosterAnchor && pendingCas.body.version === rosterAnchor.body.version + 1 && pendingCas.body.prev !== await rosterHashOf(rosterAnchor)) {
+          pendingCas = undefined; pendingCasStaleAt = 0; unpublishedTries = 0;
+          try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+        } else if (next.roster && await holdsStep(next.roster, pendingCas)) {
+          const confirmed = next.roster;
+          pendingCas = undefined; pendingCasStaleAt = 0; unpublishedTries = 0; failoverWait = undefined;
+          try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+          await adoptOwn(confirmed, next);
         }
       }
-      if (unpublished.length) {
-        lastRosterPublishAt = now();
-        await deliverUnpublished();
+      const deliverPendingCas = async (candidate: SignedRoster) => {
+        let answer: RoomStatus | undefined;
+        try {
+          answer = answerFields('roster-publish', { roster: candidate }, await agent.command('roster-publish', { roster: candidate })) as RoomStatus;
+        } catch (error) {
+          if (isStaleRosterError(error)) {
+            pendingCasStaleAt = now();
+            failoverWait = undefined;
+            return;
+          }
+          unpublishedTries++;
+          log(`roster publish: ${error instanceof Error ? error.message : String(error)}`);
+          return;
+        }
+        if (!await holdsStep(answer?.roster, candidate)) {
+          unpublishedTries++;
+          return;
+        }
+        failoverWait = undefined;
+        pendingCas = undefined;
+        pendingCasStaleAt = 0;
+        unpublishedTries = 0;
+        try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+        await adoptOwn(answer?.roster ?? candidate, next);
+      };
+      if (!unpublished.length && pendingCas) {
+        if (!(pendingCasStaleAt > 0 && now() - pendingCasStaleAt < HOST_FAILOVER_ONLINE_DEBOUNCE_MS)) {
+          lastRosterPublishAt = now();
+          await deliverPendingCas(pendingCas);
+        }
+      } else {
+        const isFailoverClaim = !!rosterAnchor && rosterAnchor.body.host !== identity.id;
+        const failoverReady = !!rosterAnchor && roomSupportsHostFailover(next, identity.id, { removedIds });
+        const multiDeviceCas = !unpublished.length && !!rosterAnchor && failoverReady && (isFailoverClaim || hasOtherFailoverHost(rosterAnchor.body, identity.id));
+        const servedVersion = (next.roster as { body?: { version?: unknown } } | undefined)?.body?.version;
+        const servedAheadNow = !!rosterAnchor && typeof servedVersion === 'number' && servedVersion > rosterAnchor.body.version;
+        const hosting = rosterAnchor ? (rosterAnchor.body.host === identity.id || canFailoverHere) : next.ownerId === next.memberId;
+        if (hosting && selfDev?.enc && selfDev.encVersion && selfDev.encSig) {
+          const canPublish = removalsUnreadable === undefined && pastHistory !== 'relink' && (rosterAnchor
+            ? ((rosterAnchor.body.host === identity.id || (canFailoverHere && pastHistory === undefined))
+              && !rosterBehind && !rosterFork && !rosterAhead && !servedAheadNow)
+            : !next.roster && !lostAnchor && !rosterUnlisted && (!pinnedHost || identity.id.startsWith(pinnedHost)) && roomCreatedHere(agent.dir));
+          if (canPublish && (unpublishedLost || (multiDeviceCas && pendingCasLost) || unpublished.length >= MAX_ROSTER_HISTORY)) {
+            trustNotice(`roster-unsent-full:${unpublished.length}`, (unpublishedLost || pendingCasLost)
+              ? 'this bridge signs no room roster: the rosters it signed that the room service has not taken yet cannot be read, so it cannot tell which versions it signed'
+              : `the room service has not taken the last ${unpublished.length} rosters this bridge signed as the room's host: the other members have not received those changes, and this bridge signs no more until the service takes them`);
+          } else if (canPublish) {
+            if (rosterAnchor) settleLocalAdmissions(agent.dir, rosterAnchor, next);
+            const anchor = rosterAnchor;
+            let keptRosters: SignedRoster[] | undefined;
+            try { keptRosters = agent.rosterHistory({ strict: true }); } catch { keptRosters = undefined; }
+            const takesServiceTimes = !!anchor && !anchor.body.devices.some(d => d.admittedAt !== undefined);
+            if (!keptRosters && takesServiceTimes) {
+              trustNotice('roster-upgrade-history-unreadable', 'this bridge signs no room roster: the rosters it keeps cannot be read, and its next roster would take the room service\'s join times, which they bound');
+            }
+            const prevHostDev = isFailoverClaim && anchor ? next.devices?.find(d => d.id === anchor.body.host) : undefined;
+            const prevHostGone = isFailoverClaim && !!anchor && (
+              !prevHostDev
+              || removals.some(r => r.id === anchor.body.host)
+              || next.formerDevices?.some(f => f.id === anchor.body.host)
+            );
+            const prevHostOnline = isFailoverClaim && !prevHostGone && !!prevHostDev?.session;
+            const bridgeHistoryWanted = wantedHistory(agent.dir, anchor, true);
+            const bridgeShareWanted = new Set([...wantedShares(agent.dir, anchor, true), ...admissionShares(agent.dir)]);
+            const hasLocalHostAsk = bridgeHistoryWanted !== undefined || bridgeShareWanted.size > 0;
+            let deferredFailover = false;
+            const built = !keptRosters && takesServiceTimes ? undefined : await buildNextHostRoster(next, identity.id, anchor, v => agent.sign(v), now(), unpublished.length ? Infinity : ROSTER_REFRESH_MS, d => {
+              const known = trust.get(d.id);
+              if (known) return known.sign === d.publicKey ? { memberId: known.memberId, role: known.role, ...(known.operatorId ? { operatorId: known.operatorId } : {}) } : false;
+              return localAdmissionBinding(agent.dir, d, next, anchor) ?? false;
+            }, await agent.capability(), removals, unpublished.length > 0, trustedBefore, id => trust.get(id) ?? trustedMembers.get(id), keptRosters ?? [], bridgeHistoryWanted, bridgeShareWanted, (() => {
+              const kr = vfsEngine && vfsEngine.keyring.activeEpoch >= 1 ? vfsEngine.keyring : undefined;
+              const base = {
+                allowFailover: isFailoverClaim,
+                ...(isFailoverClaim && anchor ? {
+                  shouldDefer: () => {
+                    if (!prevHostOnline || hasLocalHostAsk) {
+                      failoverWait = undefined;
+                      return false;
+                    }
+                    if (!failoverWait || failoverWait.version !== anchor.body.version) {
+                      failoverWait = { version: anchor.body.version, since: now() };
+                      deferredFailover = true;
+                      return true;
+                    }
+                    if (now() - failoverWait.since < HOST_FAILOVER_ONLINE_DEBOUNCE_MS) {
+                      deferredFailover = true;
+                      return true;
+                    }
+                    return false;
+                  },
+                } : {}),
+                prunedRemoved: prunedRemovedIds,
+              };
+              if (!kr) return base;
+              const activeHolders = anchor ? anchor.body.devices.filter(d => d.id !== identity.id && deviceHasWorkspace(anchor, d.id)) : [];
+              return {
+                ...base,
+                isRemovedTurned: (entry: RemovedRosterEntry) => kr.hasTurnedForRemoval(entry.id, entry.at) && (!entry.revoked || kr.hasRotatedRevoked(entry.id)),
+                wasDeviceTurned: (id: string) => kr.hasRotatedRevoked(id) || kr.hasRotatedRetired(id),
+                hasRemovalCutoff: (id: string) => !!kr.getRevocationCutoff(id) || (vfsEngine?.getCanvasRevocationCutoffs(id).length ?? 0) > 0,
+                allHoldersInstalledRemoval: (entry: RemovedRosterEntry) => {
+                  if (activeHolders.length === 0) return true;
+                  const cutoffs = (vfsEngine?.getRevocationCutoffs(entry.id) ?? []).filter(c => !c.unheld);
+                  const targetEpoch = cutoffs.length > 0 ? cutoffs[cutoffs.length - 1]!.epoch : kr.activeEpoch;
+                  return activeHolders.every(d => {
+                    const g = kr.getGrantedDevice(d.id);
+                    return !!g && g.epoch >= targetEpoch && g.encVersion === (d.encVersion ?? 1);
+                  });
+                },
+              };
+            })());
+            if (!built && !deferredFailover) failoverWait = undefined;
+            // Never a second roster under a version this bridge signed: one kept, or one it accepted, holds it already.
+            if (built && !unpublished.some(r => r.body.version >= built.body.version) && built.body.version > highestRosterVersion) {
+              if (multiDeviceCas) {
+                if (rosterAnchor === anchor) {
+                  lastRosterPublishAt = now();
+                  let kept = false;
+                  try {
+                    agent.recordRosterPendingCas(built);
+                    pendingCas = built;
+                    kept = true;
+                  } catch (error) {
+                    log(`roster not signed: the pending CAS roster could not be kept: ${error instanceof Error ? error.message : String(error)}`);
+                  }
+                  if (kept) await deliverPendingCas(built);
+                }
+              } else {
+                lastRosterPublishAt = now();
+                let kept = false;
+                try {
+                  agent.recordRosterUnpublished([...unpublished, built]);
+                  unpublished = [...unpublished, built];
+                  kept = true;
+                } catch (error) {
+                  log(`roster not signed: the rosters this bridge signed could not be kept: ${error instanceof Error ? error.message : String(error)}`);
+                }
+                if (kept) await adoptOwn(built, next);
+              }
+            }
+          }
+        }
+        if (unpublished.length) {
+          lastRosterPublishAt = now();
+          await deliverUnpublished();
+        }
       }
     }
     // 4. Start optional WSS+HTTPS relay client when advertised.
-    if (options.relay !== false && next.relayUrl && next.memberId && !relayClient && now() >= relayDeniedUntil) {
+    if (!ended && options.relay !== false && next.relayUrl && next.memberId && !relayClient && now() >= relayDeniedUntil) {
       const userRelayOpts = options.relayOptions;
       try {
         relayClient = await agent.createRelayClient({
@@ -8037,6 +8307,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             userRelayOpts?.onAuthError?.(code, msg);
           },
         });
+        // The runner ended while this was made: not started, so no device is served twice.
+        if (ended) { relayClient.stop(); relayClient = undefined; return; }
         // The service pushes this room's status over the socket, as this runner's lobby session: no polling while it does.
         refusedRelayUrl = '';
         relayClient.watchStatus({ session, epoch, cursor });
@@ -8088,7 +8360,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       // Counted from the first attempt at that device's session, so retries don't keep it going.
       const setupAt = now();
       const connecting = [...peers.entries()].some(([id, p]) => p.pc.signalingState === 'have-local-offer'
-        && setupAt - (firstOffer.get(`${id}:${p.session}`) ?? p.started) < CONNECTING_POLL_MS);
+        && setupAt - (firstOffer.get(`${id}:${p.session}`) ?? p.started) < connectingPollMs);
       // A service without the relay has no socket to push over: polling is all there is, at the rate it always had.
       const forced = forceStatusPoll;
       if (forced) {
@@ -8217,7 +8489,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         };
       }
       rules ??= agent.settings();
-      keep('settings.json', rules);
+      keepRules(rules);
       // OPS-9: on coordinator restart (epoch change), keep healthy open DataChannels alive and drop only half-open peers.
       // A push may still carry signals handled before its ack reached the service: each is applied once.
       if (next.epoch === epoch && next.signals?.length) next = { ...next, signals: next.signals.filter(s => s.seq > cursor) };
@@ -8476,8 +8748,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
  * yet. The bridge can't tell an empty room from one it hasn't synced, so it gives the sync a moment, not the whole wait.
  */
 export const FIRST_LISTEN_GRACE_MS = 3_000;
-/** readmitGraceMs: how long a listen that was admitted waits for its member id to come back after a reconnect (see listenBrowser). */
-export const LISTEN_TIMING = { readmitGraceMs: 60_000 };
+/** How often `listenBrowser` polls the room folder for new messages, tasks, decisions or runner state. */
+export const LISTEN_POLL_MS = 500;
+/** Timing knobs for `listenBrowser` and `runnerTrouble` (production defaults; tests may override and restore). */
+export const LISTEN_TIMING = { readmitGraceMs: 60_000, pollMs: LISTEN_POLL_MS, firstListenGraceMs: FIRST_LISTEN_GRACE_MS, runnerGoneMs: RUNNER_GONE_MS };
 /** When the room folder's member id went missing, in `live/`, so the grace counts across listens; removed once it is back. */
 export const MEMBER_GAP_FILE = 'member-gap.json';
 function memberGapSince(agent: BrowserAgent, now: number): number {
@@ -8504,7 +8778,8 @@ export type ListenPlan = { after?: string; boardAfter?: number; decisionsAfter?:
  */
 export function listenSnapshot(agent: BrowserAgent, plan: ListenPlan, historyDue: boolean) {
   const { after, boardAfter, decisionsAfter, outcomesAfter, history } = plan;
-  const view = agent.view(); if (!view.memberId) return undefined;
+  // Repeated every half second by listen and every second by the watcher: the history is parsed and built again only when it changed.
+  const view = agent.view(() => agent.listenMessages(), true); if (!view.memberId) return undefined;
   const woke = evaluateWake(view, view.memberId, after, boardAfter);
   // Decisions asking for this agent's advice, and its own decisions that resolved (wake on consensus).
   const ops = agent.decisionOps(), decisionCursor = agent.decisionCursor(ops);
@@ -8531,7 +8806,7 @@ export function listenSnapshot(agent: BrowserAgent, plan: ListenPlan, historyDue
 export function listenPlan(agent: BrowserAgent, flags: { after?: string; boardAfter?: number; decisionsAfter?: number; fromStart?: boolean } = {}) {
   const saved = flags.fromStart ? undefined : agent.listenCursor();
   // A cursor for a message this folder no longer holds (its messages were reset) starts over rather than failing every listen.
-  const known = saved?.after !== undefined && storedCursorIndex(agent.messages(), saved.after) >= 0;
+  const known = saved?.after !== undefined && storedCursorIndex(agent.listenMessages(), saved.after) >= 0;
   const after = flags.after ?? (known ? saved!.after : undefined);
   // Saved cursors ahead of what this folder holds (its tasks or decisions were reset) are stale: start those from 0.
   const board = saved?.boardAfter !== undefined && saved.boardAfter <= agent.boardCursor() ? saved.boardAfter : undefined;
@@ -8586,8 +8861,8 @@ export function peekWork(agent: BrowserAgent, wakeOn?: unknown): PeekResult {
  * next pass says the agent is not admitted.
  */
 export async function listenBrowser(agent: BrowserAgent, after: string | undefined, seconds: number, boardAfter?: number, decisionsAfter?: number, outcomesAfter?: number, history = false,
-  restartRunner?: () => Promise<void>) {
-  const started = Date.now(), deadline = started + seconds * 1000, historyBy = started + Math.min(seconds * 1000, FIRST_LISTEN_GRACE_MS);
+  restartRunner?: () => Promise<void>, aborted?: () => boolean) {
+  const started = Date.now(), deadline = started + seconds * 1000, historyBy = started + Math.min(seconds * 1000, LISTEN_TIMING.firstListenGraceMs);
   let beat = 0, runnerSince = started, restarted = false, missingSince: number | undefined, last: ReturnType<typeof listenSnapshot>;
   let admitted = agent.listenCursor() !== undefined;
   while (true) {
@@ -8613,6 +8888,8 @@ export async function listenBrowser(agent: BrowserAgent, after: string | undefin
     };
     // Nothing more will arrive, and nothing can be answered: say so now rather than at the end of the wait.
     if (closed) return unchanged('closed', { error: `${closed.reason} Stop listening to this room.` });
+    // Stopped from outside (a served listen whose client is gone): ends as a timeout that consumed nothing.
+    if (aborted?.()) return unchanged('timeout');
     if (!snapshot) {
       // The timeout keeps the cursors as they were. Without a decision cursor to keep (none given, no snapshot seen),
       // one would read as 0, so that listen waits on, within the grace. A stopped runner is handled below, as always.
@@ -8654,7 +8931,7 @@ export async function listenBrowser(agent: BrowserAgent, after: string | undefin
       }
       restarted = true; await restartRunner(); runnerSince = Date.now();
     }
-    await Bun.sleep(500);
+    await Bun.sleep(LISTEN_TIMING.pollMs);
   }
 }
 
@@ -8786,15 +9063,19 @@ export async function fetchPassiveVfsChanges(
 }
 
 export async function listenRemembering(agent: BrowserAgent, seconds: number,
-  flags: { after?: string; boardAfter?: number; decisionsAfter?: number; fromStart?: boolean; restartRunner?: () => Promise<void> } = {}) {
+  flags: { after?: string; boardAfter?: number; decisionsAfter?: number; fromStart?: boolean; restartRunner?: () => Promise<void>; aborted?: () => boolean } = {}) {
   const { plan, saved } = listenPlan(agent, flags);
-  const result = await listenBrowser(agent, plan.after, seconds, plan.boardAfter, plan.decisionsAfter, plan.outcomesAfter, plan.history, flags.restartRunner);
+  const result = await listenBrowser(agent, plan.after, seconds, plan.boardAfter, plan.decisionsAfter, plan.outcomesAfter, plan.history, flags.restartRunner, flags.aborted);
+  // Stopped meanwhile: nobody will see what it read, so it stays for the next listen (no cursor saved, nothing consumed).
+  if (flags.aborted?.()) return result;
   // HARD NON-WAKING INVARIANT: VFS changes NEVER wake `listen`; they are only piggybacked via
   // ephemeral RPC once `listen` is already returning (`addressed` or `history`).
   const prevVfsCursor = flags.fromStart ? 0 : (saved?.vfsAfter ?? 0);
   let vfsFeed: VfsChangesReplyData | undefined;
   if (result.state === 'addressed' || result.state === 'history') {
     vfsFeed = await fetchPassiveVfsChanges(agent, prevVfsCursor);
+    // Re-check after awaiting passive VFS fetch: if aborted meanwhile, never advance the cursor or consume work.
+    if (flags.aborted?.()) return result;
   }
   // F5: If the persisted listen cursor somehow exceeded the runner's persisted VFS cursor
   // (e.g. legacy/corrupted cursor file), clamp/resync cleanly instead of staying empty forever.
@@ -8810,6 +9091,7 @@ export async function listenRemembering(agent: BrowserAgent, seconds: number,
   };
   const unchanged = !!saved && saved.after === next.after && saved.boardAfter === next.boardAfter && saved.decisionsAfter === next.decisionsAfter && saved.vfsAfter === next.vfsAfter;
   const explicit = !!flags.fromStart || flags.after !== undefined || flags.boardAfter !== undefined || flags.decisionsAfter !== undefined;
+  if (flags.aborted?.()) return result;
   if (result.state !== 'runner-stopped' && result.state !== 'closed' && !(result.state === 'timeout' && unchanged)) {
     agent.saveListenCursor(next, undefined, { monotonic: !explicit, allowVfsClamp: vfsResynced });
   }
@@ -9350,7 +9632,9 @@ export function wakeSave(
  * Asks `run` to fetch it when this device does not hold it, and waits up to `seconds`. Returns only verified bytes.
  * In a wake (`wake`, the wake folder) `out` is not used: the file goes into the wake's `downloads` folder (wakeSave).
  */
-export async function attachmentBrowser(agent: BrowserAgent, key: string, out: string, seconds: number, message?: string, wake?: string) {
+/** How often `attachmentBrowser` polls for a requested attachment to arrive on disk. */
+export const ATTACHMENT_POLL_MS = 300;
+export async function attachmentBrowser(agent: BrowserAgent, key: string, out: string, seconds: number, message?: string, wake?: string, pollMs = ATTACHMENT_POLL_MS) {
   const found = agent.attachmentReference(key, message);
   if (!found) throw new Error(message === undefined ? 'No message in this room has that attachment. Use an attachment id from listen.'
     : 'That message has no such attachment, or it is not in this room any more. Use a message id and one of its attachment ids from listen.');
@@ -9363,7 +9647,7 @@ export async function attachmentBrowser(agent: BrowserAgent, key: string, out: s
   if (!bytes) replaceFile(want, '');
   const deadline = Date.now() + seconds * 1000;
   try {
-    while (!bytes && Date.now() < deadline) { await Bun.sleep(300); bytes = await agent.files.get(ref.sha256); }
+    while (!bytes && Date.now() < deadline) { await Bun.sleep(Math.min(pollMs, Math.max(1, deadline - Date.now()))); bytes = await agent.files.get(ref.sha256); }
   } finally { try { unlinkSync(want); } catch { /* Not asked, or already removed. */ } }
   if (!bytes) {
     const state = agent.transfers()[ref.sha256];
@@ -10279,7 +10563,7 @@ export async function buildNextHostRoster(
   history?: boolean,
   /** Members the host shares the workspace with (WORKSPACE_SHARE_FILE, src/browser/roster-workspace.ts). */
   share?: ReadonlySet<string>,
-  /** Optional removal-list bounds and keyring pruning hooks (#422). */
+  /** Optional removal-list bounds, keyring pruning hooks (#422), and failover controls (#363). */
   removalBounds?: {
     maxRemoved?: number;
     isRemovedTurned?: (entry: RemovedRosterEntry) => boolean;
@@ -10287,6 +10571,8 @@ export async function buildNextHostRoster(
     hasRemovalCutoff?: (deviceId: string) => boolean;
     wasDeviceTurned?: (deviceId: string) => boolean;
     prunedRemoved?: Set<string>;
+    allowFailover?: boolean;
+    shouldDefer?: () => boolean;
   },
 ): Promise<SignedRoster | undefined> {
   const entries: RosterEntry[] = [];
@@ -10403,24 +10689,46 @@ export async function buildNextHostRoster(
     for (const p of prunedEntries) removalBounds.prunedRemoved.add(p.id);
   }
 
+  // Carry forward verified member ADKs whose signing device remains an active human device of that member, and fold
+  // newly signed ADKs from `status.memberAdks` so a bridge failover never drops registered Account Delegation Keys.
+  const activeHumanDevices = new Map(split.devices.filter(d => d.role === 'human').map(d => [d.id, d]));
+  const adkMap = new Map<string, MemberAdk>();
+  for (const prev of currentRoster?.body.memberAdks ?? []) {
+    const byDev = activeHumanDevices.get(prev.by);
+    if (byDev && byDev.memberId === prev.memberId) adkMap.set(prev.memberId, prev);
+  }
+  for (const candidate of status.memberAdks ?? []) {
+    if (!isValidMemberAdkShape(candidate)) continue;
+    const byDev = activeHumanDevices.get(candidate.by);
+    if (!byDev || byDev.memberId !== candidate.memberId) continue;
+    const prev = adkMap.get(candidate.memberId);
+    if (prev && prev.adk === candidate.adk && prev.by === candidate.by && prev.sig === candidate.sig) continue;
+    if (await verifyMemberAdk(byDev.sign, status.roomId, candidate)) {
+      adkMap.set(candidate.memberId, { memberId: candidate.memberId, adk: candidate.adk, by: candidate.by, sig: candidate.sig });
+    }
+  }
+  const memberAdks = [...adkMap.values()].sort((a, b) => a.memberId.localeCompare(b.memberId));
+
   const wantHistory = history ?? currentRoster?.body.historyForNewcomers === true;
   // Who is in the room (listed or waiting for a capability), and the removals, call for a roster; a new encryption key or
   // capability statement too unless `onlyMembership`; what the service alone reports of a device (`wakeable`) never
   // does: it rides on the next roster signed for another reason.
   const place = (e: RosterEntry) => `${e.id}|${e.sign}|${e.memberId}|${e.role}|${e.operatorId ?? ''}`;
   const signed = ({ wakeable: _, ...entry }: RosterEntry) => entry;
-  const unchanged = currentRoster
-    && currentRoster.body.host === hostDeviceId
+  const compareCurrent = !!currentRoster && (currentRoster.body.host === hostDeviceId || !!removalBounds?.allowFailover);
+  const unchanged = compareCurrent
     && (currentRoster.body.historyForNewcomers === true) === wantHistory
     && currentRoster.body.devices.map(place).join('\n') === split.devices.map(place).join('\n')
     && (currentRoster.body.waiting ?? []).map(place).join('\n') === split.waiting.map(place).join('\n')
     && canonicalJson(currentRoster.body.removed) === canonicalJson(removed)
     && canonicalJson(currentRoster.body.memberJoins ?? null) === canonicalJson(recorded.memberJoins)
+    && canonicalJson(currentRoster.body.memberAdks ?? null) === canonicalJson(memberAdks.length ? memberAdks : null)
     && (onlyMembership || (canonicalJson(currentRoster.body.devices.map(signed)) === canonicalJson(split.devices.map(signed))
       && canonicalJson((currentRoster.body.waiting ?? []).map(signed)) === canonicalJson(split.waiting.map(signed))));
   // A roster signed ahead of this clock (a host clock that ran ahead) is replaced too, so its `at` comes back.
   const stale = !currentRoster || now - currentRoster.body.at >= refreshMs || currentRoster.body.at - now > ROSTER_MAX_AHEAD_MS;
   if (unchanged && !stale) return undefined;
+  if (removalBounds?.shouldDefer?.()) return undefined;
 
   const body: RosterBody = {
     v: 1,
@@ -10435,6 +10743,7 @@ export async function buildNextHostRoster(
     memberJoins: recorded.memberJoins,
     ...(split.waiting.length ? { waiting: split.waiting } : {}),
     ...(wantHistory ? { historyForNewcomers: true as const } : {}),
+    ...(memberAdks.length ? { memberAdks } : {}),
   };
   return signRoster(body, signFn);
 }
@@ -10756,8 +11065,12 @@ async function fetchStatusAndVerifyRoster(
     throw Object.assign(new Error('This agent is no longer admitted to the room (removed or not admitted).'), { status: 403, code: 'REMOVED' });
   }
   const selfDev = status.devices.find(d => d.id === identity.id);
-  if (!selfDev?.enc || selfDev.enc !== identity.encPublicKey || selfDev.encVersion !== identity.encVersion || !await agent.capabilityShown(selfDev)) {
-    await agent.command('profile', await agent.encBinding());
+  const capKey = `${identity.encPublicKey}|${identity.encVersion}`;
+  const needsKeyOrCap = !selfDev?.enc || selfDev.enc !== identity.encPublicKey || selfDev.encVersion !== identity.encVersion || !await agent.capabilityShown(selfDev);
+  const needsFailoverFlag = !agent.stateless && selfDev?.hostFailover !== true && agent.hostFailoverAdvertised() !== capKey;
+  if (needsKeyOrCap || needsFailoverFlag) {
+    await agent.command('profile', { ...(await agent.encBinding()), hostFailover: true });
+    if (!agent.stateless) agent.recordHostFailoverAdvertised(capKey);
   }
   const relay = await agent.createRelayClient({
     relayUrl: status.relayUrl,

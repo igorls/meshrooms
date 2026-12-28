@@ -47,6 +47,11 @@ import {
   CONTROLLERS_FILE, REMOTE_OFF, addController, cancelTurn, checkPolicy, readControllers, readPolicy, readPolicyStrict, remoteEnabled, removeController, runRemoteTurn, runningTurns, savePolicy,
   type Controller, type RemoteDeps, type RemotePolicy,
 } from './remote-control';
+import {
+  checkHermesMentionHandled, hermesAgentsStatus, identityInRoom, pathFree, pauseIdentity, readApprovals,
+  requestExistingBinding, requestNewBinding, resumeIdentity, unbindIdentity,
+} from './agents';
+import type { AgentServices } from './local-agents';
 import { plainText } from './detectors/harnesses';
 
 export const CONTROLLERS_POLL_MS = 2_000;
@@ -82,6 +87,10 @@ export type MachineControlDeps = {
   pollMs?: number;
   /** The service a machine this device controls is enrolled on (default: where the person's rooms are made). */
   service?: () => string;
+  /** Optional local agent services for room-scoped Hermes auto-bind / status / control over E2EE remote control. */
+  agents?: AgentServices;
+  /** Daemon start timestamp, for classifying freshly-started Hermes watchers as starting. */
+  startedAt?: number;
 };
 type Identity = { self: ControlSelf; enc: string; encSig: string };
 type Enrolling = { secret: Uint8Array; until: number; sentAt: number };
@@ -381,7 +390,8 @@ export class MachineControl {
     switch (packet.op) {
       case 'hello': {
         const harnesses = (await this.deps.scan()).map(({ harness, label, detected, sessionsAvailable }) => ({ harness, label, detected, sessionsAvailable }));
-        return { ok: true, machine: this.deps.machine ?? { name: hostname(), platform: process.platform }, harnesses, capabilities: ['sessions', 'prompt', 'cancel'],
+        return { ok: true, machine: this.deps.machine ?? { name: hostname(), platform: process.platform }, harnesses,
+          capabilities: ['sessions', 'prompt', 'cancel', ...(this.deps.agents ? ['hermes-bind'] : [])],
           policy: { enabled: policy.enabled, harnesses: policy.harnesses }, trusted: policy.trusted.includes(from) };
       }
       case 'sessions': {
@@ -403,6 +413,74 @@ export class MachineControl {
         const turns = this.deps.turns ?? { running: runningTurns, cancel: cancelTurn };
         const turn = turns.running(this.deps.home).find(t => t.turnId === packet.turnId && t.controller === from);
         return { ok: true, cancelled: !!turn && turns.cancel(turn.turnId, `Cancelled from ${controller.name}.`) };
+      }
+      case 'hermes-agents':
+      case 'hermes-bind':
+      case 'hermes-control': {
+        if (!this.deps.agents) return failure('unsupported', 'Hermes room controls are not available on this machine.');
+        if (!policy.enabled) return failure('disabled', 'Remote prompts reach no harness on this machine. Tick one in the Meshrooms app there.');
+        if (!policy.harnesses.includes('hermes')) return failure('not-allowed', 'Hermes is not allowed for remote control on this machine.');
+        if (!policy.trusted.includes(from)) {
+          return failure('not-allowed', `Mark ${controller.name} as trusted in the Meshrooms app on this machine before managing Hermes room replies.`);
+        }
+        const now = this.now(), daemonStartedAt = this.deps.startedAt ?? this.startedAt;
+        if (packet.op === 'hermes-agents') {
+          return {
+            ok: true,
+            agents: hermesAgentsStatus(this.deps.home, now, daemonStartedAt),
+            approvalsWaiting: readApprovals(this.deps.home, now).length,
+          };
+        }
+        const roomId = typeof packet.roomId === 'string' ? packet.roomId : '';
+        const identityId = typeof packet.identityId === 'string' ? packet.identityId : '';
+        if (!UUID.test(roomId) || !UUID.test(identityId)) return failure('invalid', 'Give a room id and agent id.');
+        try {
+          const { identity } = identityInRoom(this.deps.home, roomId, identityId);
+          if (identity.harness !== 'hermes') return failure('invalid', `${identity.name} is not a Hermes agent.`);
+          if (packet.op === 'hermes-bind') {
+            const mode = packet.mode === 'existing' ? 'existing' : packet.mode === 'new' || packet.mode === undefined ? 'new' : null;
+            if (!mode) return failure('invalid', 'Use mode "new" or "existing".');
+            if (mode === 'new') {
+              // Always route through the target machine's native Approvals window (zero silent bypass).
+              const filed = await requestNewBinding(roomId, identityId, this.deps.home);
+              return {
+                ok: true,
+                approval: 'pending',
+                approvalId: filed.id,
+                mode: 'new',
+                state: 'awaiting-approval',
+                agents: hermesAgentsStatus(this.deps.home, this.now(), daemonStartedAt),
+              };
+            }
+            const sessionId = typeof packet.sessionId === 'string' ? packet.sessionId : '';
+            if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(sessionId)) return failure('invalid', 'Choose an existing Hermes session.');
+            const listed = (await this.deps.remote.scanner.sessions('hermes')).sessions.find(s => s.id === sessionId);
+            if (!listed) return failure('unknown-session', 'That Hermes session is no longer listed on this machine.');
+            const filed = await requestExistingBinding(roomId, identityId, { id: listed.id, title: listed.title, folder: listed.folder }, this.deps.agents.deps, this.deps.home);
+            return {
+              ok: true,
+              approval: 'pending',
+              approvalId: filed.id,
+              mode: 'existing',
+              state: 'awaiting-approval',
+              agents: hermesAgentsStatus(this.deps.home, this.now(), daemonStartedAt),
+            };
+          }
+          // packet.op === 'hermes-control'
+          const action = packet.action;
+          if (action === 'pause') await pauseIdentity(roomId, identityId, this.deps.agents.deps, this.deps.home);
+          else if (action === 'resume') await resumeIdentity(roomId, identityId, this.deps.agents.deps, this.deps.home);
+          else if (action === 'off') await unbindIdentity(roomId, identityId, this.deps.agents.deps, this.deps.home);
+          else if (action !== 'check') return failure('invalid', 'Use action "pause", "resume", "off", or "check".');
+          const mention = checkHermesMentionHandled(this.deps.home, roomId, identityId, this.now());
+          const list = hermesAgentsStatus(this.deps.home, this.now(), daemonStartedAt);
+          const agent = list.find(a => a.identityId === identity.id && a.roomId === roomId) ?? null;
+          return { ok: true, action, agent, mention, agents: list };
+        } catch (error) {
+          const status = (error as { status?: number }).status;
+          const code = status === 403 ? 'not-allowed' : status === 404 ? 'not-found' : status === 409 ? 'conflict' : status === 429 ? 'busy' : 'failed';
+          return failure(code, pathFree(oneLine(error)));
+        }
       }
       default: return failure('unsupported', 'This machine does not know that request.');
     }

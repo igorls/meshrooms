@@ -81,6 +81,50 @@
     "noRoomsServed": "Não atende nenhuma sala",
     "loadSessions": "Carregar sessões"
   },
+  "hermesAutoBind": {
+    "title": "Respostas automáticas do Hermes",
+    "subtitle": "Ative ou gerencie respostas do Hermes por sala nesta máquina. Cada novo vínculo é confirmado na janela Aprovações daquele computador.",
+    "refreshButton": "Atualizar Hermes",
+    "empty": "Nenhum agente Hermes em sala foi encontrado nesta máquina ainda. Adicione um agente Hermes a uma sala primeiro.",
+    "roomFallback": "Sala {id}",
+    "state": {
+      "unbound": "Desativado",
+      "awaitingApproval": "Aguardando aprovação",
+      "starting": "Iniciando",
+      "ready": "Pronto",
+      "paused": "Pausado",
+      "off": "Desligado",
+      "error": "Erro"
+    },
+    "bindingKind": {
+      "new": "Nova sessão somente da sala",
+      "existing": "Sessão existente"
+    },
+    "mention": {
+      "handled": "Menção atendida",
+      "handledCount": "Menção atendida ({n})",
+      "pending": "Menção aguardando resposta",
+      "noMentions": "Ouvindo · sem menções ainda",
+      "notListening": "Não está ouvindo"
+    },
+    "modeLegend": "Escolha da sessão",
+    "modeNewLabel": "Nova sessão somente da sala (recomendado)",
+    "modeNewHint": "Inicia uma sessão Hermes vazia restrita à pasta desta sala, sem ferramentas de terminal ou edição de repositório.",
+    "modeExistingLabel": "Usar uma sessão Hermes existente (avançado)",
+    "modeExistingWarning": "Aviso: vincular uma sessão existente torna o histórico anterior disponível para execuções disparadas pela sala. Você precisa revisar e aprovar na janela Aprovações em {machine}.",
+    "existingSessionLabel": "Sessão Hermes existente",
+    "existingSessionPlaceholder": "Escolha uma sessão Hermes",
+    "noSessions": "Nenhuma sessão Hermes existente foi encontrada nesta máquina.",
+    "enableAction": "Ativar respostas automáticas",
+    "submitToApprovals": "Enviar para Aprovações",
+    "cancelAction": "Cancelar",
+    "pauseAction": "Pausar",
+    "resumeAction": "Retomar",
+    "turnOffAction": "Desligar",
+    "checkMentionAction": "Verificar menção",
+    "awaitingApprovalNotice": "Revise e aprove esta solicitação na janela Aprovações do aplicativo Meshrooms em {machine} para iniciar as respostas automáticas do Hermes.",
+    "approvalRequestedNotice": "Solicitação enviada para Aprovações em {machine}."
+  },
   "sessionPane": {
     "eyebrow": "Controle de sessão",
     "emptyTitle": "Selecione uma sessão",

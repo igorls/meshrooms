@@ -18,7 +18,7 @@
     }
   </button>
   @if (inboxRail()) {
-    <ng-container [ngTemplateOutlet]="inboxRail()" />
+    <div class="mr-room-nav__inbox"><ng-container [ngTemplateOutlet]="inboxRail()" /></div>
   }
 
   <button
@@ -87,9 +87,6 @@
               <svg mrIcon name="pin" [size]="13"></svg>
             </button>
           }
-          @if (room.isOpen && roomRail() && !collapsed()) {
-            <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
-          }
         </div>
       }
     </div>
@@ -115,40 +112,55 @@
     @if (rooms().length > 1) {
       <div class="mr-room-nav__sort-wrap" data-room-sort-control>
         <button
+          mrMenuTrigger
+          #sortTrigger="mrMenuTrigger"
+          [menu]="sortPanel()?.ariaMenu"
           type="button"
           class="mr-room-nav__sort-btn mr-focus-ring"
-          [class.is-open]="sortMenuOpen()"
+          [class.is-open]="sortTrigger.expanded()"
           aria-haspopup="menu"
-          [attr.aria-expanded]="sortMenuOpen()"
+          [attr.aria-expanded]="sortTrigger.expanded()"
           [attr.aria-label]="sortButtonTip()"
-          [mrTooltip]="sortMenuOpen() ? null : sortButtonTip()"
+          [mrTooltip]="sortTrigger.expanded() ? null : sortButtonTip()"
           mrTooltipPlacement="end"
           mrTooltipAria="none"
           data-room-sort-trigger
-          (click)="toggleSortMenu($event)"
         >
-          <svg mrIcon name="sort" [size]="13"></svg>
+          <svg mrIcon name="sort" class="mr-trigger-icon mr-trigger-icon--flip" [size]="13"></svg>
         </button>
-        @if (sortMenuOpen()) {
-          <div class="mr-room-nav__sort-menu" role="menu" [attr.aria-label]="text().shell.sortRoomsLabel" data-room-sort-menu>
+        <ng-template
+          mrPopover
+          placement="below-end"
+          [origin]="sortTrigger.origin"
+          [open]="sortTrigger.expanded()"
+          (dismissed)="sortTrigger.close()"
+        >
+          <div
+            mrMenu
+            class="mr-room-nav__sort-menu"
+            [attr.aria-label]="text().shell.sortRoomsLabel"
+            data-room-sort-menu
+            (picked)="selectSort($event)"
+          >
             @for (mode of sortModes; track mode) {
               <button
+                mrMenuItem
                 type="button"
                 role="menuitemradio"
-                class="mr-room-nav__sort-option mr-focus-ring"
+                class="mr-room-nav__sort-option"
                 [class.is-active]="sortMode() === mode"
                 [attr.aria-checked]="sortMode() === mode"
                 [attr.data-sort-mode]="mode"
-                (click)="selectSort(mode)"
+                [value]="mode"
               >
                 <span>{{ sortModeLabel(mode) }}</span>
                 @if (sortMode() === mode) {
-                  <svg mrIcon name="check" [size]="13"></svg>
+                  <svg mrIcon name="check" class="mr-room-nav__sort-check" [size]="14"></svg>
                 }
               </button>
             }
           </div>
-        }
+        </ng-template>
       </div>
     }
   </div>
@@ -184,9 +196,6 @@
           >
             <svg mrIcon name="pin" [size]="13"></svg>
           </button>
-        }
-        @if (room.isOpen && roomRail() && !collapsed()) {
-          <div class="mr-room-nav__reveal"><ng-container [ngTemplateOutlet]="roomRail()" /></div>
         }
       </div>
     }
@@ -239,7 +248,7 @@
   @if (fullPageRooms) {
     <a
       class="mr-room-nav__item mr-room-nav__room mr-focus-ring"
-      (click)="roomSelected.emit()"
+      (click)="selectRoom(room.id)"
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [href]="'/r/' + room.id"
@@ -255,7 +264,7 @@
   } @else {
     <a
       class="mr-room-nav__item mr-room-nav__room mr-focus-ring"
-      (click)="roomSelected.emit()"
+      (click)="selectRoom(room.id)"
       [class.has-unread]="room.unread"
       [class.needs-you]="room.attention"
       [routerLink]="['/r', room.id]"

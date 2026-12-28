@@ -23,6 +23,8 @@ import {
   type DeviceCardView,
   type EnrolDialogData,
   type HarnessId,
+  type HermesBindRequest,
+  type HermesControlRequest,
   type MachineFilter,
   type SelectedSessionTarget,
   type SessionPaneContext,
@@ -90,6 +92,7 @@ export class DevicesPage implements OnInit {
   protected readonly sendingPrompt = signal(false);
   protected readonly cancellingTurnId = signal<string | null>(null);
   protected readonly pageError = signal<string | null>(null);
+  protected readonly pageNotice = signal<string | null>(null);
   /** The machine under the pointer (or holding focus) in the list: its line in the mesh answers. */
   protected readonly hoveredMachine = signal<string | null>(null);
   /**
@@ -174,6 +177,7 @@ export class DevicesPage implements OnInit {
     const peersById = new Map(this.peers().map(p => [p.device, p]));
     const hellos = this.devicesStore.hellos();
     const sessionsMap = this.devicesStore.sessions();
+    const hermesMap = this.devicesStore.hermesAgents();
     const harnessOverrides = this.selectedHarnessByMachine();
 
     return this.machines().map(record => {
@@ -184,6 +188,7 @@ export class DevicesPage implements OnInit {
       const sessionListing = selectedHarness
         ? lookup(sessionsMap, `${record.device}:${selectedHarness}`)
         : undefined;
+      const hermesAgents = lookup(hermesMap, record.device);
       return {
         record,
         peer,
@@ -194,6 +199,7 @@ export class DevicesPage implements OnInit {
         policyEnabled: hello?.policy.enabled ?? false,
         selectedHarness,
         sessionListing,
+        ...(hermesAgents !== undefined ? { hermesAgents } : {}),
       };
     });
   });
@@ -413,6 +419,9 @@ export class DevicesPage implements OnInit {
       if (harness) {
         this.selectedHarnessByMachine.update(prev => ({ ...prev, [machineDevice]: harness }));
         await this.devicesStore.fetchSessions(machineDevice, harness);
+        if (harness === 'hermes' && hello?.capabilities.includes('hermes-bind') && hello.trusted && hello.policy.enabled && hello.policy.harnesses.includes('hermes')) {
+          await this.devicesStore.fetchHermesAgents(machineDevice);
+        }
       }
     } catch (error) {
       this.pageError.set(this.resolveError(error, this.t().errors['control-send-failed']));
@@ -431,9 +440,56 @@ export class DevicesPage implements OnInit {
     if (card?.online) {
       try {
         await this.devicesStore.fetchSessions(event.machineDevice, event.harness);
+        if (event.harness === 'hermes' && card.hello?.capabilities.includes('hermes-bind') && card.trusted && card.policyEnabled && card.hello.policy.harnesses.includes('hermes')) {
+          await this.devicesStore.fetchHermesAgents(event.machineDevice);
+        }
       } catch (error) {
         this.pageError.set(this.resolveError(error, this.t().errors['control-send-failed']));
       }
+    }
+  }
+
+  protected async onRefreshHermes(machineDevice: string): Promise<void> {
+    this.pageError.set(null);
+    this.pageNotice.set(null);
+    try {
+      await Promise.all([
+        this.devicesStore.fetchSessions(machineDevice, 'hermes'),
+        this.devicesStore.fetchHermesAgents(machineDevice),
+      ]);
+    } catch (error) {
+      this.pageError.set(this.resolveError(error, this.t().errors['control-send-failed']));
+    }
+  }
+
+  protected async onBindHermes(event: {
+    readonly machineDevice: string;
+    readonly request: HermesBindRequest;
+  }): Promise<void> {
+    this.pageError.set(null);
+    this.pageNotice.set(null);
+    try {
+      await this.devicesStore.requestHermesBind(event.machineDevice, event.request);
+      const machine = this.machines().find(m => m.device === event.machineDevice);
+      const name = machine?.name || event.machineDevice;
+      this.pageNotice.set(
+        this.devicesCopy.format(this.t().hermesAutoBind.approvalRequestedNotice, { machine: name })
+      );
+    } catch (error) {
+      this.pageError.set(this.resolveError(error, this.t().errors['control-send-failed']));
+    }
+  }
+
+  protected async onControlHermes(event: {
+    readonly machineDevice: string;
+    readonly request: HermesControlRequest;
+  }): Promise<void> {
+    this.pageError.set(null);
+    this.pageNotice.set(null);
+    try {
+      await this.devicesStore.controlHermesAgent(event.machineDevice, event.request);
+    } catch (error) {
+      this.pageError.set(this.resolveError(error, this.t().errors['control-send-failed']));
     }
   }
 

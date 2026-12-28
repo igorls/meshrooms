@@ -64,11 +64,6 @@
 .mr-topic-picker__chevron {
   flex-shrink: 0;
   opacity: 0.7;
-  transition: transform var(--dur-quick) var(--ease-out);
-}
-
-.mr-topic-picker[aria-expanded='true'] .mr-topic-picker__chevron {
-  transform: rotate(180deg);
 }
 
 .mr-topic-picker__popup {

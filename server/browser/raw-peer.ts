@@ -28,7 +28,7 @@ export async function rawPeer(agent: BrowserAgent, target: string) {
   const describe = async (offer: boolean, toSession: string) => {
     targetSession = toSession;
     await pc.setLocalDescription(offer ? await pc.createOffer() : await pc.createAnswer());
-    await Bun.sleep(1000);
+    await Bun.sleep(150);
     await agent.command('signal', { to: target, session, targetSession: toSession, description: { type: pc.localDescription!.type, sdp: pc.localDescription!.sdp } });
   };
   const polling = (async () => {
@@ -46,7 +46,7 @@ export async function rawPeer(agent: BrowserAgent, target: string) {
         const device = status.devices?.find((d: { id: string; session?: string }) => d.id === target && d.session);
         if (device && id < target && !started) { started = true; attach(pc.createDataChannel('meshrooms-browser-v1')); await describe(true, device.session); }
       }
-      await Bun.sleep(300);
+      await Bun.sleep(60);
     }
   })();
   return {

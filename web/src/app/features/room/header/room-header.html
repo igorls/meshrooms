@@ -24,7 +24,7 @@
       data-room-color
       (click)="toggleTone()"
     >
-      <mr-room-glyph [tone]="tone()" />
+      <mr-room-glyph class="mr-trigger-icon mr-trigger-icon--pop" [tone]="tone()" />
     </button>
 
     <ng-template
@@ -60,9 +60,10 @@
   <div class="mr-room-header__actions">
     @if (wide()) {
       <ng-content select="[roster]" />
-      <button #findButton type="button" class="find-toggle mr-focus-ring" [attr.aria-label]="text().find.openButton"
-        [mrTooltip]="text().find.openTitle" (click)="findRequested.emit()">
-        <svg mrIcon name="search" [size]="17" />
+      <button #findButton type="button" class="find-toggle mr-focus-ring" [class.is-open]="findOpen()"
+        [attr.aria-label]="text().find.openButton" aria-haspopup="dialog" [attr.aria-expanded]="findOpen()"
+        [mrTooltip]="findOpen() ? null : text().find.openTitle" (click)="findRequested.emit()">
+        <svg mrIcon name="search" class="mr-trigger-icon mr-trigger-icon--pop" [size]="17" />
       </button>
       @if (agentsCount() > 0) {
         <button type="button" class="mesh-toggle mr-focus-ring" [attr.aria-label]="text().header.mesh"
@@ -239,7 +240,7 @@
         (blur)="onMenuSlotBlur($event)"
         (click)="onMenuSlotPress($event)"
       >
-        <svg mrIcon name="more" [size]="18" [stroke]="2.6"></svg>
+        <svg mrIcon name="more" class="mr-trigger-icon mr-trigger-icon--turn" [size]="18" [stroke]="2.6"></svg>
       </button>
     } @error {
       <mr-defer-error />

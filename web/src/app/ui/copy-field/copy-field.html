@@ -1,9 +1,10 @@
-<div class="mr-copy-field__wrap">
+<div class="mr-copy-field__wrap" [class.is-copied]="isCopied()">
   <input
     #fieldInput
     class="mr-copy-field__input"
     [type]="masked() ? 'password' : 'text'"
     readonly
+    spellcheck="false"
     [value]="value()"
     [attr.aria-label]="label()"
   />
@@ -11,10 +12,14 @@
     mrButton
     type="button"
     size="compact"
-    [variant]="isCopied() ? 'primary' : 'secondary'"
+    variant="quiet"
     class="mr-copy-field__btn"
     (click)="copy()"
   >
-    {{ buttonText() }}
+    <span class="mr-copy-field__icons" aria-hidden="true">
+      <svg mrIcon name="copy" class="mr-copy-field__icon mr-copy-field__icon--copy" [size]="15" />
+      <svg mrIcon name="check" class="mr-copy-field__icon mr-copy-field__icon--check" [size]="15" />
+    </span>
+    <span class="mr-copy-field__label">{{ buttonText() }}</span>
   </button>
 </div>

@@ -355,9 +355,14 @@ describe('Room conversation', () => {
     fixture.componentInstance.openFind();
     await fixture.whenStable();
 
-    expect(el.querySelector('.mr-conversation__bar')).toBeNull();
-    const findInput = el.querySelector('mr-find-bar input[type="search"]') as HTMLInputElement;
-    expect(findInput).toBeTruthy();
+    // Find is a popover from the Find button, which stays and says it is open; without the popover API (jsdom) it
+    // opens in the overlay container, outside the conversation.
+    expect(el.querySelector('.mr-conversation__find-btn')?.getAttribute('aria-expanded')).toBe('true');
+    await expect.poll(async () => {
+      await fixture.whenStable();
+      return document.querySelector('mr-find-bar input[type="search"]');
+    }).toBeTruthy();
+    const findInput = document.querySelector('mr-find-bar input[type="search"]') as HTMLInputElement;
     findInput.value = 'alpha';
     findInput.dispatchEvent(new Event('input'));
     await fixture.whenStable();
@@ -367,7 +372,7 @@ describe('Room conversation', () => {
 
     fixture.componentInstance.closeFind();
     await fixture.whenStable();
-    expect(el.querySelector('.mr-conversation__bar')).toBeTruthy();
+    expect(el.querySelector('.mr-conversation__find-btn')?.getAttribute('aria-expanded')).toBe('false');
     expect(timelineStore.highlightKey()).toBeNull();
   });
 

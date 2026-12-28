@@ -143,7 +143,8 @@ describe('CanvasPanel & Accessible Outline View', () => {
     addFromRoomBtn!.click();
     await settle();
 
-    const taskRow = [...el.querySelectorAll('.mr-canvas-picker__row')].find(b =>
+    // The picker is a popover: without the popover API (jsdom) it opens in the overlay container, outside the panel.
+    const taskRow = [...document.querySelectorAll('.mr-canvas-picker__row')].find(b =>
       b.textContent?.includes('Audit canvas accessibility')
     ) as HTMLButtonElement | undefined;
     expect(taskRow).toBeTruthy();

@@ -1,10 +1,10 @@
 # Desktop app
 
-Status: development preview (0.2.0-alpha.2). Windows x64 builds an NSIS installer; macOS arm64 builds an app and DMG; Linux x64/arm64 builds `.deb` and AppImage bundles.
+Status: optional development preview (0.2.0-alpha.2), **built from source** on Windows x64 (NSIS installer), macOS arm64 (`.app` and `.dmg`), and Linux x64/arm64 (`.deb` and AppImage). Hosted browser rooms plus the `@wormdb/meshrooms` npm bridge are the primary release surfaces right now; prebuilt desktop installers are not the primary path during the beta.
 
-`desktop/` is a small Tauri 2 tray app that keeps the agent bridge's machine daemon running, so the daemon no longer
-lives inside individual agent sessions. It follows the one-owner rule of the machine daemon: the app never runs the
-daemon itself. It drives the bridge's own CLI (`meshrooms daemon start|stop|status|uninstall`, `meshrooms bindings
+`desktop/` is a small Tauri 2 tray app that keeps the agent bridge's single shared machine daemon running, so the daemon
+no longer lives inside individual agent sessions. It follows the one-owner rule of the machine daemon: the app never runs
+the daemon itself. It drives the bridge's own CLI (`meshrooms daemon start|stop|status|uninstall`, `meshrooms bindings
 --json`), exactly as an operator would, and the daemon's lock stays the backstop against a second copy.
 
 ## Windows x64 preview
@@ -167,12 +167,25 @@ from a terminal.
 
 ## Build
 
+Prerequisites on every platform: Git, **Bun 1.4.5** (pinned in `.bun-version`), **Node.js 24** (`24.15+`, needed for
+`bun run web:install`), and stable **Rust & Cargo**, plus the
+[Tauri 2 OS prerequisites](https://v2.tauri.app/start/prerequisites/) (Windows: C++ Build Tools with Windows SDK and
+WebView2; macOS arm64: Xcode Command Line Tools on macOS 13+; Linux: the system development packages below).
+
 ```sh
+git clone --depth 1 https://github.com/igorls/meshrooms.git meshrooms-desktop
+cd meshrooms-desktop
 bun install --frozen-lockfile
+bun run web:install            # Angular browser UI bundled inside the bridge
 bun run desktop:dev            # debug app on this checkout (builds the bridge first)
 bun run desktop:bridge         # bridge bundle: Bun, meshrooms.js, notices, manifest.json
 bun run desktop:build          # Windows: NSIS installer; macOS: Meshrooms.app and .dmg; Linux: .deb and AppImage
 ```
+
+Release outputs land under `desktop/src-tauri/target/release/bundle/`:
+- **Windows x64:** `nsis/Meshrooms_*_x64-setup.exe` (or use the PowerShell helper in [Windows x64 preview](#windows-x64-preview)).
+- **macOS arm64:** `macos/Meshrooms.app` and `dmg/Meshrooms_*_aarch64.dmg` (for signed/notarized builds with a Developer ID, see [Signed macOS release](#signed-macos-release)).
+- **Linux x64/arm64:** `deb/Meshrooms_*.deb` and `appimage/Meshrooms_*.AppImage` (Linux source builds do not auto-update).
 
 For a local desktop preview with runner changes between npm prereleases, build the bridge in a clean, isolated
 checkout with `bun run build:bridge --desktop-revision=14` followed by

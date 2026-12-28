@@ -3,11 +3,25 @@
  * what the runner heard from the room service), and `daemon restart`, the command the notice gives.
  */
 import { afterEach, expect, test } from 'bun:test';
+import { createHash, generateKeyPairSync, randomBytes, sign as cryptoSign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bridgeOutdated, bridgeUpdateCommand, compareVersions, isVersion } from '../src/browser/versions';
-import { bridgeNotice, daemonFlags, restartDaemon } from './agent-cli';
+import { agentCli, bridgeNotice, daemonFlags, restartDaemon } from './agent-cli';
+import { createSupervisor, type RoomRef, type SupervisorDeps } from './agent-daemon';
+import { installBridgeBundle, LAUNCHER } from './agent-install';
+import {
+  BRIDGE_MANIFEST_KIND,
+  BRIDGE_MANIFEST_SCHEMA,
+  canonicalBridgeManifestBytes,
+  createDaemonAutoUpdater,
+  createSelfRestartHandler,
+  createTarGz,
+  writeAutoUpdatePolicy,
+  type BridgeUpdateManifest,
+  type BridgeUpdateManifestPayload,
+} from './bridge-auto-update';
 import { BRIDGE_CURRENT_FILE, BRIDGE_TOLD_FILE } from './browser-agent';
 
 const folders: string[] = [];
@@ -96,4 +110,179 @@ test('daemon restart installs this version first, then replaces the running daem
   const raced = fakeMachine({ pid: 41, version: '0.2.0-beta.17' });
   raced.deps.start = async () => ({ running: true, started: false, pid: 99 });
   expect(await restartDaemon(undefined, raced.deps, '0.2.0-beta.18')).toMatchObject({ restarted: false, started: false, pid: 99, note: expect.stringContaining('newest installed version') });
+});
+
+test('daemon supervisor defers bridge auto-update while any room has an active wake, then installs and restarts once idle', async () => {
+  const root = scratch();
+  const homeDir = join(root, 'home');
+  const daemonPath = join(homeDir, '.meshrooms', 'daemon');
+  const binPath = join(homeDir, '.meshrooms', 'bin');
+  const agentHome = join(homeDir, '.meshrooms', 'agents', 'default');
+  const roomId = '33333333-3333-4333-8333-333333333333';
+  const roomDir = join(agentHome, 'browser-agents', roomId);
+  mkdirSync(daemonPath, { recursive: true });
+  mkdirSync(binPath, { recursive: true });
+  mkdirSync(join(roomDir, 'live'), { recursive: true });
+
+  const initBundle = join(root, 'init.js');
+  writeFileSync(initBundle, '#!/usr/bin/env bun\nexport async function main() { return "0.3.0-beta.1"; }\n');
+  const installed = installBridgeBundle(initBundle, '0.3.0-beta.1', binPath);
+  writeAutoUpdatePolicy(daemonPath, 'beta', { roomDirs: [roomDir] });
+  writeFileSync(join(roomDir, 'live', BRIDGE_CURRENT_FILE), JSON.stringify({ current: '0.3.0-beta.2', at: 1 }));
+
+  // Sign a 0.3.0-beta.2 manifest + tarball with a test Minisign Ed25519 keypair.
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const spki = publicKey.export({ format: 'der', type: 'spki' });
+  const keyId = randomBytes(8);
+  const pubRaw = Buffer.concat([Buffer.from('Ed', 'latin1'), keyId, spki.subarray(spki.length - 32)]);
+  const pubkeyB64 = Buffer.from(`untrusted comment: minisign public key\n${pubRaw.toString('base64')}\n`, 'utf8').toString('base64');
+  const signMinisign = (data: Buffer, version: string) => {
+    const prehash = createHash('blake2b512').update(data).digest();
+    const sig = cryptoSign(null, prehash, privateKey);
+    const sigBlock = Buffer.concat([Buffer.from('ED', 'latin1'), keyId, sig]);
+    const comment = `timestamp:1\tfile:manifest.json\tversion:${version}`;
+    const globalSig = cryptoSign(null, Buffer.concat([sig, Buffer.from(comment, 'utf8')]), privateKey);
+    return Buffer.from(`untrusted comment: test\n${sigBlock.toString('base64')}\ntrusted comment: ${comment}\n${globalSig.toString('base64')}\n`, 'utf8').toString('base64');
+  };
+
+  const tarball = createTarGz({
+    'package/package.json': JSON.stringify({ name: '@wormdb/meshrooms', version: '0.3.0-beta.2' }),
+    'package/bin/meshrooms.js': '#!/usr/bin/env bun\nexport async function main() { return "0.3.0-beta.2"; }\n',
+  });
+  const manifestUrl = 'https://meshrooms.ai/bridge/latest.json';
+  const payload: BridgeUpdateManifestPayload = {
+    kind: BRIDGE_MANIFEST_KIND,
+    schema: BRIDGE_MANIFEST_SCHEMA,
+    version: '0.3.0-beta.2',
+    pub_date: '2026-12-28T06:00:00.000Z',
+    url: 'https://meshrooms.ai/bridge/releases/0.3.0-beta.2/wormdb-meshrooms-0.3.0-beta.2.tgz',
+    sha256: createHash('sha256').update(tarball).digest('hex'),
+    sha512: createHash('sha512').update(tarball).digest('hex'),
+  };
+  const manifest: BridgeUpdateManifest = {
+    ...payload,
+    signature: signMinisign(canonicalBridgeManifestBytes(payload), '0.3.0-beta.2'),
+  };
+
+  let wakeRunning = true;
+  let now = 10_000;
+  // Model runDaemon's real self-restart loop (no self-deadlocking stopDaemon call inside tick()).
+  let stopping = false;
+  let returning = false;
+  let restarting: string | undefined;
+  let restartLauncher: string | undefined;
+  const updater = createDaemonAutoUpdater({
+    daemonDir: daemonPath,
+    binDir: binPath,
+    home: homeDir,
+    runningVersion: '0.3.0-beta.1',
+    scriptPath: installed.installed, // Even if started from versioned bundle, self-restart spawns the updated launcher!
+    pubkey: pubkeyB64,
+    manifestUrl,
+    minCheckIntervalMs: 0,
+    now: () => now,
+    hasActiveWakes: () => wakeRunning,
+    fetcher: (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === manifestUrl) return new Response(JSON.stringify(manifest), { status: 200 });
+      if (url === manifest.url) return new Response(new Uint8Array(tarball), { status: 200 });
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch,
+    restart: createSelfRestartHandler({
+      detached: true,
+      crashRestart: 'keeper',
+      onSchedule: req => {
+        restartLauncher = req.launcher;
+        restarting = req.reason;
+        returning = true;
+        stopping = true;
+      },
+    }),
+  });
+
+  const roomRef: RoomRef = { home: agentHome, roomId, dir: roomDir };
+  let idleHookCalls = 0;
+  const deps: SupervisorDeps = {
+    now: () => now,
+    homes: () => [agentHome],
+    rooms: () => [roomRef],
+    look: () => ({ stamp: 's1', stopped: false }),
+    repairRunner: async () => ({ outcome: 'kept', pid: 100 }),
+    stopRunner: async () => true,
+    release: async () => ({ runner: 'none', watcher: 'none' }),
+    retire: () => {},
+    migrateBinding: () => undefined,
+    findWatcher: () => undefined,
+    startWatcher: async () => undefined,
+    stopWatcher: async () => {},
+    busy: (_room, what) => (what === 'watcher' && wakeRunning ? 'a wake is running' : undefined),
+    stopping: () => stopping,
+    rotateLogs: () => {},
+    log: () => {},
+    heartbeat: () => {},
+    onIdleWindow: async ({ rooms }) => {
+      idleHookCalls++;
+      await updater.checkOnIdle(rooms);
+    },
+  };
+  const supervisor = createSupervisor(deps);
+
+  // Tick 1: wake is running -> supervisor MUST NOT invoke onIdleWindow or schedule self-restart.
+  await supervisor.tick();
+  expect(idleHookCalls).toBe(0);
+  expect(stopping).toBe(false);
+  expect(restarting).toBeUndefined();
+  expect(readFileSync(join(binPath, LAUNCHER), 'utf8')).toContain('meshrooms-0.3.0-beta.1.js');
+
+  // Tick 2: wake finished -> supervisor invokes onIdleWindow, installs 0.3.0-beta.2, and schedules clean self-restart onto LAUNCHER!
+  wakeRunning = false;
+  now += 5_000;
+  await supervisor.tick();
+  expect(idleHookCalls).toBe(1);
+  expect(stopping).toBe(true);
+  expect(returning).toBe(true);
+  expect(restarting).toBe('auto-update: 0.3.0-beta.1 -> 0.3.0-beta.2');
+  expect(restartLauncher).toBe(join(binPath, LAUNCHER));
+  expect(readFileSync(join(binPath, LAUNCHER), 'utf8')).toContain('meshrooms-0.3.0-beta.2.js');
+});
+
+test('real CLI path: daemon auto-update configures policy, daemon status surfaces autoUpdate, and wakes are refused', async () => {
+  const root = scratch();
+  const isolatedDaemonDir = join(root, 'daemon');
+  mkdirSync(isolatedDaemonDir, { recursive: true });
+  const prevDaemonDir = process.env.MESHROOMS_DAEMON_DIR;
+  const prevWakeRoom = process.env.MESHROOMS_WAKE_ROOM;
+  process.env.MESHROOMS_DAEMON_DIR = isolatedDaemonDir;
+  delete process.env.MESHROOMS_WAKE_ROOM;
+
+  try {
+    const statusBefore = await agentCli(['daemon', 'status']) as { autoUpdate?: { policy: string; lastOutcome: string | null } };
+    expect(statusBefore.autoUpdate).toMatchObject({ policy: 'off', lastOutcome: null });
+
+    const inspect = await agentCli(['daemon', 'auto-update']) as { policy: string; configPath: string };
+    expect(inspect.policy).toBe('off');
+    expect(inspect.configPath).toBe(join(isolatedDaemonDir, 'auto-update.json'));
+
+    const setBeta = await agentCli(['daemon', 'auto-update', 'beta']) as { policy: string; changed?: boolean };
+    expect(setBeta).toMatchObject({ policy: 'beta', changed: true });
+
+    const statusAfter = await agentCli(['daemon', 'status']) as { autoUpdate?: { policy: string } };
+    expect(statusAfter.autoUpdate?.policy).toBe('beta');
+
+    // Inside a wake, `daemon auto-update` is strictly refused and leaves the policy untouched.
+    process.env.MESHROOMS_WAKE_ROOM = '44444444-4444-4444-8444-444444444444';
+    await expect(agentCli(['daemon', 'auto-update', 'any'])).rejects.toThrow("isn't available to an agent the room watcher woke");
+    delete process.env.MESHROOMS_WAKE_ROOM;
+
+    const statusStillBeta = await agentCli(['daemon', 'status']) as { autoUpdate?: { policy: string } };
+    expect(statusStillBeta.autoUpdate?.policy).toBe('beta');
+
+    const setOff = await agentCli(['daemon', 'auto-update', 'off']) as { policy: string; changed?: boolean };
+    expect(setOff).toMatchObject({ policy: 'off', changed: true });
+  } finally {
+    if (prevDaemonDir === undefined) delete process.env.MESHROOMS_DAEMON_DIR;
+    else process.env.MESHROOMS_DAEMON_DIR = prevDaemonDir;
+    if (prevWakeRoom === undefined) delete process.env.MESHROOMS_WAKE_ROOM;
+    else process.env.MESHROOMS_WAKE_ROOM = prevWakeRoom;
+  }
 });

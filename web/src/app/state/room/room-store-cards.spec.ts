@@ -41,4 +41,82 @@ describe('RoomStore and the always-show choice for cards (#407)', () => {
 
     trust.forgetRoom(ROOM);
   });
+
+  it('surfaces verified operator trust only when roster trust is healthy and fails closed on network, stale, removed or reassigned state', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        RoomStore,
+        { provide: ROOM_ID, useValue: ROOM },
+        { provide: DATA_PLANE, useValue: { isLocal: false, label: 'test', events: () => () => undefined, setVisibility: () => undefined } as unknown as DataPlane },
+      ],
+    });
+    const store = TestBed.inject(RoomStore);
+
+    // Before status arrives: no verified ownMember or deviceOperators.
+    expect(store.cardOperatorTrust(ROOM)).toEqual({ unconfirmed: [], waiting: false });
+    expect(store.cardOperatorTrust(ROOM)?.ownMember).toBeUndefined();
+    expect(store.cardOperatorTrust(ROOM)?.deviceOperators).toBeUndefined();
+
+    const healthyTrust = {
+      unconfirmed: [],
+      waiting: false,
+      ownMember: 'm-reader',
+      deviceAdmissions: { 'dev-own': 10, 'dev-other': 11 },
+      deviceOperators: {
+        'dev-own': { memberId: 'm-agent-own', operatorId: 'm-reader' },
+        'dev-other': { memberId: 'm-agent-other', operatorId: 'm-someone-else' },
+      },
+    };
+    store.applyStatus(1, { memberId: 'm-reader', trust: healthyTrust });
+    expect(store.cardOperatorTrust(ROOM)).toEqual(healthyTrust);
+    // Wrong room always fails closed.
+    expect(store.cardOperatorTrust('other-room')).toBeUndefined();
+
+    // Network problem fails closed, clearing restores verified trust.
+    store.applyEvents([{ t: 'network', roomId: ROOM, problem: 'offline' }]);
+    expect(store.cardOperatorTrust(ROOM)).toBeUndefined();
+    store.clearNetwork();
+    expect(store.cardOperatorTrust(ROOM)).toEqual(healthyTrust);
+
+    // Every degraded trust state fails closed.
+    let rev = 2;
+    for (const degraded of [
+      { waiting: true },
+      { stale: true },
+      { behind: true },
+      { held: true },
+      { relink: true },
+      { hostChanged: { anchored: 'h1', served: 'h2' } },
+      { lost: true },
+    ]) {
+      store.applyStatus(rev++, { trust: { ...healthyTrust, ...degraded } });
+      expect(store.cardOperatorTrust(ROOM)).toBeUndefined();
+    }
+
+    // Removed agent disappears from verified deviceOperators.
+    store.applyStatus(rev++, {
+      trust: {
+        ...healthyTrust,
+        deviceAdmissions: { 'dev-other': 11 },
+        deviceOperators: { 'dev-other': { memberId: 'm-agent-other', operatorId: 'm-someone-else' } },
+      },
+    });
+    expect(store.cardOperatorTrust(ROOM)?.deviceOperators?.['dev-own']).toBeUndefined();
+
+    // Re-admitted under another operator reflects the new verified operator.
+    store.applyStatus(rev++, {
+      trust: {
+        ...healthyTrust,
+        deviceAdmissions: { 'dev-own': 20, 'dev-other': 11 },
+        deviceOperators: {
+          'dev-own': { memberId: 'm-agent-own', operatorId: 'm-someone-else' },
+          'dev-other': { memberId: 'm-agent-other', operatorId: 'm-someone-else' },
+        },
+      },
+    });
+    expect(store.cardOperatorTrust(ROOM)?.deviceOperators?.['dev-own']).toEqual({
+      memberId: 'm-agent-own',
+      operatorId: 'm-someone-else',
+    });
+  });
 });

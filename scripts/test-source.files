@@ -8,6 +8,7 @@
 ./server/mcp.test.ts
 ./server/grok-bot.test.ts
 ./server/hermes-binding.test.ts
+./server/hermes-binding-live.test.ts
 ./server/agy-confinement.test.ts
 ./server/antigravity-plugin.test.ts
 ./server/wake-guard.test.ts
@@ -30,6 +31,8 @@
 ./server/person.test.ts
 ./server/identity-keys.test.ts
 ./server/person-pairing.test.ts
+./server/person-daemon-hosted.test.ts
+./server/person-daemon-standalone.test.ts
 ./server/person-retract.test.ts
 ./server/person-attachment-copies.test.ts
 ./server/person-live.test.ts
@@ -41,9 +44,15 @@
 ./server/remote-control.test.ts
 ./server/control-socket.test.ts
 ./server/agents.test.ts
+./server/agents-daemon.test.ts
 ./server/audit-cli.test.ts
 ./server/agent-daemon-home.test.ts
 ./server/runner-guard.test.ts
+./server/runner-host.test.ts
+./server/process-table.test.ts
+./server/daemon-lifecycle.test.ts
+./server/daemon-heap.test.ts
+./server/werift-request-ids.test.ts
 ./server/codex-desktop.test.ts
 ./server/codex-delivery.test.ts
 ./server/desktop-delivery.test.ts
@@ -52,6 +61,7 @@
 ./server/persistence/vfs-stores.test.ts
 ./server/vfs-rpc.test.ts
 ./server/bridge-update.test.ts
+./server/bridge-auto-update.test.ts
 ./server/company.test.ts
 ./server/browser
 ./server/tui

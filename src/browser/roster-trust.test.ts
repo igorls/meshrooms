@@ -539,7 +539,7 @@ describe('catching up through the signed roster chain', () => {
   });
 
   test('a forged or reordered step is refused, and so is an old host taking the room back after a transfer', async () => {
-    const a = await makeDevice('alice'), b = await makeDevice('alice'), x = await makeDevice('mallory');
+    const a = await makeDevice('alice'), b = await makeDevice('bob'), x = await makeDevice('mallory');
     const r1 = await rosterOf(a, [a, b]);
     const r2 = await stepOf(a, b, [a, b], r1);
     const r3 = await stepOf(b, b, [a, b], r2);
@@ -553,7 +553,7 @@ describe('catching up through the signed roster chain', () => {
     expect((await catchUpToRoster({ roomId: room, anchor: r1, anchorHost: a.id, target: r3, fetch: answer({ roster: tampered }, { roster: r3 }) })).reached).toBeUndefined();
     const reordered = await catchUpToRoster({ roomId: room, anchor: r1, anchorHost: a.id, target: r3, fetch: answer({ roster: r3 }, { roster: r2 }) });
     expect(reordered.reached).toBeUndefined();
-    // After a transfer to b, a roster a signs naming itself does not follow: only b may sign or hand on.
+    // After a cross-member transfer to b, a roster a signs naming itself does not follow: only b's member may sign or hand on.
     const retaken = await stepOf(a, a, [a, b], r2);
     const back = await catchUpToRoster({ roomId: room, anchor: r1, anchorHost: a.id, target: retaken, fetch: answer({ roster: r2 }, { roster: retaken }) });
     expect(back.reached).toBeUndefined();
@@ -721,4 +721,47 @@ describe('a removed device no kept roster lists (round 6b, inverted PoC B)', () 
     expect(rosterSigner({ trust: new TrustedDevices(roster), roster, history: [], formerDevices, deviceId: id, at: removedAt + 1 })).toBeUndefined();
   });
 
+});
+
+describe('TrustedDevices.deviceOperators (#407)', () => {
+  test('exposes only host-signed listed agent bindings and omits unverified, delegated, human, self-operated or excluded devices', async () => {
+    const host = await makeDevice('alice');
+    const bob = await makeDevice('bob');
+    const aliceAgent = await makeDevice('agent-a', 'agent', 'alice');
+    const bobAgent = await makeDevice('agent-b', 'agent', 'bob');
+    const unownedAgent = await makeDevice('agent-u', 'agent');
+    const selfOperated = await makeDevice('agent-s', 'agent', 'agent-s');
+    const delegatedAgent = await makeDevice('agent-d', 'agent', 'bob');
+    const r1 = await rosterOf(host, [host, bob, aliceAgent, bobAgent, unownedAgent, selfOperated]);
+    const cert = await certify(bob, delegatedAgent, r1);
+
+    // Without a verified roster: undefined (fail closed).
+    expect(new TrustedDevices(undefined).deviceOperators()).toBeUndefined();
+
+    // Listed agents only: no humans, no operatorless/self-operated agents, no delegated-only agents.
+    const trusted = new TrustedDevices(r1, [cert]);
+    expect(trusted.has(delegatedAgent.id)).toBe(true);
+    expect(trusted.deviceOperators()).toEqual({
+      [aliceAgent.id]: { memberId: 'agent-a', operatorId: 'alice' },
+      [bobAgent.id]: { memberId: 'agent-b', operatorId: 'bob' },
+    });
+
+    // Locally excluded device disappears immediately.
+    const excluded = new TrustedDevices(r1, [cert], false, { ids: new Set([aliceAgent.id]), members: new Set() });
+    expect(excluded.deviceOperators()).toEqual({
+      [bobAgent.id]: { memberId: 'agent-b', operatorId: 'bob' },
+    });
+
+    // Removed in v2 and re-admitted under another operator in v3.
+    const r2 = await rosterOf(host, [host, bob, bobAgent], 2, r1, [{ id: aliceAgent.id, at: 10, revoked: true }]);
+    expect(new TrustedDevices(r2).deviceOperators()).toEqual({
+      [bobAgent.id]: { memberId: 'agent-b', operatorId: 'bob' },
+    });
+    const reassigned = { ...aliceAgent, operatorId: 'bob' };
+    const r3 = await rosterOf(host, [host, bob, bobAgent, reassigned], 3, r2);
+    expect(new TrustedDevices(r3).deviceOperators()).toEqual({
+      [aliceAgent.id]: { memberId: 'agent-a', operatorId: 'bob' },
+      [bobAgent.id]: { memberId: 'agent-b', operatorId: 'bob' },
+    });
+  });
 });

@@ -12,6 +12,15 @@
   transform-origin: 0 100%;
 }
 
+/* It stands over the message box, so it rises out of it and sinks back into it. */
+:host(.mr-task-mention-list) {
+  --pop-from-y: var(--pop-shift);
+}
+
+:host(.mr-task-mention-list:dir(rtl)) {
+  transform-origin: 100% 100%;
+}
+
 .mr-task-mention-list__stage {
   display: inline-flex;
   align-items: center;

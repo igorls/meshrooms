@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { running, tryLock } from './locks';
+import { running, tryLock, type LockOwnerGone } from './locks';
 
 export const RUNNER_RUN_LOCK = 'runner.run.lock';
 /** Exit codes of a runner that stopped on purpose; the same as `listen --until-addressed`'s. */
@@ -33,7 +33,7 @@ export const deviceKey = (roomId: string, deviceId: string) => createHash('sha25
  * Takes this process's place as the runner of the room folder and device, or says who already is. `gone` judges a lock's
  * owner when "its process has exited" isn't enough (a pid reused by another program: see the callers).
  */
-export function claimRunner(input: { roomDir: string; registryDir: string; roomId: string; deviceId: string; ppid?: number; now?: number; gone?: (pid: number) => boolean }): RunnerClaim {
+export function claimRunner(input: { roomDir: string; registryDir: string; roomId: string; deviceId: string; ppid?: number; now?: number; gone?: LockOwnerGone }): RunnerClaim {
   const { roomDir, registryDir, roomId, deviceId, gone } = input;
   mkdirSync(registryDir, { recursive: true, mode: 0o700 });
   const folderLock = join(roomDir, RUNNER_RUN_LOCK), key = deviceKey(roomId, deviceId);

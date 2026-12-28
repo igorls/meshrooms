@@ -339,7 +339,7 @@
   .mr-room-header__title { min-width: 0; font-weight: 750; }
   .mr-room-header__actions { flex: none; flex-wrap: nowrap; gap: var(--space-3); }
   .find-toggle, .mesh-toggle { color: var(--color-text-secondary); padding: var(--space-3); cursor: pointer; border-radius: var(--radius-control); }
-  .find-toggle:hover, .mesh-toggle:hover, .mr-room-header__panel.is-active { color: var(--color-accent-ink); background: var(--color-accent-soft); }
+  .find-toggle:hover, .find-toggle.is-open, .mesh-toggle:hover, .mr-room-header__panel.is-active { color: var(--color-accent-ink); background: var(--color-accent-soft); }
   .crumb { border-inline-start: 1px solid var(--color-border); padding-inline-start: var(--space-5); color: var(--color-text-secondary); white-space: nowrap; }
 }
 

@@ -117,12 +117,27 @@ export class RoomStore {
     );
   }
 
-  cardAdmission(roomId: string, deviceId: string): number | undefined {
+  private verifiedTrust(roomId: string): StatusParts['trust'] | undefined {
     const trust = this._trust();
     if (roomId !== this.roomId || this._network() || trust.waiting || trust.stale || trust.behind || trust.held ||
         trust.relink || trust.hostChanged || trust.lost) return undefined;
-    const admission = trust.deviceAdmissions?.[deviceId];
+    return trust;
+  }
+
+  cardAdmission(roomId: string, deviceId: string): number | undefined {
+    const admissions = this.verifiedTrust(roomId)?.deviceAdmissions;
+    if (!admissions || !Object.hasOwn(admissions, deviceId)) return undefined;
+    const admission = admissions[deviceId];
     return typeof admission === 'number' ? admission : undefined;
+  }
+
+  /**
+   * Verified host-signed roster trust for card operator checks in `roomId`, or `undefined` whenever this store is
+   * for another room, has a network problem, or its verified roster is waiting, stale, behind, held, relinking,
+   * host-changed or lost.
+   */
+  cardOperatorTrust(roomId: string): StatusParts['trust'] | undefined {
+    return this.verifiedTrust(roomId);
   }
 
   setRoomId(roomId: string): void {

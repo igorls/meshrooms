@@ -23,7 +23,7 @@ import { RelayReplayGuard } from '../../src/browser/relay-replay';
 import { PROTOCOL_HEADER, PROTOCOL_VERSION, type RoomStatus } from '../../src/browser/protocol';
 import { BrowserLobby } from './lobby';
 import { browserHandler } from './http';
-import { RELAY_STATE_MAX_BODY_BYTES, RelayService, type RelaySocketData } from './relay';
+import { RELAY_STATE_MAX_BODY_BYTES, RELAY_STATUS_REFRESH_MS, RelayService, type RelaySocketData } from './relay';
 import { WakeConnector } from './wake-connector';
 import {
   BrowserAgent,
@@ -89,7 +89,7 @@ type TestStack = {
   stop: () => void;
 };
 
-function startTestStack(options: { blockWsUpgrade?: boolean; relayDisabled?: boolean } = {}): TestStack {
+function startTestStack(options: { blockWsUpgrade?: boolean; relayDisabled?: boolean; statusRefreshMs?: number } = {}): TestStack {
   const dir = makeTempDir('mr-stack-');
   const lobbyDbPath = join(dir, 'lobby.sqlite');
   const relayDbPath = join(dir, 'relay.sqlite');
@@ -141,6 +141,7 @@ function startTestStack(options: { blockWsUpgrade?: boolean; relayDisabled?: boo
     lobby,
     wakeConnector,
     dbPath: relayDbPath,
+    ...(options.statusRefreshMs !== undefined ? { statusRefreshMs: options.statusRefreshMs } : {}),
     log: line => logs.push(line),
   });
   handler = browserHandler(lobby, origin, dir, {
@@ -235,7 +236,10 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
   }, 30_000);
 
   test('a bridge runner takes room status from the relay socket and polls none while it does; with the socket gone it falls back to a slow poll', async () => {
-    const stack = startTestStack();
+    expect(RELAY_STATUS_REFRESH_MS).toBe(10_000);
+    expect(CONNECTING_POLL_MS).toBe(10_000);
+    const connectingPollMs = 300;
+    const stack = startTestStack({ statusRefreshMs: 250 });
     const { agent, agentId, roomId } = await setupRoomWithAgents(stack, 'Quiet');
     // Count the status polls the agent's device makes: pushes never go through execute.
     let polls = 0;
@@ -246,28 +250,28 @@ describe('E2E WSS + HTTPS Relay & Cloud Agent Acceptance Tests (Issue #139 Secti
     }) as typeof stack.lobby.execute;
     const controller = new AbortController(), started = Date.now();
     // Passes come round every 50 ms here instead of every second, so an idle poll without pushes would come every 0.5 s.
-    const bridge = runBridge(agent, () => {}, { signal: controller.signal, pause: ms => Bun.sleep(Math.min(ms, 50)) }).catch(() => undefined);
+    const bridge = runBridge(agent, () => {}, { signal: controller.signal, connectingPollMs, gatherMs: 0, gatherDeadlineMs: 100, pause: ms => Bun.sleep(Math.min(ms, 50)) }).catch(() => undefined);
     try {
       // Read from the service's memory, not by a status of the host's, which would bring the host online for the agent
       // to connect to, and its offers to a device that never answers would be what this measured.
       const presence = (stack.lobby as unknown as { presence: Map<string, { session: string; at: number }> }).presence;
       const online = async () => { const seen = presence.get(`${roomId}:${agentId.id}`); return seen && seen.at > Date.now() - 25_000 ? seen.session : undefined; };
-      for (const by = Date.now() + 15_000; !(await online()); await Bun.sleep(100)) if (Date.now() > by) throw new Error('the agent never came online');
+      for (const by = Date.now() + 15_000; !(await online()); await Bun.sleep(50)) if (Date.now() > by) throw new Error('the agent never came online');
       // Let it settle on the socket, then watch a quiet stretch past one refresh: no status poll at all, while its
       // presence moves forward from the pushes alone.
-      await Bun.sleep(1500);
+      await Bun.sleep(300);
       const before = polls, seenAt = presence.get(`${roomId}:${agentId.id}`)!.at;
-      for (const by = Date.now() + 12_000; presence.get(`${roomId}:${agentId.id}`)!.at <= seenAt; await Bun.sleep(100))
+      for (const by = Date.now() + 5_000; presence.get(`${roomId}:${agentId.id}`)!.at <= seenAt; await Bun.sleep(50))
         if (Date.now() > by) throw new Error('no push refreshed the agent\u2019s presence');
       expect(polls - before).toBe(0);
       // The socket gone, and upgrades refused: it polls again, slowly (one pass in ten), never every pass.
       stack.setBlockWsUpgrade(true);
       stack.relay.close();
-      // Past the first 10 s of the agent's offer to the host (online from the setup's own status), which polls each pass
+      // Past the connecting window of the agent's offer to the host (online from the setup's own status), which polls each pass
       // for its answer: what's left is the idle fallback.
-      await Bun.sleep(Math.max(500, started + CONNECTING_POLL_MS + 500 - Date.now()));
+      await Bun.sleep(Math.max(300, started + connectingPollMs + 300 - Date.now()));
       const fallback = polls;
-      await Bun.sleep(2000);
+      await Bun.sleep(1_500);
       const made = polls - fallback;
       expect(made).toBeGreaterThan(0);
       expect(made).toBeLessThan(12);

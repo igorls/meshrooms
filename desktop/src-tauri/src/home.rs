@@ -204,10 +204,70 @@ fn recovery_proof(link: &str, room: &str) -> Option<crate::links::LinkProof> {
     }
 }
 
+fn valid_session_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Strictly validates Hermes drawer requests before forwarding to the local daemon (zero arbitrary fields or paths).
+fn hermes_route(action: &str, payload: Option<&Value>) -> Option<(&'static str, &'static str, Option<String>)> {
+    match action {
+        "hermes-list" => Some(("GET", "/api/local/app/hermes", None)),
+        "hermes-bind" => {
+            let p = payload?.as_object()?;
+            let room_id = p.get("roomId")?.as_str().filter(|id| crate::links::room_id(id))?;
+            let identity_id = p.get("identityId")?.as_str().filter(|id| crate::links::room_id(id))?;
+            let mode = p.get("mode").and_then(Value::as_str).unwrap_or("new");
+            let body = match mode {
+                "new" => json!({ "roomId": room_id, "identityId": identity_id, "mode": "new" }),
+                "existing" => {
+                    let session_id = p.get("sessionId")?.as_str().filter(|s| valid_session_id(s))?;
+                    json!({ "roomId": room_id, "identityId": identity_id, "mode": "existing", "sessionId": session_id })
+                }
+                _ => return None,
+            };
+            Some(("POST", "/api/local/app/hermes/bind", Some(body.to_string())))
+        }
+        "hermes-control" => {
+            let p = payload?.as_object()?;
+            let room_id = p.get("roomId")?.as_str().filter(|id| crate::links::room_id(id))?;
+            let identity_id = p.get("identityId")?.as_str().filter(|id| crate::links::room_id(id))?;
+            let op = p.get("op")?.as_str()?;
+            if !matches!(op, "pause" | "resume" | "off" | "check") {
+                return None;
+            }
+            let body = json!({ "roomId": room_id, "identityId": identity_id, "action": op });
+            Some(("POST", "/api/local/app/hermes/control", Some(body.to_string())))
+        }
+        _ => None,
+    }
+}
+
 #[tauri::command]
-pub async fn home_bridges(window: WebviewWindow, action: String, id: Option<String>, link: Option<String>) -> Result<Value, String> {
+pub async fn home_bridges(window: WebviewWindow, action: String, id: Option<String>, link: Option<String>, payload: Option<Value>) -> Result<Value, String> {
     ours(&window)?;
     let app = window.app_handle().clone();
+    if action == "open-approvals" {
+        tauri::async_runtime::spawn_blocking(move || crate::approvals::show(&app))
+            .await
+            .map_err(|_| "Could not open Approvals.".to_string())?;
+        return Ok(json!({"ok": true}));
+    }
+    if let Some((method, path, body_json)) = hermes_route(&action, payload.as_ref()) {
+        let is_bind = action == "hermes-bind";
+        return tauri::async_runtime::spawn_blocking(move || {
+            let (port, token) = crate::proven_endpoint()?;
+            let res = crate::loopback_http_json_body(port, method, path, Some(&token), body_json.as_deref(), 20)?;
+            if is_bind {
+                // Route every Hermes bind request directly into the native Approvals window for review.
+                crate::approvals::show(&app);
+            }
+            Ok(res)
+        }).await.map_err(|_| "Hermes request did not finish.".to_string())?;
+    }
     let recover = action == "recover";
     let (method, path) = if recover { bridge_route("list", None) } else { bridge_route(&action, id.as_deref()) }
         .ok_or("Invalid bridge request.")?;
@@ -524,5 +584,23 @@ mod tests {
         assert!(bridge_route("manage-all", None).is_none());
         assert!(bridge_route("restart", Some("123")).is_none());
         assert!(bridge_route("run", Some(&key)).is_none());
+    }
+
+    #[test]
+    fn hermes_routes_strictly_validate_ids_modes_sessions_and_actions() {
+        let room = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let agent = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        assert_eq!(hermes_route("hermes-list", None).unwrap().0, "GET");
+        let bind_new = hermes_route("hermes-bind", Some(&json!({ "roomId": room, "identityId": agent, "mode": "new", "extra": "ignored" }))).unwrap();
+        assert_eq!(bind_new.0, "POST");
+        assert_eq!(bind_new.1, "/api/local/app/hermes/bind");
+        assert!(!bind_new.2.unwrap().contains("extra"));
+        let bind_existing = hermes_route("hermes-bind", Some(&json!({ "roomId": room, "identityId": agent, "mode": "existing", "sessionId": "20261228_060000_ab12cd" }))).unwrap();
+        assert!(bind_existing.2.unwrap().contains("20261228_060000_ab12cd"));
+        assert!(hermes_route("hermes-bind", Some(&json!({ "roomId": room, "identityId": agent, "mode": "existing" }))).is_none());
+        assert!(hermes_route("hermes-bind", Some(&json!({ "roomId": "../bad", "identityId": agent, "mode": "new" }))).is_none());
+        assert!(hermes_route("hermes-bind", Some(&json!({ "roomId": room, "identityId": agent, "mode": "existing", "sessionId": "../escape" }))).is_none());
+        assert_eq!(hermes_route("hermes-control", Some(&json!({ "roomId": room, "identityId": agent, "op": "pause" }))).unwrap().1, "/api/local/app/hermes/control");
+        assert!(hermes_route("hermes-control", Some(&json!({ "roomId": room, "identityId": agent, "op": "approve" }))).is_none());
     }
 }

@@ -1,6 +1,7 @@
-/* meshrooms.ai v2, the public English home at /. The previous page's world, unchanged: cool paper, a navy rail, cobalt actions,
-   Manrope, the product drawn in HTML. New here: the mark does work. A cap is a room, a thread is a link between
-   devices, a pulse is something shared. Stays inside the site's Content-Security-Policy: this file is the only style. */
+/* meshrooms.ai v3, the public English home. v2's world, unchanged: cool paper, cobalt actions, Manrope, the
+   product drawn in HTML, the mark doing work (a cap is a room, a thread is a link between devices, a pulse is something
+   shared). New here: the mark is the whole first screen and each cap is a room; scrolling turns it from room to room.
+   Stays inside the site's Content-Security-Policy: this file is the only style. */
 
 @font-face {
   font-family: "Manrope Variable";
@@ -39,6 +40,10 @@
   --dim-coral: #f6aeb7;
   --dim-amber: #f5d595;
   --dim-teal: #97dfd1;
+  /* A cap with its light off, in the hero's mark: the cool grey of the paper, a step down. */
+  --grey: #d5dbe4;
+  --nav-h: 72px;
+  --gut: clamp(16px, 4.4vw, 64px);
   --radius: 16px;
   --shadow: 0 1px 2px rgba(19, 27, 38, 0.06), 0 12px 32px -12px rgba(19, 27, 38, 0.18);
   --out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -583,14 +588,52 @@ h3 {
     background: var(--ink);
   }
 }
+.nav-links-rooms {
+  display: none;
+}
 @media (max-width: 500px) {
   .nav-actions .btn {
     display: none;
+  }
+  /* Past the hero: "Open a room" takes "My rooms"' place (that one is in the menu now). */
+  .nav-links .nav-links-rooms {
+    display: block;
+  }
+  .nav.is-past .nav-rooms {
+    display: none;
+  }
+  .nav.is-past .nav-actions .btn {
+    display: inline-flex;
+    min-height: 40px;
+    padding: 0 14px;
+    font-size: 0.88rem;
+    animation: nav-swap-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .nav.is-past .nav-actions .btn svg {
+    display: none;
+  }
+  .nav.is-back .nav-rooms {
+    animation: nav-swap-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+@keyframes nav-swap-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav.is-past .nav-actions .btn,
+  .nav.is-back .nav-rooms {
+    animation: none;
   }
 }
 @media (max-width: 380px) {
   .nav-row {
     gap: 8px;
+  }
+  .nav.is-past .nav-actions .btn {
+    padding: 0 11px;
   }
   .nav-actions {
     gap: 6px;
@@ -609,39 +652,78 @@ h3 {
     font-size: 1.15rem;
   }
 }
-
-/* ---------- Hero ---------- */
-.hero {
-  padding: clamp(28px, 5vw, 64px) 0 clamp(56px, 8vw, 104px);
-}
-.hero-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 40px;
-  align-items: center;
-}
-@media (min-width: 1040px) {
-  .hero-grid {
-    grid-template-columns: minmax(0, 47fr) minmax(0, 53fr);
-    gap: 64px;
+@media (max-width: 340px) {
+  .nav.is-past .wordmark {
+    font-size: 1.04rem;
   }
 }
-.hero-copy {
+
+/* ---------- Hero: the mark is four rooms ---------- */
+
+/* Without the script the hero is one screen, the mark drawn whole under the headline. With it, the hero is a short
+   runway: one pinned screen, plus half a screen for each scroll that turns the mark (--run, set by the script, which
+   takes each scroll as one whole turn however far it would have moved the page). The nav floats over it. */
+.hero {
+  position: relative;
+  margin-top: calc(-1 * var(--nav-h));
+}
+.js .hero {
+  height: calc(100svh * (1 + var(--run, 2)));
+}
+.hero-pin {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: hidden;
   display: grid;
-  gap: 24px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: calc(var(--nav-h) + clamp(6px, 2vh, 22px)) 0 clamp(16px, 3vh, 30px);
+}
+.hero-head {
+  position: relative;
+  z-index: 3;
+  padding: 0 var(--gut);
+  text-align: center;
+  pointer-events: none;
 }
 .hero h1 {
-  font-size: clamp(2.1rem, 6.4vw, 3rem);
+  font-size: clamp(2rem, 3.55vw, 3.5rem);
+  letter-spacing: -0.04em;
 }
-@media (min-width: 1040px) {
-  /* Beside the stage the line is set in three: what it is, who it is for, what they do. */
-  .hero h1 {
-    font-size: clamp(2.1rem, 3.3vw, 3rem);
-  }
-  .h1-line {
-    display: block;
-    white-space: nowrap;
-  }
+.hero .h1-line {
+  white-space: nowrap;
+}
+.hero-foot {
+  grid-row: 3;
+  position: relative;
+  z-index: 3;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 24px;
+  padding: 0 var(--gut);
+  pointer-events: none;
+}
+.hero-foot > * {
+  pointer-events: auto;
+}
+.hero-foot .lede {
+  max-width: 21em;
+  font-size: 1.02rem;
+}
+.hero-act {
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+  max-width: 19em;
+  text-align: right;
+}
+/* The small words on the hero sit where a room's light falls, so they take the darker grey: 4.5:1 or better under
+   every room's glow. */
+.hero-act .fine {
+  color: var(--ink-2);
+  font-size: 0.86rem;
+  line-height: 1.45;
 }
 .fine {
   color: var(--ink-3);
@@ -649,325 +731,906 @@ h3 {
   max-width: 36em;
 }
 
-/* The stage: the app frame, with the mark growing out of its top-left corner. */
-.stage {
+/* The mark, still and whole: only when the script does not run. It fits the space between the words. */
+.hero-still {
+  grid-row: 2;
   position: relative;
-  padding-top: 122px;
+  min-height: 0;
 }
-.stage figcaption {
-  margin-top: 12px;
-  text-align: center;
-  color: var(--ink-3);
-  font-size: 0.82rem;
-}
-.stage-mark {
+.hero-still .livemark {
   position: absolute;
-  z-index: 0;
-  left: 2px;
-  top: 0;
-  width: 174px;
+  left: 0;
+  top: 12px;
+  width: 100%;
+  height: calc(100% - 24px);
 }
-.stage-mark .cap {
-  cursor: pointer;
+.js .hero-still,
+html:not(.js) .hero-world,
+html:not(.js) .rooms-index {
+  display: none;
 }
-/* The opening: the caps come up front to back in the colours of the logo, so the mark is whole for a moment. Then
-   the rooms that are not open go to rest, back to front, as their threads reach the list. */
-.stage-mark .cap-rise {
-  animation: sprout 0.46s var(--spring) both;
-}
-.stage-mark .cap-fill {
-  animation: rest 0.34s ease-out both;
-}
-.stage-mark .cap-cobalt .cap-rise {
-  animation-delay: 0.04s;
-}
-.stage-mark .cap-teal .cap-rise {
-  animation-delay: 0.1s;
-}
-.stage-mark .cap-amber .cap-rise {
-  animation-delay: 0.16s;
-}
-.stage-mark .cap-coral .cap-rise {
-  animation-delay: 0.22s;
-}
-.stage-mark .cap-coral .cap-fill {
-  animation-delay: 0.7s;
-}
-.stage-mark .cap-amber .cap-fill {
-  animation-delay: 0.77s;
-}
-.stage-mark .cap-teal .cap-fill {
-  animation-delay: 0.84s;
-}
-.stage-mark .cap-cobalt .cap-fill {
-  animation-delay: 0.91s;
-}
-/* Held on their first frame until the stage is in view (main.js adds .is-seen). */
-.js .stage:not(.is-seen) .stage-mark .cap-rise,
-.js .stage:not(.is-seen) .stage-mark .cap-fill {
-  animation-play-state: paused;
-}
-@keyframes sprout {
-  from {
-    transform: translateY(46%) scale(0.5);
-    opacity: 0;
-  }
-  45% {
-    opacity: 1;
-  }
-}
-@keyframes rest {
-  from {
-    fill: var(--lit);
-  }
-}
-/* Once the opening has played, a cap that blips or is pointed at behaves like any other. */
-.stage.is-open .stage-mark .cap-fill,
-.stage.is-open .stage-mark .cap-rise {
-  animation: none;
-}
-.stage.is-open .stage-mark .cap.is-blip .cap-rise {
-  animation: blip 0.55s var(--out);
-}
-.stage.is-open .stage-mark .cap.is-blip .cap-fill {
-  animation: flash 0.9s linear;
-}
-.stage-frame {
-  position: relative;
-  z-index: 1;
+
+/* The rooms, as a list down the left edge: which one is lit, and a way to go straight to one. */
+.rooms-index {
+  position: absolute;
+  z-index: 3;
+  left: var(--gut);
+  top: 50%;
+  translate: 0 -50%;
   display: grid;
-  grid-template-columns: 218px minmax(0, 1fr);
-  /* A fixed window: a room with more to say than fits scrolls inside it, as the app does. */
-  height: 560px;
-  border-radius: 20px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  background: var(--card);
-  box-shadow: var(--shadow);
+  gap: 10px;
 }
-.rail {
+.rooms-index ol {
+  display: grid;
+  gap: 2px;
+}
+.rooms-index button {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 56px 10px 20px 0;
-  background: var(--navy);
-  color: #fff;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 12px 6px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition:
+    background 0.3s var(--out),
+    color 0.3s,
+    box-shadow 0.3s;
 }
-.rail-title {
-  padding-left: 40px;
-  color: #93a3b8;
-  font-weight: 700;
+.rooms-index button:hover {
+  color: var(--ink);
+}
+.rooms-index button[aria-current="true"] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow:
+    0 1px 2px rgba(19, 27, 38, 0.06),
+    0 8px 20px -12px rgba(19, 27, 38, 0.3);
+}
+.rooms-index .capglyph {
+  width: 22px;
+  height: 21px;
+}
+/* A room's cap in the list is grey like its cap in the mark, and takes its colour when that room is in front. */
+.rooms-index .capglyph .cap-fill {
+  fill: var(--grey);
+  transition: fill 0.35s;
+}
+.rooms-index [aria-current="true"] .cap-cobalt .cap-fill,
+.rooms-index .is-all .cap-cobalt .cap-fill {
+  fill: var(--cap-cobalt);
+}
+.rooms-index [aria-current="true"] .cap-coral .cap-fill,
+.rooms-index .is-all .cap-coral .cap-fill {
+  fill: var(--cap-coral);
+}
+.rooms-index [aria-current="true"] .cap-amber .cap-fill,
+.rooms-index .is-all .cap-amber .cap-fill {
+  fill: var(--cap-amber);
+}
+.rooms-index [aria-current="true"] .cap-teal .cap-fill,
+.rooms-index .is-all .cap-teal .cap-fill {
+  fill: var(--cap-teal);
+}
+.index-note {
+  padding-left: 10px;
+  color: var(--ink-2);
   font-size: 0.78rem;
 }
-.rail-rooms {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
+/* Past the rooms to the next section: a quiet line under the list, its arrow in a ring that lines up with the caps
+   above. Grey text and no fill, so "Get a room" stays the one thing on the screen asking to be pressed. */
+.rooms-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  justify-self: start;
+  min-height: 40px;
+  margin-top: 6px;
+  padding: 6px 12px 6px 7px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink-2);
+  font: 600 0.84rem/1.2 var(--sans);
+  cursor: pointer;
+  transition: color 0.2s;
 }
-/* The open room's highlight. With the script it is one piece that slides from row to row. */
-.rail-pill {
-  display: none;
+.rooms-skip i {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line-2);
+  border-radius: 50%;
+  transition: border-color 0.2s;
+}
+.rooms-skip svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.25s var(--out);
+}
+.rooms-skip:hover {
+  color: var(--ink);
+}
+.rooms-skip:hover i {
+  border-color: var(--ink-3);
+}
+.rooms-skip:hover svg {
+  transform: translateY(2px);
+}
+/* Where the skip lands: focus moves there, without a ring round the whole section. */
+section[tabindex="-1"]:focus {
+  outline: none;
+}
+
+/* The way in, on the blue cap once the rooms have closed into the logo: the primary button turned inside out, white on
+   the blue, sized to the cap (--du, px per cap unit, set by main.js, which also places it, tilts it with the cap and
+   fades it in). Its ring is white, since a blue one would vanish on the cap. */
+.dome-cta {
+  --du: 7px;
   position: absolute;
   left: 0;
   top: 0;
-  border-radius: 10px;
-  background: #263a54;
-  pointer-events: none;
-}
-.js .rail-pill {
-  display: block;
-}
-.js .rail-pill.is-ready {
-  transition:
-    transform 0.34s var(--out),
-    width 0.34s var(--out);
-}
-.js .rail-room.is-active,
-.js .rail-room.is-active:hover {
-  background: none;
-}
-.rail-room {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: calc(100% - 30px);
-  min-height: 40px;
-  margin-left: 30px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 10px;
-  background: none;
-  color: #c3cddb;
-  font-weight: 600;
-  font-size: 0.86rem;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background 0.2s,
-    color 0.2s;
-}
-.rail-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rail-room:hover,
-.rail-room.is-hot {
-  background: var(--navy-2);
-  color: #fff;
-}
-/* A message just landed in a room you are not looking at. */
-.rail-room.is-pinged .rail-name {
-  animation: ping 0.9s ease-out;
-}
-@keyframes ping {
-  from,
-  30% {
-    color: #fff;
-  }
-}
-.rail-room.is-active {
-  background: #263a54;
-  color: #fff;
-}
-.rail .capglyph .cap-fill {
-  transition: fill 0.4s;
-}
-.rail .capglyph.cap-cobalt .cap-fill {
-  fill: #3d5591;
-}
-.rail .capglyph.cap-coral .cap-fill {
-  fill: #7d4553;
-}
-.rail .capglyph.cap-amber .cap-fill {
-  fill: #7a6338;
-}
-.rail .capglyph.cap-teal .cap-fill {
-  fill: #2b6a69;
-}
-.rail-room.is-active .capglyph.cap-cobalt .cap-fill,
-.rail-room.has-unread .capglyph.cap-cobalt .cap-fill {
-  fill: #5c8bff;
-}
-.rail-room.is-active .capglyph.cap-coral .cap-fill,
-.rail-room.has-unread .capglyph.cap-coral .cap-fill {
-  fill: var(--cap-coral);
-}
-.rail-room.is-active .capglyph.cap-amber .cap-fill,
-.rail-room.has-unread .capglyph.cap-amber .cap-fill {
-  fill: var(--cap-amber);
-}
-.rail-room.is-active .capglyph.cap-teal .cap-fill,
-.rail-room.has-unread .capglyph.cap-teal .cap-fill {
-  fill: var(--cap-teal);
-}
-.rail-me {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: auto;
-  padding-left: 40px;
-  color: #c3cddb;
-  font-weight: 600;
-  font-size: 0.84rem;
-}
-.rail-me .av {
-  width: 26px;
-  height: 26px;
-  font-size: 0.72rem;
-}
-.rail-count {
-  flex: none;
-  min-width: 20px;
-  padding: 1px 6px;
+  z-index: 3;
+  transform-origin: 0 0;
+  gap: clamp(8px, calc(1.3 * var(--du)), 11px);
+  min-height: clamp(40px, calc(6.4 * var(--du)), 52px);
+  padding: 0 clamp(14px, calc(2.8 * var(--du)), 24px);
   border-radius: 999px;
   background: #fff;
-  color: var(--navy);
-  font-weight: 800;
-  font-size: 0.72rem;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  animation: pop 0.3s var(--out);
-}
-@keyframes pop {
-  from {
-    transform: scale(0.4);
-    opacity: 0;
-  }
-}
-.stage .thread {
-  stroke: var(--navy-line);
-}
-.stage .thread.cap-cobalt.is-live {
-  stroke: #5c8bff;
-}
-.stage .thread.is-open {
-  stroke-width: 2;
-}
-.stage .pulse.cap-cobalt {
-  fill: #7fa3ff;
-}
-
-/* The room */
-.room {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
-  background: var(--paper);
-  min-width: 0;
-  min-height: 0;
-}
-/* The rooms share one cell, so the frame keeps the height of the fullest one and never jumps when you switch. */
-.room-pane {
-  grid-area: 1 / 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-.js .stage .room-pane[hidden] {
-  display: flex !important;
+  color: var(--cobalt-hover);
+  font-size: clamp(13px, calc(2.25 * var(--du)), 17px);
+  white-space: nowrap;
+  box-shadow:
+    0 1px 2px rgba(12, 34, 102, 0.24),
+    0 12px 28px -12px rgba(12, 34, 102, 0.6);
+  opacity: 0;
   visibility: hidden;
 }
-.room-head > div {
-  flex: 1;
-  min-width: 0;
+/* A phone's cap is small: a smaller button with the short label, its tap area taller than it looks. */
+.dome-cta.is-short {
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px 0 13px;
 }
-.crew {
-  display: flex;
-  flex: none;
-  padding-left: 6px;
+.dome-cta.is-short svg {
+  width: 13px;
+  height: 13px;
 }
-.crew .av {
-  width: 24px;
-  height: 24px;
-  margin-left: -6px;
-  font-size: 0.66rem;
-  box-shadow: 0 0 0 2px var(--card);
+.dome-cta::before {
+  content: "";
+  position: absolute;
+  inset: -5px 0;
 }
-.crew .av-agent {
-  border-radius: 7px;
+.dome-cta:hover {
+  background: var(--cobalt-soft);
 }
-.crew .av svg {
-  width: 12px;
-  height: 12px;
+.dome-cta:focus-visible {
+  outline-color: #fff;
+  border-radius: 999px;
 }
-/* Switching rooms: the header settles in, then the messages arrive in order. */
-.room-pane.is-swap .room-head > * {
-  animation: head-in 0.3s var(--out) backwards;
+.dome-cta.is-short .dome-long,
+.dome-cta:not(.is-short) .dome-short,
+html:not(.js) .dome-cta {
+  display: none;
 }
-.room-pane.is-swap .room-head > .crew {
-  animation-delay: 0.06s;
+
+/* ---------- The world: the four caps, their light, and the ground they stand on ---------- */
+
+.hero-world {
+  --u: 9px;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
 }
-@keyframes head-in {
+/* Both lie over the caps, but only below the front cap's rim, where no other cap stands: the rooms behind stay grey, and
+   the paper-coloured gaps between the caps never show against a tint. Both are soft, so they are cheap to move. */
+.ground,
+.glow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.ground {
+  z-index: 30;
+  width: calc(46 * var(--u));
+  height: calc(6 * var(--u));
+  background: radial-gradient(closest-side, rgba(19, 27, 38, 0.16), rgba(19, 27, 38, 0.05) 60%, rgba(19, 27, 38, 0));
+}
+/* The room in front stands in its own light: its colour pools on the page round its stem. Laid out at a fifth of its
+   size; the script scales it up. */
+.glow {
+  z-index: 31;
+  width: calc(26 * var(--u));
+  height: calc(7.2 * var(--u));
+  transform-origin: 0 0;
+}
+.glow-cobalt {
+  background: radial-gradient(closest-side, rgba(38, 87, 215, 0.15), rgba(38, 87, 215, 0.085) 42%, rgba(38, 87, 215, 0.03) 72%, rgba(38, 87, 215, 0));
+}
+.glow-coral {
+  background: radial-gradient(closest-side, rgba(255, 82, 104, 0.17), rgba(255, 82, 104, 0.095) 42%, rgba(255, 82, 104, 0.035) 72%, rgba(255, 82, 104, 0));
+}
+.glow-amber {
+  background: radial-gradient(closest-side, rgba(255, 181, 46, 0.24), rgba(255, 181, 46, 0.13) 42%, rgba(255, 181, 46, 0.045) 72%, rgba(255, 181, 46, 0));
+}
+.glow-teal {
+  background: radial-gradient(closest-side, rgba(0, 199, 165, 0.19), rgba(0, 199, 165, 0.1) 42%, rgba(0, 199, 165, 0.035) 72%, rgba(0, 199, 165, 0));
+}
+
+/* One cap. Its box is in cap units (u): the mark's cap path runs from -29 to 29 across, the dome rises to -26 and the
+   stem hangs to 25. The script places the box so the middle of the cap's rim (0, 0) lands where the turn puts it. */
+.shroom {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(64 * var(--u));
+  height: calc(61 * var(--u));
+  transform-origin: calc(32 * var(--u)) calc(30 * var(--u));
+}
+/* Layers only while the mark moves: at rest the caps and their words are drawn again at full sharpness. */
+.hero.is-moving .shroom {
+  will-change: transform;
+}
+.sh-rise {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 70%;
+}
+.sh-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.sh-grey .sh-body {
+  fill: var(--grey);
+}
+.sh-grey .sh-sheen {
+  fill: #fff;
+  opacity: 0.38;
+}
+.sh-grey .sh-shade {
+  fill: #0d1726;
+  opacity: 0.07;
+}
+.sh-lit .sh-sheen {
+  fill: #fff;
+  opacity: 0.18;
+}
+.sh-lit .sh-shade {
+  fill: #000;
+  opacity: 0.18;
+}
+.sh-cobalt .sh-lit .sh-body {
+  fill: var(--cap-cobalt);
+}
+.sh-coral .sh-lit .sh-body {
+  fill: var(--cap-coral);
+}
+.sh-amber .sh-lit .sh-body {
+  fill: var(--cap-amber);
+}
+.sh-teal .sh-lit .sh-body {
+  fill: var(--cap-teal);
+}
+/* The mark's gaps: each cap is trimmed by half a stroke, and cuts the caps behind it by the other half. */
+.sh-halo {
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 4.5;
+  stroke-linejoin: round;
+}
+
+/* On arrival the four caps come up out of the ground, back to front. */
+.is-sprouting .sh-rise {
+  animation: sprout 0.85s var(--spring) both;
+}
+.is-sprouting .sh-coral .sh-rise {
+  animation-delay: 0.04s;
+}
+.is-sprouting .sh-amber .sh-rise {
+  animation-delay: 0.14s;
+}
+.is-sprouting .sh-teal .sh-rise {
+  animation-delay: 0.21s;
+}
+.is-sprouting .sh-cobalt .sh-rise {
+  animation-delay: 0.3s;
+}
+@keyframes sprout {
   from {
+    transform: translateY(9%) scale(0.1);
     opacity: 0;
-    transform: translateX(-6px);
+  }
+  35% {
+    opacity: 1;
   }
 }
+
+/* A cap blips when something lands in its room while you look at another one. */
+.shroom.is-blip .sh-rise {
+  animation: blip 0.6s var(--out);
+}
+@keyframes blip {
+  30% {
+    transform: translateY(-5%) scale(1.04);
+  }
+}
+.shroom.is-peek .sh-rise {
+  transform: translateY(-1.5%);
+  transition: transform 0.3s var(--out);
+}
+
+/* ---------- Inside a cap: the room, as a scene ---------- */
+
+/* People and agents stand in a row inside the dome; what they say rises out of it, so a line is never cut. The room
+   faces out of the cap: the script turns it with the cap (rotateY about the cap's axis, 26 units behind the face) and
+   fades it as it goes round the side, so a cap at the side or the back is plain grey. */
+.sh-scene {
+  position: absolute;
+  left: calc(8 * var(--u));
+  top: calc(7 * var(--u));
+  width: calc(48 * var(--u));
+  height: calc(23 * var(--u));
+  font-size: clamp(13px, calc(var(--u) * 1.42), 15px);
+  line-height: 1.4;
+  perspective: calc(160 * var(--u));
+}
+/* The people are cut to the dome (inside its trimmed edge), so turning away they never slide off it. */
+.sc-stage {
+  position: absolute;
+  inset: 0;
+  perspective: calc(160 * var(--u));
+  clip-path: ellipse(calc(26.5 * var(--u)) calc(27 * var(--u)) at 50% calc(23.6 * var(--u)));
+}
+/* No backface rule: a room has faded out (main.js) long before it could turn its back to you. */
+.sc-turn,
+.sc-talk {
+  position: absolute;
+  inset: 0;
+}
+/* Inside the room: a soft light behind the people (it fades out before every edge of its box), and the floor they
+   stand on. */
+.sc-room {
+  position: absolute;
+  left: calc(1 * var(--u));
+  right: calc(1 * var(--u));
+  top: calc(2 * var(--u));
+  bottom: 0;
+  background: radial-gradient(closest-side at 50% 62%, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.08) 50%, rgba(255, 255, 255, 0));
+}
+.sc-room::after {
+  content: "";
+  position: absolute;
+  left: 14%;
+  right: 14%;
+  bottom: calc(-0.4 * var(--u));
+  height: calc(3.2 * var(--u));
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(8, 16, 40, 0.16), rgba(8, 16, 40, 0.05) 65%, rgba(8, 16, 40, 0));
+}
+.sc-bubbles {
+  position: absolute;
+  inset: 0;
+  transition: opacity 0.5s;
+}
+/* A conversation that has played through fades out before it starts again. */
+.is-clearing .sc-bubbles {
+  opacity: 0;
+}
+.sc-cast {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(1.6 * var(--u));
+  display: flex;
+  justify-content: center;
+  gap: 0.75em;
+}
+.actor {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 0.2em;
+  transition: transform 0.4s var(--spring);
+}
+.actor .av {
+  width: 2.5em;
+  height: 2.5em;
+  font-size: 1em;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0.5em 1em -0.5em rgba(10, 20, 50, 0.5);
+}
+.actor .av svg {
+  width: 1.05em;
+  height: 1.05em;
+}
+.actor .av-agent {
+  border-radius: 0.7em;
+}
+.actor-name {
+  padding: 0.05em 0.45em;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ink);
+  font-size: 0.78em;
+  font-weight: 700;
+  white-space: nowrap;
+}
+/* An agent's tag carries "AI": dark, so it reads as a label, not a count. */
+.actor-ai {
+  display: inline-block;
+  margin-left: 0.3em;
+  padding: 0.12em 0.32em 0.08em;
+  border-radius: 0.35em;
+  background: var(--ink);
+  color: #fff;
+  font-size: 0.72em;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  vertical-align: 0.12em;
+}
+.actor.is-talking {
+  transform: translateY(-0.3em);
+}
+.actor.is-called .av {
+  animation: called 0.7s var(--out);
+}
+@keyframes called {
+  35% {
+    transform: translateY(-0.45em) scale(1.08);
+  }
+}
+/* Who runs which agent: a dotted thread from each person to their agents; an @mention sends an arc to the one called. */
+.sc-ties {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.tie {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.85);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+}
+.call {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.bubble {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  display: none;
+  width: max-content;
+  max-width: calc(27 * var(--u));
+  padding: 0.55em 0.8em;
+  border-radius: 1em;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 0.95em;
+  line-height: 1.35;
+  box-shadow: 0 0.7em 1.6em -0.9em rgba(10, 20, 50, 0.55);
+  transform-origin: var(--tail, 50%) 100%;
+}
+.bubble::after {
+  content: "";
+  position: absolute;
+  left: var(--tail, 50%);
+  bottom: -0.4em;
+  width: 0.9em;
+  height: 0.9em;
+  margin-left: -0.45em;
+  background: inherit;
+  border-radius: 0.15em;
+  transform: rotate(45deg);
+}
+.bubble.is-in {
+  display: block;
+  animation: say 0.45s var(--spring) both;
+}
+.bubble.is-old {
+  display: block;
+  opacity: 0;
+  transform: translateY(-1.2em) scale(0.92);
+  transition:
+    opacity 0.4s,
+    transform 0.5s var(--out);
+}
+@keyframes say {
+  from {
+    opacity: 0;
+    transform: translateY(0.6em) scale(0.8);
+  }
+}
+.bubble b {
+  color: var(--cobalt);
+  font-weight: 700;
+  background: var(--cobalt-soft);
+  padding: 0 0.25em;
+  border-radius: 0.35em;
+}
+.bubble .chip {
+  margin-top: 0.4em;
+  gap: 0.5em;
+  padding: 0.32em 0.65em;
+  border-radius: 0.7em;
+  font-size: 0.86em;
+}
+.bubble .chip svg {
+  width: 1em;
+  height: 1em;
+}
+.bubble .chip-file {
+  font-size: 0.8em;
+}
+.bubble .chip-task i {
+  width: 0.55em;
+  height: 0.55em;
+}
+/* A vote in a speech bubble: the options side by side, people's faces landing on them; the winner turns green. */
+.bubble:has(.poll) {
+  max-width: calc(33 * var(--u));
+}
+.bubble .poll {
+  max-width: none;
+  margin-top: 0.45em;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.bubble .poll-q,
+.bubble .decision-status,
+.bubble .opt-count {
+  display: none;
+}
+.bubble .poll ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35em;
+}
+/* The bubble's own size, not the board card's (.poll .opt, later in this file, is fixed in px): the options and the
+   faces scale with the cap, so on a small cap the vote stays as small as the rest of the room. */
+.bubble .poll .opt {
+  min-height: 2.1em;
+  gap: 0.5em;
+  padding: 0.15em 0.55em;
+  border-radius: 0.6em;
+  font-size: 0.95em;
+  white-space: nowrap;
+}
+.bubble .poll .opt-votes {
+  gap: 0;
+  font-size: 1em;
+}
+.bubble .opt-votes .av {
+  width: 1.9em;
+  height: 1.9em;
+  margin-left: -0.3em;
+  font-size: 0.85em;
+}
+.bubble .poll:not(.is-staged) .opt.is-win,
+.bubble .poll.is-decided .opt.is-win {
+  border-color: #8fd3b9;
+}
+.bubble .poll:not(.is-staged) .opt.is-win i,
+.bubble .poll.is-decided .opt.is-win i {
+  background: var(--emerald-soft);
+}
+
+/* ---------- On a cap: its name, and what is waiting in it ---------- */
+
+/* On the stem's shaded stripe (14 cap units wide), so the words always sit on the same colour. The script fades the
+   name in as the room comes to the front. Measured on the stripe: white on cobalt 8.1:1, white on coral 5.6:1 (its
+   stripe is deeper for it), ink on amber 6.5:1, ink on teal 5.4:1. */
+.sh-label {
+  position: absolute;
+  left: calc(32 * var(--u) - 6.5 * var(--u));
+  top: calc(36.6 * var(--u));
+  width: calc(13 * var(--u));
+  display: grid;
+  justify-items: center;
+  gap: 0.1em;
+  text-align: center;
+  font-size: clamp(11px, calc(var(--u) * 1.28), 15px);
+  line-height: 1.2;
+  opacity: 0;
+}
+/* "Room" over the name, small and faded, so the stem reads as the room's sign. */
+.sh-label small {
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.78;
+}
+.sh-label b {
+  font-size: 1.1em;
+  letter-spacing: -0.01em;
+}
+.sh-label span {
+  font-size: 0.86em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+.sh-cobalt .sh-label,
+.sh-coral .sh-label {
+  color: #fff;
+}
+.sh-amber .sh-label,
+.sh-teal .sh-label {
+  color: var(--ink);
+}
+.sh-coral .sh-lit .sh-shade {
+  opacity: 0.28;
+}
+/* A grey cap's place in the turn, printed on its dome: no chip, nothing that reads as a notification, just the number in
+   the grey a step darker than the cap (3.4:1, and it is always large). The script slides it to the side away from the
+   cap in front and fades it as the room comes round. */
+.sh-num {
+  position: absolute;
+  left: 0;
+  top: calc(9.5 * var(--u));
+  width: calc(64 * var(--u));
+  color: var(--ink-3);
+  font-size: calc(7 * var(--u));
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0;
+  transition: color 0.2s;
+}
+.shroom.is-peek .sh-num {
+  color: var(--ink-2);
+}
+.sh-hit {
+  position: absolute;
+  left: calc(4 * var(--u));
+  top: calc(3 * var(--u));
+  width: calc(56 * var(--u));
+  height: calc(29 * var(--u));
+  border: 0;
+  border-radius: 50% 50% 12% 12% / 100% 100% 12% 12%;
+  background: none;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.shroom.is-on .sh-hit {
+  pointer-events: none;
+}
+
+/* ---------- The hero on narrower screens ---------- */
+
+@media (max-width: 1100px) {
+  .rooms-index {
+    position: static;
+    translate: none;
+    grid-row: 2;
+    align-self: start;
+    justify-self: center;
+    margin-top: 8px;
+  }
+  .rooms-index ol {
+    display: flex;
+    gap: 2px;
+  }
+  .rooms-index button {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    padding: 6px;
+  }
+  /* The names leave the screen but stay the buttons' names. */
+  .rooms-index button span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  /* The row of caps keeps its note, so nobody takes the rooms for live ones. */
+  .rooms-index {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .index-note {
+    padding-left: 0;
+  }
+  /* The skip: the ring alone at the end of the row, its words still its name. */
+  .rooms-skip {
+    min-width: 44px;
+    min-height: 44px;
+    margin: 0;
+    padding: 0;
+    justify-content: center;
+  }
+  .rooms-skip span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .rooms-skip i {
+    width: 28px;
+    height: 28px;
+  }
+}
+@media (max-width: 760px) {
+  .hero h1 {
+    font-size: clamp(1.9rem, 8.4vw, 2.6rem);
+  }
+  .hero .h1-line {
+    display: block;
+  }
+  .hero-foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .hero-foot .lede {
+    max-width: none;
+    font-size: 0.95rem;
+  }
+  .hero-act {
+    justify-items: start;
+    gap: 8px;
+    text-align: left;
+    max-width: none;
+  }
+  .hero-act .fine {
+    font-size: 0.8rem;
+  }
+  /* The words sit under the mark on a phone: whatever of the mark reaches down behind them fades out. */
+  .hero-world {
+    mask-image: linear-gradient(to bottom, #000 calc(var(--foot-top, 100%) - 36px), transparent calc(var(--foot-top, 100%) - 4px));
+  }
+}
+/* A small cap (a phone), as the script measures it: the room's name only on the stem, wider bubbles and a closer
+   crowd. A tiny one (a phone held sideways): smaller words all round. */
+.is-small .bubble {
+  max-width: calc(42 * var(--u));
+}
+.is-small .actor .av {
+  width: 2.2em;
+  height: 2.2em;
+}
+.is-small .sc-cast {
+  gap: 0.45em;
+}
+/* A small cap has no room for it in the tag: it sits on the agent's square, at its corner. */
+.is-small .actor-ai {
+  position: absolute;
+  top: -0.45em;
+  left: calc(50% + 0.55em);
+  margin: 0;
+  box-shadow: 0 0 0 1.5px #fff;
+}
+.is-small .sh-label span {
+  display: none;
+}
+.is-small .sh-label {
+  font-size: 10.5px;
+}
+.is-tiny .sh-scene {
+  font-size: 10px;
+}
+.is-tiny .sc-cast {
+  gap: 0.25em;
+}
+.is-tiny .actor .av {
+  width: 2.1em;
+  height: 2.1em;
+}
+.is-tiny .actor-name {
+  padding: 0 0.3em;
+}
+.is-tiny .sh-label {
+  font-size: 9.5px;
+}
+/* Short screens, such as a phone held sideways: one line of headline, the rooms down the left edge and the words in one
+   row along the bottom, so "Get a room" stays on screen all the way down the runway. */
+@media (max-height: 560px) {
+  .hero-pin {
+    padding-top: calc(var(--nav-h) + 4px);
+    padding-bottom: 10px;
+  }
+  .hero h1 {
+    font-size: clamp(1.25rem, 5.6vh, 1.9rem);
+  }
+  .hero .h1-line {
+    display: inline;
+  }
+  /* The rooms: a row of caps in the top-left corner, under the headline and clear of the mark's shoulders. */
+  .rooms-index {
+    position: relative;
+    left: auto;
+    top: auto;
+    translate: none;
+    grid-row: 2;
+    align-self: start;
+    justify-self: start;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 0 0 max(6px, calc(var(--gut) - 6px));
+  }
+  .rooms-index ol {
+    display: flex;
+    gap: 0;
+  }
+  .rooms-index button {
+    min-width: 40px;
+    min-height: 40px;
+    justify-content: center;
+    padding: 4px;
+  }
+  .rooms-index button span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .index-note {
+    padding-left: 0;
+  }
+  .rooms-skip {
+    margin: 0;
+  }
+  /* The stem runs down between the words, as on a wide screen. */
+  .hero-world {
+    mask-image: none;
+  }
+  .hero-foot {
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 16px;
+  }
+  .hero-foot .lede {
+    max-width: 24em;
+    font-size: 0.82rem;
+  }
+  .hero-act {
+    justify-items: end;
+    gap: 6px;
+    max-width: 17em;
+    text-align: right;
+  }
+  .hero-act .fine {
+    font-size: 0.74rem;
+  }
+}
+
+/* The rooms' messages, as #why draws a room. */
 .room-head {
   display: flex;
   align-items: center;
@@ -975,6 +1638,10 @@ h3 {
   padding: 14px 20px;
   background: var(--card);
   border-bottom: 1px solid var(--line);
+}
+.room-head > div {
+  flex: 1;
+  min-width: 0;
 }
 .room-head .capglyph {
   width: 26px;
@@ -984,59 +1651,16 @@ h3 {
   display: block;
   font-size: 1.02rem;
 }
-.room-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-3);
-  font-size: 0.78rem;
-}
-.room-live i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--emerald);
-}
 .msgs {
   display: grid;
   align-content: start;
   gap: 16px;
   padding: 18px 20px;
 }
-/* In the hero the list is the room's feed: it scrolls under the header, which it fades into, and the script follows
-   the newest message down. */
-.stage .msgs {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
-  mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 10px), transparent);
-}
-/* On a touch screen a swipe over the room scrolls the page, never the feed: the feed already follows each new
-   message, and a scroll box inside the page would catch the thumb on its way down. The script still moves it. */
-@media (hover: none), (pointer: coarse) {
-  .stage .msgs {
-    overflow-y: hidden;
-  }
-}
 .msg {
   display: grid;
   grid-template-columns: 34px 1fr;
   gap: 12px;
-}
-/* The script brings a room's messages in one at a time. */
-.js .stage .msg {
-  opacity: 0;
-  transform: translateY(7px);
-}
-.js .stage .msg.is-in {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 0.3s ease-out,
-    transform 0.34s var(--out);
 }
 .av {
   display: grid;
@@ -1182,33 +1806,6 @@ h3 {
   background: var(--emerald-soft);
   color: var(--emerald);
 }
-.composer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin: auto 16px 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--card);
-  color: var(--ink-3);
-  font-size: 0.84rem;
-}
-.composer span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.composer i {
-  display: grid;
-  color: var(--cobalt);
-}
-.composer svg {
-  width: 16px;
-  height: 16px;
-}
 /* A vote opened in a message: the #board decision at the size of a message. */
 .poll {
   display: grid;
@@ -1247,80 +1844,6 @@ h3 {
   padding: 5px 9px;
   font-size: 0.76rem;
 }
-@media (max-width: 700px) {
-  /* On a phone the room comes straight after the buttons, and the small print follows it. */
-  .hero {
-    padding-top: 16px;
-  }
-  .hero-grid {
-    gap: 20px;
-  }
-  .hero .lede {
-    font-size: 1.04rem;
-  }
-  /* Both buttons on one line, so the room starts higher up the screen. */
-  .hero .actions {
-    flex-wrap: nowrap;
-    gap: 8px;
-  }
-  .hero .actions .btn {
-    padding: 0 14px;
-    font-size: 0.92rem;
-    white-space: nowrap;
-  }
-  .hero-copy {
-    display: contents;
-  }
-  .hero .stage {
-    order: 1;
-  }
-  .hero .fine {
-    order: 2;
-  }
-  .stage {
-    padding-top: 76px;
-  }
-  .stage-mark {
-    width: 108px;
-    left: 14px;
-  }
-  .stage-frame {
-    grid-template-columns: minmax(0, 1fr);
-    height: auto;
-  }
-  .stage .msgs {
-    height: 440px;
-  }
-  .rail {
-    padding: 14px 12px;
-  }
-  .rail-title,
-  .rail-me {
-    display: none;
-  }
-  .rail-rooms {
-    display: flex;
-    gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .rail-room {
-    width: auto;
-    margin: 0;
-    min-height: 44px;
-    white-space: nowrap;
-  }
-  .rail-name {
-    overflow: visible;
-  }
-  .stage .threads {
-    display: none;
-  }
-  .crew {
-    display: none;
-  }
-}
-
 /* ---------- The agents you already use: a row under the hero, as on the current page ---------- */
 .compat {
   background: var(--canvas);
@@ -2341,8 +2864,8 @@ html:not(.js) .opt.is-win i {
 .soil-shared li {
   padding: 5px 11px;
   border-radius: 999px;
-  background: #fff1d6;
-  color: #7a4a00;
+  background: #ffe6ea;
+  color: #a3142a;
   font-weight: 700;
   font-size: 0.8rem;
   transition:
@@ -2351,7 +2874,7 @@ html:not(.js) .opt.is-win i {
 }
 .soil-shared li.is-hit {
   transform: translateY(-4px);
-  background: #ffd98a;
+  background: #ffc4cd;
 }
 .soil-cap {
   position: relative;
@@ -2448,7 +2971,7 @@ html:not(.js) .opt.is-win i {
   font-weight: 600;
 }
 .soil .thread {
-  stroke: #f0cf8e;
+  stroke: #f6b3bd;
   stroke-width: 2;
 }
 .facts {
@@ -3105,9 +3628,407 @@ html:not(.js) .opt.is-win i {
     visibility: visible;
     transform: none;
   }
-  .js .stage .msg {
+  /* The hero's caps hold still; the room in front is lit, the others are grey. */
+  .shroom.is-off .sh-lit {
+    opacity: 0;
+  }
+}
+
+/* ======================================================================================================================
+   Mobile prototype (.local/hero-mobile): the message card, and a phone held upright laid out as a room in the hand.
+   ==================================================================================================================== */
+
+/* Who says it, as the app shows a message: face, name, "AI" for an agent, who runs it and with what. */
+.b-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  min-width: 0;
+  margin: 0 0 0.25em;
+  font-size: 0.84em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.b-head .av {
+  width: 1.6em;
+  height: 1.6em;
+  font-size: 0.78em;
+  border-radius: 0.45em;
+  box-shadow: none;
+}
+.b-head .av-person {
+  border-radius: 999px;
+}
+.b-head .av svg {
+  width: 0.95em;
+  height: 0.95em;
+}
+.b-name {
+  font-weight: 750;
+}
+.b-head .actor-ai,
+.is-small .b-head .actor-ai {
+  position: static;
+  margin: 0;
+  box-shadow: none;
+}
+.b-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-3);
+  font-weight: 550;
+}
+.room-sign,
+.swipe-hint,
+.fine-short {
+  display: none;
+}
+
+@media (max-width: 760px) and (min-height: 561px) {
+  :root {
+    --nav-h: calc(58px + env(safe-area-inset-top));
+  }
+  .nav {
+    padding-top: env(safe-area-inset-top);
+  }
+  .nav-row {
+    min-height: 58px;
+  }
+  .hero-pin {
+    padding: calc(var(--nav-h) + 34px) 0 calc(10px + env(safe-area-inset-bottom));
+  }
+  .hero h1 {
+    font-size: clamp(1.72rem, 7.9vw, 2.15rem);
+    line-height: 1.02;
+    letter-spacing: -0.045em;
+  }
+  /* The rooms as the turn's progress: four bars under the nav, each filling in its room's colour (main.js writes
+     --fill), the skip at the end. Each bar is a 44px-tall button. */
+  .rooms-index {
+    position: absolute;
+    z-index: 4;
+    top: calc(var(--nav-h) - 8px);
+    left: var(--gut);
+    right: calc(var(--gut) - 10px);
+    translate: none;
+    grid-row: auto;
+    justify-self: stretch;
+    align-self: start;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+  }
+  .rooms-index ol {
+    flex: 1;
+    display: flex;
+    gap: 5px;
+  }
+  .rooms-index li {
+    flex: 1;
+  }
+  .rooms-index li button,
+  .rooms-index li button[aria-current="true"] {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 6px;
+    background: none;
+    box-shadow: none;
+  }
+  .rooms-index [data-cap="cobalt"] {
+    --seg: var(--cap-cobalt);
+  }
+  .rooms-index [data-cap="amber"] {
+    --seg: var(--cap-amber);
+  }
+  .rooms-index [data-cap="coral"] {
+    --seg: var(--cap-coral);
+  }
+  .rooms-index [data-cap="teal"] {
+    --seg: var(--cap-teal);
+  }
+  .rooms-index li button::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 4px;
+    border-radius: 99px;
+    background:
+      linear-gradient(var(--seg), var(--seg)) 0 0 / calc(var(--fill, 0) * 100%) 100% no-repeat,
+      rgba(19, 27, 38, 0.1);
+  }
+  .rooms-index .capglyph,
+  .index-note {
+    display: none;
+  }
+  .rooms-skip {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .rooms-skip i {
+    width: 26px;
+    height: 26px;
+  }
+
+  /* The room in the hand: a big front cap, 34px faces, names only on whoever is speaking or called (an agent's "AI"
+     stays on its square), and the message as the app's own card, at reading size. */
+  /* The bars carry the order, so the grey caps drop their numbers. */
+  .hero.is-phone .sh-label,
+  .hero.is-phone .sh-num {
+    display: none;
+  }
+  .hero.is-phone .actor {
+    --av: clamp(28px, calc(5.5 * var(--u)), 34px);
+  }
+  .hero.is-phone .actor .av {
+    width: var(--av);
+    height: var(--av);
+    font-size: clamp(12px, calc(2.2 * var(--u)), 14px);
+  }
+  .hero.is-phone .sc-cast {
+    bottom: calc(1.6 * var(--u) + 15px);
+    gap: clamp(5px, calc(1.2 * var(--u)), 9px);
+  }
+  .hero.is-phone .actor .av svg {
+    width: 15px;
+    height: 15px;
+  }
+  /* A name hangs under its face without widening the row, so the whole cast fits the dome. */
+  .hero.is-phone .actor-name {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    translate: -50% 3px;
+    font-size: 11.5px;
+    transition:
+      color 0.3s,
+      background-color 0.3s;
+  }
+  .hero.is-phone .actor:not(.is-talking, .is-called) .actor-name {
+    color: transparent;
+    background-color: transparent;
+  }
+  .hero.is-phone .actor:not(.is-talking, .is-called) .actor-name .actor-ai {
+    color: #fff;
+  }
+  /* The name hangs under the face, so the "AI" inside it reaches back up to the square's corner. */
+  .hero.is-phone .is-small .actor-name .actor-ai {
+    position: absolute;
+    top: calc(-3px - var(--av) - 5px);
+    left: calc(50% + var(--av) / 2 - 12px);
+    font-size: 9px;
+  }
+  .hero.is-phone .bubble {
+    max-width: min(calc(50 * var(--u)), 312px, calc(100vw - 40px));
+    padding: 9px 12px 10px;
+    border-radius: 16px;
+    font-size: 15px;
+    line-height: 1.38;
+    box-shadow:
+      0 1px 2px rgba(10, 20, 50, 0.12),
+      0 14px 30px -14px rgba(10, 20, 50, 0.55);
+  }
+  .hero.is-phone .b-head {
+    font-size: 12.5px;
+    margin-bottom: 4px;
+  }
+  .hero.is-phone .b-head .av {
+    width: 20px;
+    height: 20px;
+    font-size: 10px;
+    border-radius: 6px;
+  }
+  .hero.is-phone .b-head .av-person {
+    border-radius: 999px;
+  }
+  .hero.is-phone .b-head .actor-ai {
+    font-size: 9.5px;
+  }
+
+  /* The bar at the bottom, for the thumb: the room's sign, then the one button, then one line of small print. */
+  .hero-foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .room-sign {
+    display: grid;
+    justify-items: center;
+    min-height: 50px;
+    pointer-events: none;
+  }
+  .sign {
+    grid-area: 1 / 1;
+    display: grid;
+    grid-template-columns: auto minmax(0, auto);
+    align-items: center;
+    column-gap: 10px;
+    max-width: 100%;
+    padding: 7px 16px 8px 13px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.82);
+    -webkit-backdrop-filter: blur(14px) saturate(1.5);
+    backdrop-filter: blur(14px) saturate(1.5);
+    box-shadow:
+      0 0 0 1px rgba(19, 27, 38, 0.05),
+      0 12px 28px -18px rgba(19, 27, 38, 0.45);
+    opacity: 0;
+  }
+  .sign-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 8px;
+  }
+  .sign i {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--dot);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 22%, transparent);
+  }
+  .sign-cobalt {
+    --dot: var(--cap-cobalt);
+  }
+  .sign-amber {
+    --dot: var(--cap-amber);
+  }
+  .sign-coral {
+    --dot: var(--cap-coral);
+  }
+  .sign-teal {
+    --dot: var(--cap-teal);
+  }
+  .sign small {
+    display: block;
+    color: var(--ink-3);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1.3;
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
+  }
+  .sign b {
+    color: var(--ink);
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+  .sign span {
+    color: var(--ink-2);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .hero-act {
+    position: relative;
+    display: grid;
+    justify-items: stretch;
+    gap: 9px;
+    max-width: none;
+    text-align: center;
+  }
+  .hero-act .btn {
+    grid-row: 1;
+    justify-content: center;
+    min-height: 54px;
+    border-radius: 999px;
+    font-size: 1.02rem;
+    box-shadow:
+      0 1px 2px rgba(12, 34, 102, 0.22),
+      0 14px 30px -14px rgba(38, 87, 215, 0.7);
+  }
+  .hero-act .fine,
+  .swipe-hint {
+    grid-row: 2;
+    grid-column: 1;
+  }
+  .hero-act .fine {
+    font-size: 12.5px;
+    transition: opacity 0.35s;
+  }
+  .fine-long {
+    display: none;
+  }
+  .fine-short {
+    display: inline;
+  }
+  /* Until the first swipe, the small print gives way to how to go on. */
+  .swipe-hint {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 700;
+    opacity: 0;
+    transition: opacity 0.35s;
+  }
+  .swipe-hint i {
+    display: grid;
+  }
+  .swipe-hint svg {
+    width: 13px;
+    height: 13px;
+  }
+  .hero.is-hinting .swipe-hint {
     opacity: 1;
-    transform: none;
+  }
+  .hero.is-hinting .swipe-hint i {
+    animation: nudge 1.4s var(--out) infinite;
+  }
+  .hero.is-hinting .hero-act .fine {
+    opacity: 0;
+  }
+  @keyframes nudge {
+    0%,
+    100% {
+      transform: none;
+    }
+    40% {
+      transform: translateY(-4px);
+    }
+  }
+  /* The end: the logo, its button on the blue cap, and what Meshrooms is, where the button was. */
+  .hero-foot .lede {
+    position: absolute;
+    left: var(--gut);
+    right: var(--gut);
+    bottom: var(--lede-bottom, 40px);
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 16px;
+    line-height: 1.45;
+    text-align: center;
+    text-wrap: balance;
+    opacity: 0;
+    translate: 0 8px;
+    visibility: hidden;
+    transition:
+      opacity 0.4s var(--out),
+      translate 0.6s var(--out),
+      visibility 0s 0.4s;
+  }
+  .hero.is-end .hero-foot .lede {
+    opacity: 1;
+    translate: none;
+    visibility: visible;
+    transition-delay: 0.1s, 0.1s, 0s;
+  }
+  .hero.is-end .swipe-hint {
+    opacity: 0;
+  }
+}
+@media (max-width: 760px) and (min-height: 561px) and (prefers-reduced-motion: reduce) {
+  .hero.is-hinting .swipe-hint i {
+    animation: none;
   }
 }
 .desktop {

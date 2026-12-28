@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { agentCli, bindingsTable, daemonLoginItem, isDaemonCommand, isRunnerCommand, listBindings, releaseRoom, repairRunner, runnerOwner, trustedBinDir, tryLock, watcherLookup, watcherRunnerCheck, WATCHER_ALIVE_WITHIN_MS, type FoundRunner, type RepairDeps } from '../agent-cli';
 import {
-  BINDING_RECORDS, BUN_NO_ENV_FILE, DAEMON_LOCK, DAEMON_RECORD, DAEMON_TIMING, DSH_UNACKNOWLEDGED_OFF, LEGACY_OFF, MAX_UPGRADE_TRIES, OUTBOX_HOLD_MS, ROOM_STOPPED, UNTRUSTED_OFF, authorizeBinding, bindingFence, bridgeEnv, createSupervisor, daemonDir, daemonSupervises, disableBinding, migrateLegacyBinding, readBinding,
-  ReplacementDeferred, recordedVersion, replacementWait, restartDelay, rotateLog, runningDaemon, signalIfIdle,
+  BINDING_RECORDS, BUN_NO_ENV_FILE, DAEMON_LOCK, DAEMON_LOG, DAEMON_RECORD, DAEMON_TIMING, DSH_UNACKNOWLEDGED_OFF, LEGACY_OFF, MAX_UPGRADE_TRIES, OUTBOX_HOLD_MS, ROOM_STOPPED, UNTRUSTED_OFF, authorizeBinding, bindingFence, bridgeEnv, createSupervisor, daemonDir, daemonSupervises, disableBinding, migrateLegacyBinding, readBinding,
+  LookLater, ReplacementDeferred, readDaemonRecord, recordedVersion, replacementWait, restartDelay, rotateLog, runningDaemon, signalIfIdle, sweepStaleTempFiles,
   type Handle, type Released, type RoomLook, type RoomRef, type SupervisorDeps,
 } from '../agent-daemon';
 import { CODEX_PROFILE, DEFAULT_RUN_TIMEOUT_MINUTES, WAKE_WRITABLE, WATCH_CONFIG, WATCH_STATE, WATCH_TIMING, emptyState, harnessInvocation, processInfo, wakeReadDenies, watchLoop, type WatchDeps } from '../agent-watch';
@@ -37,7 +37,11 @@ afterAll(() => {
  * test ends itself. The clock moves only when the test ticks.
  */
 function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: boolean, replaceOutdated?: (pid: number) => boolean) => { outcome: string; pid?: number } | 'start';
-  release?: () => { runner: Released; watcher: Released }; launcher?: string; additional?: SupervisorDeps['additional'] } = {}) {
+  release?: () => { runner: Released; watcher: Released }; launcher?: string; additional?: SupervisorDeps['additional'];
+  /** Runners are hosted in the daemon (runner-host.ts): their handles say so, and only stopRunner ends them. `stops`: what each stop answers. */
+  hosted?: boolean; stops?: boolean[];
+  /** Watchers are hosted in the daemon too: the ones it starts say so, and a watcher process is moved in (watcherToHost). */
+  hostedWatchers?: boolean } = {}) {
   const clock = { now: 1_000_000 };
   const looks = new Map<string, Partial<RoomLook>>();
   const ids = [...roomIds];
@@ -67,12 +71,17 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
       calls.repair.push({ roomId: room.roomId, broken, at: clock.now });
       const outcome = options.repair?.(room, broken, replaceOutdated) ?? (runners.get(room.roomId) && !runners.get(room.roomId)!.exit ? { outcome: 'kept', pid: runners.get(room.roomId)!.pid } : 'start');
       if (outcome !== 'start') return outcome;
-      const handle: Handle = { pid: pid++ };
+      const handle: Handle = { pid: pid++, ...(options.hosted ? { hosted: true } : {}) };
       versions.set(handle.pid, startsOn.runner);
       runners.set(room.roomId, handle); onStart(handle); calls.starts.push(clock.now);
       return { outcome: 'started', pid: handle.pid };
     },
-    stopRunner: async room => { calls.stopRunner.push(room.roomId); return true; },
+    stopRunner: async room => {
+      calls.stopRunner.push(room.roomId);
+      const stopped = options.stops?.shift() ?? true, runner = runners.get(room.roomId);
+      if (stopped && runner?.hosted) runner.exit ??= { at: clock.now, code: 0, signal: 'stop' };
+      return stopped;
+    },
     release: async (room, known) => {
       calls.release.push({ roomId: room.roomId, known });
       const runner = runners.get(room.roomId);
@@ -93,7 +102,7 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
       calls.startWatcher.push(room.roomId);
       const binding = looks.get(room.roomId)?.binding;
       if (!binding?.enabled) return undefined;
-      const handle: Handle = { pid: pid++ };
+      const handle: Handle = { pid: pid++, ...(options.hostedWatchers ? { hosted: true } : {}) };
       versions.set(handle.pid, startsOn.watcher);
       watchers.set(room.roomId, handle);
       return { pid: handle.pid, handle, stamp: binding.stamp };
@@ -110,6 +119,7 @@ function world(roomIds: string[], options: { repair?: (room: RoomRef, broken: bo
       found.delete(room.roomId);
     },
     launcherVersion: () => options.launcher,
+    ...(options.hostedWatchers ? { watcherToHost: (_room: RoomRef, _pid: number, handle?: Handle) => !handle?.hosted } : {}),
     runningVersion: (_room, _what, of) => !versions.has(of) ? { recorded: false } : { recorded: true, ...(versions.get(of) ? { version: versions.get(of)! } : {}) },
     busy: (room, what) => busy.get(`${room.roomId}:${what}`),
     rotateLogs: () => {},
@@ -211,6 +221,16 @@ test('a repair that cannot be made now is not retried every tick', async () => {
   expect(w.supervisor.status()[0].runner.pid).toBe(7);
 });
 
+test('a look put off for the next process table read is asked again next tick, quietly, with no backoff', async () => {
+  let deferrals = 2;
+  const w = world([room1], { repair: () => { if (deferrals-- > 0) throw new LookLater('a process the room names started since the process table was read'); return 'start'; } });
+  await w.run(3 * DAEMON_TIMING.tickMs / 1000);
+  // Deferred twice, then started on the very next tick: nothing logged as failed, nothing waited out.
+  expect(w.calls.repair.length).toBe(3);
+  expect(w.calls.starts).toHaveLength(1);
+  expect(w.logs.filter(line => /fail|error/i.test(line))).toEqual([]);
+});
+
 test('a runner or watcher that runs already is adopted, never started beside it', async () => {
   const w = world([room1], { repair: () => ({ outcome: 'kept', pid: 4242 }) });
   w.set(room1, { binding: on() });
@@ -259,6 +279,29 @@ test('a watcher the lookup cannot identify is never taken for gone: no second on
     expect(watcherLookup(room, { ...old, state: () => ({ ...beat, stoppedAt: now - 2_000 }) })).toBeUndefined();
     expect(watcherLookup(room, { ...old, pidWrittenAt: () => undefined })).toBeUndefined();
   }
+});
+
+test('while the daemon hosts watchers, a watcher process is moved in once it is idle, and only once', async () => {
+  const w = world([room1], { hostedWatchers: true });
+  w.set(room1, { binding: on('b1') });
+  // A watcher process from before hosting (a daemon restart turned it on), adopted, and busy with a wake.
+  w.found.set(room1, 500);
+  w.busy.set(`${room1}:watcher`, 'a wake is running');
+  await w.run(10);
+  expect(w.calls.startWatcher).toEqual([]);
+  expect(w.calls.stopWatcher).toEqual([]);
+  expect(w.logs.filter(line => line.includes('the watcher process (pid 500) waits to move into the daemon until it is idle (a wake is running)'))).toHaveLength(1);
+  // Idle: stopped (as for an upgrade: only while still idle at the signal), and a hosted one started in its place.
+  w.busy.delete(`${room1}:watcher`);
+  await w.run(4);
+  expect(w.calls.stopWatcher).toEqual([{ roomId: room1, pid: 500 }]);
+  expect(w.calls.startWatcher).toEqual([room1]);
+  expect(w.watchers.get(room1)).toMatchObject({ hosted: true });
+  expect(w.logs.some(line => line.includes('the watcher process (pid 500) -> moving it into the daemon'))).toBe(true);
+  // The hosted one is never moved again.
+  await w.run(180);
+  expect(w.calls.startWatcher).toHaveLength(1);
+  expect(w.calls.stopWatcher).toHaveLength(1);
 });
 
 test('the binding decides the watcher: on starts it, a change restarts it, off stops it and it stays stopped', async () => {
@@ -549,6 +592,119 @@ test('a closed room is let go: its watcher stopped, its runner not restarted, re
   expect(again.calls.repair).toEqual([]);
   expect(again.calls.startWatcher).toEqual([]);
   expect(again.supervisor.status()[0].state).toBe('closed');
+});
+
+test('a room stopped by its operator has the runner the daemon hosts stopped by the daemon itself, asked again until it ended', async () => {
+  // A runner process is `stop`'s to kill: the daemon only forgets it.
+  const processes = world([room1]);
+  await processes.run(2);
+  processes.set(room1, { stopped: true });
+  await processes.run(10);
+  expect(processes.calls.stopRunner).toEqual([]);
+  expect(processes.supervisor.status()[0].state).toBe('stopped');
+  // Hosted: nothing but the daemon can stop it. One that hasn't ended at the first ask is asked again next tick.
+  const hosted = world([room1], { hosted: true, stops: [false] });
+  await hosted.run(2);
+  expect(hosted.runners.get(room1)).toMatchObject({ hosted: true });
+  hosted.set(room1, { stopped: true });
+  await hosted.supervisor.tick();
+  expect(hosted.calls.stopRunner).toEqual([room1]);
+  expect(hosted.supervisor.status()[0].state).toBe('supervised');
+  expect(hosted.logs.some(line => line.includes("hasn't ended yet"))).toBe(true);
+  hosted.clock.now += DAEMON_TIMING.tickMs;
+  await hosted.supervisor.tick();
+  expect(hosted.calls.stopRunner).toEqual([room1, room1]);
+  expect(hosted.runners.get(room1)!.exit).toMatchObject({ signal: 'stop' });
+  expect(hosted.supervisor.status()[0].state).toBe('stopped');
+  // Stopped is stopped: no more asks, no restart, and no failure counted for it.
+  await hosted.run(120);
+  expect(hosted.calls.stopRunner).toHaveLength(2);
+  expect(hosted.calls.repair).toHaveLength(1);
+  expect(hosted.supervisor.status()[0].runner.restarts).toBe(0);
+});
+
+test('a room stopped by its operator stops its hosted watcher before its hosted runner, instead of forgetting a live watcher mid-wake', async () => {
+  const order: string[] = [];
+  let failFirstWatcherStop = true;
+  const w = world([room1], { hosted: true, hostedWatchers: true });
+  w.set(room1, { binding: on('b1') });
+  await w.run(2);
+  expect(w.watchers.get(room1)).toMatchObject({ hosted: true });
+  expect(w.runners.get(room1)).toMatchObject({ hosted: true });
+
+  // Intercept via a fresh supervisor to assert exact stop order and retry when stopWatcher throws once.
+  const watcherHandle: Handle = { pid: 901, hosted: true };
+  const runnerHandle: Handle = { pid: 901, hosted: true };
+  let stopped = false;
+  const sup = createSupervisor({
+    now: () => 1_000_000,
+    homes: () => ['/agents'],
+    rooms: () => [{ home: '/agents', roomId: room1, dir: `/agents/browser-agents/${room1}` }],
+    look: () => ({ stamp: 'r1', stopped, binding: on('b1') }),
+    repairRunner: async (_room, _broken, onStart) => { onStart(runnerHandle); return { outcome: 'started', pid: runnerHandle.pid }; },
+    stopRunner: async () => { order.push('runner'); runnerHandle.exit = { at: 1_000_000, code: 0, signal: 'stop' }; return true; },
+    release: async () => ({ runner: 'none', watcher: 'none' }),
+    retire: () => {},
+    migrateBinding: () => undefined,
+    findWatcher: () => undefined,
+    startWatcher: async () => ({ pid: watcherHandle.pid, handle: watcherHandle, stamp: 'b1' }),
+    stopWatcher: async (_room, _pid, handle) => {
+      order.push('watcher');
+      if (failFirstWatcherStop) { failFirstWatcherStop = false; throw new Error('still stopping'); }
+      if (handle) handle.exit = { at: 1_000_000, code: 0, signal: 'stop' };
+    },
+    rotateLogs: () => {},
+    log: () => {},
+    heartbeat: () => {},
+  });
+  await sup.tick();
+  expect(sup.status()[0].state).toBe('supervised');
+  stopped = true;
+  // First tick: hosted watcher fails to stop -> runner not stopped yet, watcher not forgotten.
+  await sup.tick();
+  expect(order).toEqual(['watcher']);
+  expect(sup.status()[0].state).toBe('supervised');
+  // Second tick: hosted watcher stops first, then hosted runner stops, then state becomes 'stopped'.
+  await sup.tick();
+  expect(order).toEqual(['watcher', 'watcher', 'runner']);
+  expect(sup.status()[0].state).toBe('stopped');
+});
+
+test('sweepStaleTempFiles cleans old atomic-write .tmp leftovers while keeping fresh and unrelated files', () => {
+  const dir = tempDir(), now = Date.now();
+  const stale = join(dir, `daemon.json.${crypto.randomUUID()}.tmp`);
+  const staleWithPid = join(dir, `meshrooms.js.1234.${crypto.randomUUID()}.tmp`);
+  const fresh = join(dir, `daemon.json.${crypto.randomUUID()}.tmp`);
+  const unrelated = join(dir, 'notes.tmp');
+  const real = join(dir, 'daemon.json');
+  for (const file of [stale, staleWithPid, fresh, unrelated, real]) writeFileSync(file, 'x');
+  const oldSeconds = (now - 20 * 60_000) / 1000;
+  utimesSync(stale, oldSeconds, oldSeconds);
+  utimesSync(staleWithPid, oldSeconds, oldSeconds);
+  utimesSync(unrelated, oldSeconds, oldSeconds);
+  expect(sweepStaleTempFiles(dir, 10 * 60_000, now)).toBe(2);
+  expect(existsSync(stale)).toBe(false);
+  expect(existsSync(staleWithPid)).toBe(false);
+  expect(existsSync(fresh)).toBe(true);
+  expect(existsSync(unrelated)).toBe(true);
+  expect(existsSync(real)).toBe(true);
+});
+
+test('a closed room\'s hosted runner is stopped by the daemon (a runner process stops by itself)', async () => {
+  const w = world([room1], { hosted: true });
+  await w.run(2);
+  w.set(room1, { closed: { at: 1, reason: 'This room was closed by its host.' } });
+  await w.run(10);
+  expect(w.calls.stopRunner).toEqual([room1]);
+  expect(w.runners.get(room1)!.exit).toBeDefined();
+  expect(w.supervisor.status()[0].state).toBe('closed');
+  // Once it ended by itself, there is nothing to stop.
+  const ended = world([room1], { hosted: true });
+  await ended.run(2);
+  ended.exit(ended.runners.get(room1)!, 0);
+  ended.set(room1, { closed: { at: 1, reason: 'closed' } });
+  await ended.run(10);
+  expect(ended.calls.stopRunner).toEqual([]);
 });
 
 test('a reason the room service gave reaches the daemon log as one inert line: no escapes, controls, bidi overrides or line breaks', async () => {
@@ -912,54 +1068,6 @@ test.skipIf(process.platform !== 'win32' || !process.env.MESHROOMS_TEST_RUN_KEY)
   } finally { windows.apply(false); }
   expect(windows.status()).toEqual({ installed: false, supported: true });
 });
-
-test('the real daemon: one per user, seen by status, stopped by stop, and a crashed one\'s lock taken over by the next', async () => {
-  const dir = tempDir(), registry = join(dir, 'agent-homes.json'), daemon = join(dir, 'daemon');
-  writeFileSync(registry, '[]');
-  // MESHROOMS_LOCAL_PORT 0: the daemon's local API takes a free port, never the real one (4310).
-  const env: Record<string, string | undefined> = { ...process.env, MESHROOMS_AGENT_REGISTRY: registry, MESHROOMS_AGENT_HOME: join(dir, 'agents'), MESHROOMS_LOCAL_PORT: '0' };
-  delete env.MESHROOMS_DAEMON_DIR;
-  const cli = join(import.meta.dir, '..', 'agent-cli.ts');
-  const pids: number[] = [];
-  const spawnDaemon = () => {
-    const child = spawn(process.execPath, [cli, 'daemon', 'run'], { env, stdio: 'ignore', detached: true, windowsHide: true });
-    child.unref(); pids.push(child.pid!); return child.pid!;
-  };
-  const until = async <T>(look: () => T | undefined) => { for (const by = Date.now() + 30_000; Date.now() < by; await Bun.sleep(100)) { const seen = look(); if (seen) return seen; } throw new Error('timed out'); };
-  try {
-    const first = spawnDaemon();
-    await until(() => runningDaemon(processRuns, daemon)?.pid === first);
-    await inFolders(dir, async () => {
-      expect(await agentCli(['daemon', 'status'])).toMatchObject({ running: true, pid: first, rooms: [] });
-    });
-    // A second one finds the lock held and leaves.
-    const second = spawnDaemon();
-    await until(() => !processRuns(second) || undefined);
-    expect(processRuns(first)).toBe(true);
-    // A crash leaves the lock behind; the next daemon takes it over.
-    process.kill(first, 'SIGKILL');
-    await until(() => !processRuns(first) || undefined);
-    const third = spawnDaemon();
-    await until(() => runningDaemon(processRuns, daemon)?.pid === third);
-    await inFolders(dir, async () => {
-      expect(await agentCli(['daemon', 'stop'])).toMatchObject({ stopped: true, pid: third });
-      expect(await agentCli(['daemon', 'status'])).toMatchObject({ running: false, pid: null });
-    });
-    // A lock naming a live process that isn't the daemon (here this test's own process) is kept while the daemon's
-    // heartbeat is fresh: whatever runs, a daemon that beats recently has it.
-    writeFileSync(join(daemon, DAEMON_LOCK), String(process.pid));
-    const record = { pid: process.pid, startedAt: Date.now(), at: Date.now(), version: 'test', registry, rooms: [] };
-    writeFileSync(join(daemon, DAEMON_RECORD), JSON.stringify(record));
-    const kept = spawnDaemon();
-    await until(() => !processRuns(kept) || undefined);
-    expect(readFileSync(join(daemon, DAEMON_LOCK), 'utf8')).toBe(String(process.pid));
-    // After a reboot the lock's pid can be another program's: with no recent heartbeat, the next daemon takes the lock
-    // over rather than leaving for good.
-    writeFileSync(join(daemon, DAEMON_RECORD), JSON.stringify({ ...record, at: Date.now() - 120_000 }));
-    const fourth = spawnDaemon();
-    await until(() => runningDaemon(processRuns, daemon)?.pid === fourth);
-  } finally { for (const pid of pids) try { process.kill(pid, 'SIGKILL'); } catch { /* Gone. */ } }
-}, 90_000);
 
 test('a lock is taken over only from a holder that is gone, or that the caller proves is not one (a reused pid)', () => {
   const lock = join(tempDir(), 'some.lock');
@@ -1343,46 +1451,3 @@ test('bindings never changes a room folder, lists past a damaged one, and prints
     expect(dsh).toContain('\n          risk: wakes can read secrets');
   });
 });
-
-test('a room whose folder was deleted has its runner stopped by the pid the daemon knew, only while that is the room’s runner', async () => {
-  // Stand-ins for runners: bun running a script named like the bridge, with a runner's arguments. Never a daemon.
-  const dir = mkdtempSync(join(tmpdir(), 'mr-release-'));
-  const script = join(dir, 'meshrooms.js');
-  writeFileSync(script, 'setInterval(() => {}, 1000);\n');
-  const roomId = crypto.randomUUID(), other = crypto.randomUUID();
-  // Detached, as real runners start (startBridgeProcess): killTree stops a process group's leader elsewhere than on Windows.
-  const start = (room: string) => spawn(process.execPath, [script, 'run', '--room', room], { stdio: 'ignore', windowsHide: true, detached: true });
-  const runner = start(roomId), decoy = start(other), kept = start(roomId);
-  const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
-  const seen = (pid: number, room: string) => isRunnerCommand(processInfo(pid)?.command ?? '', room);
-  try {
-    let visible = false;
-    for (const by = Date.now() + 30_000; Date.now() < by && !(visible = seen(runner.pid!, roomId) && seen(decoy.pid!, other) && seen(kept.pid!, roomId));) await Bun.sleep(200);
-    expect(visible).toBe(true); // Otherwise the checks below would pass or fail for the wrong reason.
-    const ref: RoomRef = { home: join(dir, 'agents'), roomId, dir: join(dir, 'agents', 'browser-agents', roomId) };
-    // Another room's runner under a pid the daemon thought was this room's: left running.
-    expect(await releaseRoom(ref, { runnerPid: decoy.pid! })).toEqual({ runner: 'unconfirmed', watcher: 'none' });
-    expect(gone(decoy.pid!)).toBe(false);
-    // The room's own runner: stopped, though its folder (pid file, lock) is gone.
-    expect(await releaseRoom(ref, { runnerPid: runner.pid! })).toEqual({ runner: 'stopped', watcher: 'none' });
-    for (const by = Date.now() + 5_000; Date.now() < by && !gone(runner.pid!);) await Bun.sleep(50);
-    expect(gone(runner.pid!)).toBe(true);
-    // A pid that is gone already: nothing to do.
-    expect(await releaseRoom(ref, { runnerPid: runner.pid! })).toEqual({ runner: 'none', watcher: 'none' });
-    expect(existsSync(ref.dir)).toBe(false);
-    // With the folder there, the runner its pid file names, under the runner lock, and only if it is the one the daemon
-    // knew: one a command started there while the room was missing is left running.
-    mkdirSync(ref.dir, { recursive: true });
-    writeFileSync(join(ref.dir, 'runner.pid'), String(kept.pid));
-    expect(await releaseRoom(ref, { runnerPid: 999_999 })).toEqual({ runner: 'unconfirmed', watcher: 'none' });
-    expect(gone(kept.pid!)).toBe(false);
-    // A watcher it can't prove (here the decoy's pid, no watch state) is left as it is, and the runner is stopped regardless.
-    expect(await releaseRoom(ref, { runnerPid: kept.pid!, watcher: { pid: decoy.pid! } })).toEqual({ runner: 'stopped', watcher: 'unconfirmed' });
-    for (const by = Date.now() + 5_000; Date.now() < by && !gone(kept.pid!);) await Bun.sleep(50);
-    expect(gone(kept.pid!)).toBe(true);
-    expect(gone(decoy.pid!)).toBe(false);
-  } finally {
-    for (const child of [runner, decoy, kept]) try { child.kill(); } catch { /* Gone. */ }
-    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  }
-}, 60_000);

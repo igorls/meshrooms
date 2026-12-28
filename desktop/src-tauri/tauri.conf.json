@@ -13,7 +13,7 @@
     "deep-link": { "desktop": { "schemes": ["meshrooms"] } },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFDNTkzNENDNTBGQ0I5QjMKUldTenVmeFF6RFJackQxNFNUWVRFYm1rS3ZEbUsrRHVKMTJZanBoeVZyeVF5UTJSN0xScmZrQlUK",
-      "endpoints": ["https://meshrooms.wormdb.dev/desktop/{{target}}-{{arch}}/latest.json"],
+      "endpoints": ["https://meshrooms.ai/desktop/{{target}}-{{arch}}/latest.json"],
       "requireSignedVersion": true,
       "windows": { "installMode": "quiet" }
     }

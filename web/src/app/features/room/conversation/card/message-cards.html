@@ -7,7 +7,7 @@
     [themed]="item.themed"
     [always]="item.always"
     [stopped]="item.stopped"
-    [offerAlways]="item.themed && cardAdmission() !== undefined"
+    [offerAlways]="item.themed && !item.operated && cardAdmission() !== undefined"
     [labels]="item.labels"
     (fetchFile)="onFetchCard($event)"
     (chooseAlways)="onCardAlways($event)"

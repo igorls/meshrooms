@@ -6,6 +6,7 @@ import { BrowserLobby, LobbyError } from './lobby';
 import { CURRENT_AGENT_VERSION, MIN_AGENT_VERSION } from './agent-version';
 import { SERVER_VERSION } from './revision';
 import { LOOPBACK_PROXIES, resolveClientAddress, type TrustedProxyRule } from './trusted-proxy';
+import type { OrgTrustVerifier } from './meshguard-org';
 import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_HTML, ARTIFACT_FRAME_PATH, artifactFrameSrc, isRefusedFramedRequest } from '../../src/browser/artifact-frame';
 import { MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION, UPGRADE_REQUIRED, type SignedCommand } from '../../src/browser/protocol';
 import { RELAY_SEND_MAX_BODY_BYTES, RELAY_STATE_MAX_BODY_BYTES, type RelayService } from './relay';
@@ -178,7 +179,10 @@ function lobbyErrorCode(status: number, message: string): string {
 }
 
 /** `log` receives one JSON line per lobby command (status polls answered 200 or 410 excepted) and per 5xx. */
-export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; trustedProxies?: readonly TrustedProxyRule[]; apiLimit?: number; createLimit?: number; rateKeys?: number; revision?: string; backupFresh?: () => boolean; now?: () => number; log?: (line: string) => void; relay?: RelayService;
+export type BrowserHttpOptions = { trustLoopbackProxy?: boolean; trustedProxies?: readonly TrustedProxyRule[];
+  /** MeshGuard org-trust verifier for cryptographic reverse-proxy client-IP proofs (`MESHROOMS_TRUSTED_ORG_PUBKEYS`). */
+  orgTrust?: OrgTrustVerifier;
+  apiLimit?: number; createLimit?: number; rateKeys?: number; revision?: string; backupFresh?: () => boolean; now?: () => number; log?: (line: string) => void; relay?: RelayService;
   /** Directory of hashed assets retained from previous releases for deploy-skew fallback (`MESHROOMS_ASSET_FALLBACK_DIR`). */
   assetFallbackDir?: string;
   /** Remote control's endpoint (`/api/control/v1`, control.ts); without it the path answers 404. */
@@ -366,8 +370,13 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
     if (isRefusedFramedRequest(request, url)) return jsonError('This address does not load in a frame.', 403, 'framed-request');
     const requestOrigin = request.headers.get('origin');
     if (requestOrigin !== null && requestOrigin !== origin) return jsonError('Unexpected origin.', 403, 'unexpected-origin');
-    // Trusted proxies must overwrite X-Real-IP or append to X-Forwarded-For. Direct clients can never choose their quota key.
-    const address = resolveClientAddress(remoteAddress, request.headers, trustedProxies);
+    // Trusted proxies authenticate via MeshGuard org-cert proof headers or match loopback/CIDR rules. Direct clients can never choose their quota key.
+    const address = resolveClientAddress(
+      remoteAddress,
+      request.headers,
+      trustedProxies,
+      options.orgTrust ? { verifier: options.orgTrust, method: request.method, path: url.pathname, nowMs: now() } : undefined,
+    );
     // Health answers before quotas, so a probe is never told to slow down. It stays cheap: one small read.
     if (url.pathname === '/api/lobby/health' && request.method === 'GET') {
       const body = { revision, inviteRequired: lobby.inviteRequired, minAgentVersion: MIN_AGENT_VERSION,
@@ -375,6 +384,8 @@ export function browserHandler(lobby: BrowserLobby, origins: string | string[], 
         ...(options.relay && { relayEnabled: true }),
         ...(options.control && { controlEnabled: true }),
         ...(options.account && { accountSignIn: true }),
+        ...(options.orgTrust && { orgTrustEnabled: true }),
+        ...(lobby.orgCertAdmission && { orgCertAdmission: true }),
         ...(options.billing && { billing: options.billing.enforced ? 'enforced' : 'shown' }),
         ...(options.backupFresh && { backupFresh: options.backupFresh() }) };
       try { return json({ ok: lobby.healthy(), ...body }); }

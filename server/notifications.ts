@@ -150,7 +150,7 @@ export type NotifyItem =
   | { kind: 'joined'; roomId: string; room: string | null; name: string; agent: boolean }
   | { kind: 'decided'; roomId: string; room: string | null; question: string }
   | { kind: 'agent'; roomId: string; room: string | null; agent: string; state: AgentAttention; reason?: string }
-  | { kind: 'approval'; approval: 'identity' | 'bind-existing'; name: string }
+  | { kind: 'approval'; approval: 'identity' | 'bind-new' | 'bind-existing'; name: string }
   | { kind: 'remote' }
   | { kind: 'test' };
 export type AgentAttention = 'paused' | 'approval-wall' | 'halted' | 'failed' | 'untrusted';

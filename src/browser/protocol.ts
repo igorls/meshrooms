@@ -123,6 +123,11 @@ export type BrowserDevice = {
    * DeviceCapability), relayed so the roster host can list the device. Checked by everyone who uses it.
    */
   cap?: { level: number; at: number; sig: string };
+  /**
+   * True when this device runs a client that verifies same-member multi-device host failover rosters (#363).
+   * Used to gate failover publishing in live v2 rooms so legacy devices are not split before upgrading.
+   */
+  hostFailover?: true;
   /** True for cloud/ephemeral agents that registered a relay inbox and wake trigger. */
   wakeable?: true;
   /** Earlier non-revoked memberships this same device key held before leaving and rejoining, so earlier signed records stay verifiable. */
@@ -192,6 +197,28 @@ export const MAX_RENAME_NOTICES = 20;
  */
 export type RoomRenameNotice = { id: string; at: number; by: string; from: string; to: string };
 /**
+ * Verified MeshGuard organization node-certificate attestation attached by a self-hosted coordinator
+ * when `MESHROOMS_ORG_CERT_ADMISSION=1` is enabled and a requester proves possession of a non-revoked
+ * certificate signed by a trusted org. Carried for host review; never auto-admits without host approval.
+ */
+export type OrgCertAttestation = {
+  /** Canonical base64 Ed25519 public key of the trusted MeshGuard organization. */
+  orgPubkey: string;
+  /** Canonical base64 Ed25519 public key of the certified MeshGuard node. */
+  nodePubkey: string;
+  /** Trimmed node name from the certificate (empty if unnamed). */
+  nodeName: string;
+  /** Binary certificate wire version (`1` or `2`). */
+  version: 1 | 2;
+  /** Present when this v2 certificate was issued via a verified 1-hop org delegation grant. */
+  delegated?: true;
+  /** Canonical base64 Ed25519 public key of the delegated issuer (only when `delegated` is true). */
+  issuerPubkey?: string;
+  /** Certificate expiry as Unix epoch seconds (`0` = never expires). */
+  expiresAt: number;
+};
+
+/**
  * `agent` requests come only from a redeemed agent link while the host requires approval for guests' agents. A companion
  * request carries either a `code` its person enters on another device, or `pairing`, a proof made with a secret the
  * person's browser gave the desktop app (src/browser/pairing.ts), which that browser then links with: never both. The
@@ -216,6 +243,11 @@ export type JoinRequest = {
    * was typed on. The host's devices check it against their verified roster; the service's word adds nothing.
    */
   attestation?: { by: string; at: number; sig: string };
+  /**
+   * Verified MeshGuard org-certificate attestation attached when `MESHROOMS_ORG_CERT_ADMISSION=1` is enabled on a
+   * self-hosted coordinator. Shown to the host while the request still waits for explicit host admission.
+   */
+  orgCert?: OrgCertAttestation;
   /** An agent request from a "Replace agent" link: admitting it hands that agent's place to this device (see AgentHandoff). */
   replaceMemberId?: string;
   /**
@@ -252,7 +284,9 @@ export type CommandAnswer = { admitted?: boolean; preview?: PairingPreview; revo
   /** `link` that admitted a device: which one, so the device that linked it can certify it (roster-trust.ts). */
   linked?: { id: string; publicKey: string; requestId?: string };
   /** `roster-publish`: the roster the service holds now, the one just published (the host checks it is its own). */
-  roster?: SignedRoster };
+  roster?: SignedRoster;
+  /** `creation-status`: verified MeshGuard org-certificate attestation when `MESHROOMS_ORG_CERT_ADMISSION=1` accepted an `orgProof`. */
+  orgCert?: OrgCertAttestation };
 /** The public room service (docs/browser-rooms.md): where the desktop app makes new rooms unless told otherwise. */
 export const PUBLIC_ROOM_SERVICE = 'https://meshrooms.ai';
 /**
@@ -478,6 +512,8 @@ export type RoomStatus = {
     ownDevices?: string[];
     /** Device admission times from the verified roster. Absent when this device has no verified roster. */
     deviceAdmissions?: Record<string, number>;
+    /** Verified agent bindings (`memberId` and `operatorId`) from the host-signed roster. Absent without a verified roster. */
+    deviceOperators?: Record<string, { memberId: string; operatorId: string }>;
     /**
      * This device's own member as the verified roster (or a certificate accepted against it) lists it, for the app's
      * page (server/browser-agent.ts, server/local-api.ts): never the member the room service reports for this device.

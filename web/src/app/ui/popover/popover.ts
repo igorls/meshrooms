@@ -1,9 +1,25 @@
+import { Directionality } from '@angular/cdk/bidi';
 import { CdkConnectedOverlay, type ConnectedPosition } from '@angular/cdk/overlay';
 import { DestroyRef, Directive, SimpleChange, effect, inject, input, output, untracked } from '@angular/core';
+import { Frames } from '../../platform/frames';
 import { LayoutState } from '../../platform/layout-state';
 
-/** Where the panel opens when there is room: its side of the trigger, then the edge the two share. */
-export type PopoverPlacement = 'below-start' | 'below-end' | 'above-start' | 'above-end';
+/**
+ * Where the panel opens when there is room: its side of the trigger, then the edge the two share. `below` and `above`
+ * hang it under or over the trigger (start and end are the inline edges); `end` and `start` set it beside the trigger
+ * (top and bottom are the block edges), as from a vertical toolbar.
+ */
+export type PopoverPlacement =
+  | 'below-start'
+  | 'below-end'
+  | 'above-start'
+  | 'above-end'
+  | 'end-top'
+  | 'end-bottom'
+  | 'start-top'
+  | 'start-bottom';
+
+type Side = 'below' | 'above' | 'end' | 'start';
 
 /** Why a panel asked to close: a click elsewhere, Escape, or the overlay going away on its own. */
 export type PopoverDismissal = 'outside' | 'escape' | 'detach';
@@ -11,9 +27,15 @@ export type PopoverDismissal = 'outside' | 'escape' | 'detach';
 /** The space between a trigger and its panel, and between a panel and the edge of the window. */
 const GAP = 6;
 const VIEWPORT_MARGIN = 8;
+/**
+ * A side with at least this much room may take a panel taller than the room it has: the panel is cut to the room and
+ * scrolls inside, instead of being pushed over its own trigger. Below this the other side is tried.
+ */
+const MIN_ROOM = 120;
 /** For this long after a panel opens, a click elsewhere is the end of the press that opened it. */
 const OPENING_CLICK_MS = 350;
 
+const PANE_CLASS = 'mr-popover-pane';
 const CLOSING_CLASS = 'mr-popover-pane--closing';
 /** On a phone the panel is a sheet: it rises from the bottom edge over a dimmed page instead of hanging from its trigger. */
 const SHEET_CLASS = 'mr-popover-pane--sheet';
@@ -34,22 +56,60 @@ interface SheetDrag {
   velocity: number;
 }
 
-function position(side: 'below' | 'above', edge: 'start' | 'end'): ConnectedPosition {
-  return side === 'below'
-    ? { originX: edge, originY: 'bottom', overlayX: edge, overlayY: 'top', offsetY: GAP }
-    : { originX: edge, originY: 'top', overlayX: edge, overlayY: 'bottom', offsetY: -GAP };
+/** The class the overlay puts on the pane for the side the panel took, so it can come in from its trigger. */
+function sideClass(side: Side): string {
+  return `${PANE_CLASS}--${side}`;
 }
 
-/** The asked-for corner first, then the other side, then the other edge, then both. */
-function positionsFor(placement: PopoverPlacement): ConnectedPosition[] {
-  const [side, edge] = placement.split('-') as ['below' | 'above', 'start' | 'end'];
-  const otherSide = side === 'below' ? 'above' : 'below';
-  const otherEdge = edge === 'start' ? 'end' : 'start';
+function position(side: Side, edge: 'start' | 'end' | 'top' | 'bottom', rtl: boolean): ConnectedPosition {
+  const panelClass = sideClass(side);
+  switch (side) {
+    case 'below':
+    case 'above': {
+      const x = edge === 'end' ? 'end' : 'start';
+      return side === 'below'
+        ? { originX: x, originY: 'bottom', overlayX: x, overlayY: 'top', offsetY: GAP, panelClass }
+        : { originX: x, originY: 'top', overlayX: x, overlayY: 'bottom', offsetY: -GAP, panelClass };
+    }
+    case 'end':
+    case 'start': {
+      const y = edge === 'bottom' ? 'bottom' : 'top';
+      // The overlay reads start and end by the page's direction, but moves the offset in screen pixels.
+      const away = (side === 'end') !== rtl ? GAP : -GAP;
+      return side === 'end'
+        ? { originX: 'end', originY: y, overlayX: 'start', overlayY: y, offsetX: away, panelClass }
+        : { originX: 'start', originY: y, overlayX: 'end', overlayY: y, offsetX: away, panelClass };
+    }
+  }
+}
+
+/**
+ * The asked-for corner first, then the other side, then the other edge, then both. A panel beside its trigger falls
+ * back to hanging under it, then over it, when neither side of the trigger has room.
+ */
+function positionsFor(placement: PopoverPlacement, rtl: boolean): ConnectedPosition[] {
+  const [side, edge] = placement.split('-') as [Side, 'start' | 'end' | 'top' | 'bottom'];
+  if (side === 'below' || side === 'above') {
+    const otherSide = side === 'below' ? 'above' : 'below';
+    const otherEdge = edge === 'start' ? 'end' : 'start';
+    return [
+      position(side, edge, rtl),
+      position(otherSide, edge, rtl),
+      position(side, otherEdge, rtl),
+      position(otherSide, otherEdge, rtl),
+    ];
+  }
+  const otherSide = side === 'end' ? 'start' : 'end';
+  const otherEdge = edge === 'top' ? 'bottom' : 'top';
+  // Hanging under or over, the panel keeps to the edge of the trigger nearest the side it wanted.
+  const inline = side === 'end' ? 'end' : 'start';
   return [
-    position(side, edge),
-    position(otherSide, edge),
-    position(side, otherEdge),
-    position(otherSide, otherEdge),
+    position(side, edge, rtl),
+    position(otherSide, edge, rtl),
+    position(side, otherEdge, rtl),
+    position(otherSide, otherEdge, rtl),
+    position('below', inline, rtl),
+    position('above', inline, rtl),
   ];
 }
 
@@ -57,8 +117,12 @@ function positionsFor(placement: PopoverPlacement): ConnectedPosition[] {
  * Every dropdown panel in the app: a menu, a select's list, a picker, a small settings panel.
  *
  * It places the panel beside its trigger, turns it to the other side when there is no room, keeps it inside the
- * window, and holds it on the page while it closes so the way out can be seen. The panel inside carries
- * `mr-popover-surface`, which draws it and animates it from the corner it hangs from.
+ * window, and holds it on the page while it closes so the way out can be seen. When neither side has room for the
+ * whole panel it takes the side with more, is cut to fit there and scrolls inside, and never covers its trigger
+ * (unless no side has even `MIN_ROOM`). Once open it keeps its side while its content changes, so a list being
+ * filtered does not jump over its trigger; it follows its own size and the window's. The pane carries the side it
+ * took (`mr-popover-pane--below`, `--above`, `--end`, `--start`). The panel inside carries `mr-popover-surface`,
+ * which draws it and animates it out of the corner it hangs from, coming a little way from its trigger.
  *
  * On a phone-width window the same panel is a bottom sheet: full width, risen from the bottom edge, over a dimmed
  * page that closes it when pressed. Nothing changes for the owner: it still turns `open` on and off.
@@ -76,27 +140,42 @@ function positionsFor(placement: PopoverPlacement): ConnectedPosition[] {
 export class Popover {
   private readonly overlay = inject(CdkConnectedOverlay);
   private readonly layout = inject(LayoutState);
+  private readonly dir = inject(Directionality, { optional: true });
+  private readonly frames = inject(Frames);
 
   readonly open = input<boolean>(false);
   readonly placement = input<PopoverPlacement>('below-start');
   /** `inline` keeps the panel beside its trigger in the document; `global` lifts it out of a clipped or recoloured parent. */
   readonly layer = input<'inline' | 'global'>('inline');
+  /**
+   * On a phone-width window the panel is a bottom sheet over a dimmed page. A panel whose point is the page behind it
+   * (Find, whose matches are in the conversation) turns this off and stays a dropdown, kept inside the window.
+   */
+  readonly sheet = input<boolean>(true);
 
   /** The panel has just been put on the page. */
   readonly attached = output();
   /** The panel should close. The owner decides, by turning `open` off. */
   readonly dismissed = output<PopoverDismissal>();
 
-  private placed: PopoverPlacement | null = null;
+  private placed: string | null = null;
   private run = 0;
   private leaving = false;
   private attachedAt = 0;
   private readonly scrimPanes = new WeakSet<HTMLElement>();
   private drag: SheetDrag | null = null;
+  private resizes: ResizeObserver | null = null;
+  private cancelResizeFrame: (() => void) | null = null;
 
   constructor() {
     const overlay = this.overlay;
     overlay.hasBackdrop = false;
+    overlay.panelClass = PANE_CLASS;
+    // Cut to the room on the side it takes rather than pushed over its trigger; pushed only when no side has MIN_ROOM.
+    overlay.flexibleDimensions = true;
+    overlay.minHeight = MIN_ROOM;
+    overlay.growAfterOpen = true;
+    overlay.lockPosition = true;
     overlay.push = true;
     overlay.viewportMargin = VIEWPORT_MARGIN;
     overlay.transformOriginSelector = '.mr-popover-surface';
@@ -116,6 +195,7 @@ export class Popover {
       }
     });
     overlay.detach.subscribe(() => {
+      this.unwatchSize();
       // An empty pane lets the overlay take its host away (addGrab).
       const ref = overlay.overlayRef as CdkConnectedOverlay['overlayRef'] | undefined;
       ref?.overlayElement.querySelector(':scope > .mr-popover-grab')?.remove();
@@ -137,6 +217,7 @@ export class Popover {
 
     inject(DestroyRef).onDestroy(() => {
       this.run++;
+      this.unwatchSize();
     });
   }
 
@@ -157,19 +238,58 @@ export class Popover {
       return;
     }
     const placement = this.placement();
-    if (placement !== this.placed) {
+    const rtl = this.dir?.value === 'rtl';
+    const key = `${placement}:${rtl ? 'rtl' : 'ltr'}`;
+    if (key !== this.placed) {
       const previous = this.overlay.positions;
-      this.overlay.positions = positionsFor(placement);
+      this.overlay.positions = positionsFor(placement, rtl);
       this.overlay.usePopover = this.layer() === 'inline' ? 'inline' : null;
       if (this.placed !== null) {
         this.overlay.ngOnChanges({ positions: new SimpleChange(previous, this.overlay.positions, false) });
       }
-      this.placed = placement;
+      this.placed = key;
     }
     this.overlay.attachOverlay();
     this.attachedAt = performance.now();
-    this.asSheet(this.layout.viewportCompact());
+    this.asSheet(this.layout.viewportCompact() && this.sheet());
+    this.watchSize();
     this.attached.emit();
+  }
+
+  /**
+   * A panel whose content grows or shrinks while it is open (rows arriving, a list being filtered) is placed again,
+   * once a frame at most, on the side it took: a panel over its trigger stays on its trigger as it grows.
+   */
+  private watchSize(): void {
+    const pane = this.pane();
+    if (!pane || typeof ResizeObserver === 'undefined') return;
+    this.unwatchSize();
+    let first = true;
+    this.resizes = new ResizeObserver(() => {
+      // The first report is the size it opened at, already placed.
+      if (first) {
+        first = false;
+        return;
+      }
+      if (this.cancelResizeFrame || pane.classList.contains(CLOSING_CLASS) || pane.classList.contains(SHEET_CLASS)) {
+        return;
+      }
+      this.cancelResizeFrame = this.frames.next(() => {
+        this.cancelResizeFrame = null;
+        const ref = this.overlay.overlayRef as CdkConnectedOverlay['overlayRef'] | undefined;
+        if (ref?.hasAttached()) ref.updatePosition();
+      });
+    });
+    for (const child of Array.from(pane.children)) {
+      if (!child.classList.contains('mr-popover-grab')) this.resizes.observe(child);
+    }
+  }
+
+  private unwatchSize(): void {
+    this.resizes?.disconnect();
+    this.resizes = null;
+    this.cancelResizeFrame?.();
+    this.cancelResizeFrame = null;
   }
 
   /** Marks the pane as a sheet or a dropdown for this opening; a press on the sheet's dimmed page closes it. */

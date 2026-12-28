@@ -4033,6 +4033,40 @@ export function diffTimelineRows(
     }
   }
 
+  // Sliding window shift backward (older page prepended, newest tail trimmed):
+  // nextRows[overlapAt..] matches prevRows[..nextLen - overlapAt].
+  if (prevRows.length > 0 && nextRows.length > 0) {
+    const firstPrevKey = prevRows[0].key;
+    const overlapAt = nextRows.findIndex(r => r.key === firstPrevKey);
+    if (overlapAt > 0) {
+      const overlapLen = nextRows.length - overlapAt;
+      if (overlapLen > 0 && overlapLen < prevRows.length) {
+        let allMatch = true;
+        for (let i = 0; i < overlapLen; i++) {
+          if (prevRows[i].key !== nextRows[overlapAt + i].key) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) {
+          const ops: TimelineOp[] = [
+            {
+              op: 'insert',
+              after: null,
+              rows: nextRows.slice(0, overlapAt),
+            },
+          ];
+          for (let i = 0; i < overlapLen; i++) {
+            const fields = patchFields(prevRows[i], nextRows[overlapAt + i]);
+            if (fields) ops.push({ op: 'patch', key: nextRows[overlapAt + i].key, fields });
+          }
+          ops.push({ op: 'trim', from: 'end', count: prevRows.length - overlapLen });
+          return ops;
+        }
+      }
+    }
+  }
+
   return [{ op: 'reset', rows: nextRows }];
 }
 

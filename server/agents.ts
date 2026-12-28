@@ -20,7 +20,8 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { BrowserAgent, NotOnRoster, PERSON_STATUS_FILE, ROSTER_HISTORY_UNREADABLE_MESSAGE, RUNNER_ALIVE, admissionsPaused, ownRosterMember, readJsonStrict, readLocalRemovals, recordLocalAgent, relinkState, replaceFile, roomClosed } from './browser-agent';
 import { ROSTER_STALE_MS } from '../src/browser/roster-trust';
-import { WATCH_STATE, WATCH_TIMING, agentHomesFile, knownAgentHomes, readSessionLedger, sessionKey, sessionLedgerFile, wakeDir } from './agent-watch';
+import { mentionable, mentionsMember } from '../src/browser/unread';
+import { WATCH_STATE, WATCH_TIMING, agentHomesFile, knownAgentHomes, readSessionLedger, sessionKey, sessionLedgerFile, wakeDir, withAgentHomesLock } from './agent-watch';
 import { locksDir, readBinding, rotateLog } from './agent-daemon';
 import { tryLock } from './locks';
 import { listedAgents, personHome } from './person';
@@ -251,7 +252,8 @@ const validHold = (h: unknown): h is Hold => {
 export const WATCHER_FRESH_MS = 2 * WATCH_TIMING.heartbeatMs;
 type WatchFile = {
   paused?: { reason?: unknown; at?: unknown; hard?: unknown; generation?: unknown }; halted?: { reason?: unknown; at?: unknown; generation?: unknown; pid?: unknown };
-  aliveAt?: unknown; lastCheck?: unknown; startedAt?: unknown; stoppedAt?: unknown };
+  aliveAt?: unknown; lastCheck?: unknown; startedAt?: unknown; stoppedAt?: unknown;
+  lastWake?: unknown; lastResult?: { at?: unknown; exitCode?: unknown; progress?: unknown; replied?: unknown } };
 /** The hold the room's watcher state, or its session's ledger, has for the binding as it stands (`generation`), if any. */
 function watchHold(watch: WatchFile | undefined, binding: ReturnType<typeof readBinding>): Hold | undefined {
   const current = (g: unknown) => g === undefined || g === binding?.config.generation;
@@ -774,12 +776,16 @@ export function agentReview(home = personHome(), now = Date.now(), daemonStarted
 }
 
 /**
- * A pending approval. `identity`: an agent asked for an identity (`agent request`). `bind-existing`: the page asked to bind
- * an identity in a room to a session that already has context. Titles and folder labels are capped plain text, for
- * the app's window; nothing here is a path.
+ * A pending approval. `identity`: an agent asked for an identity (`agent request`). `bind-new`: the tray or Devices
+ * asked to enable automatic replies in a room with a dedicated new room-only session (confined to the room's own wake
+ * folder, zero terminal or repo-editing tools). `bind-existing`: a request to bind an identity in a room to a session
+ * that already has context. Titles and folder labels are capped plain text, for the app's window; nothing here is a path.
  */
 export type Approval =
   | { id: string; kind: 'identity'; name: string; harness: HarnessId; model?: string; requestedAt: number; expiresAt: number }
+  | { id: string; kind: 'bind-new'; identityId: string; roomId: string; harness: HarnessId;
+      /** The room's own wake folder (null for Codex/Antigravity, which derive it): shown in the app, part of the digest. */
+      cwd: string | null; requestedAt: number; expiresAt: number }
   | { id: string; kind: 'bind-existing'; identityId: string; roomId: string; harness: HarnessId; session: string; title: string | null; folder: string | null;
       codexDelivery?: CodexDelivery;
       /** The full folder the session would be bound to work in (null for Codex, which works in the room's own): shown in the app, part of the digest. */
@@ -793,10 +799,16 @@ function validApproval(value: unknown, now: number): value is Approval {
   if (a.codexDelivery !== undefined && (a.kind !== 'bind-existing' || a.harness !== 'codex' || !['desktop', 'headless'].includes(a.codexDelivery as string))) return false;
   const keys = Object.keys(a).filter(key => key !== 'codexDelivery').sort().join(',');
   const shownText = (v: unknown, limit: number) => v === null || (typeof v === 'string' && plainText(v, limit) === v);
+  const validCwd = (harness: HarnessId, cwd: unknown) =>
+    harness === 'codex' || harness === 'agy'
+      ? cwd === null
+      : typeof cwd === 'string' && cwd.length <= 4_096 && !/[\p{Cc}\p{Cf}]/u.test(cwd) && !RENDERS_BLANK.test(cwd);
   if (a.kind === 'identity') return (keys === 'expiresAt,harness,id,kind,name,requestedAt' || keys === 'expiresAt,harness,id,kind,model,name,requestedAt')
     && nameProblem(a.name) === undefined && a.harness !== 'exec' && (a.model === undefined || (typeof a.model === 'string' && MODEL.test(a.model)));
+  if (a.kind === 'bind-new') return keys === 'cwd,expiresAt,harness,id,identityId,kind,requestedAt,roomId' && a.harness !== 'exec'
+    && validCwd(a.harness as HarnessId, a.cwd) && typeof a.identityId === 'string' && UUID.test(a.identityId) && typeof a.roomId === 'string' && UUID.test(a.roomId);
   return keys === 'cwd,expiresAt,folder,harness,id,identityId,kind,requestedAt,roomId,session,title' && a.harness !== 'exec' && shownText(a.title, 60) && shownText(a.folder, 40)
-    && (a.harness === 'codex' || a.harness === 'agy' ? a.cwd === null : typeof a.cwd === 'string' && a.cwd.length <= 4_096 && !/[\p{Cc}\p{Cf}]/u.test(a.cwd) && !RENDERS_BLANK.test(a.cwd))
+    && validCwd(a.harness as HarnessId, a.cwd)
     && a.kind === 'bind-existing' && typeof a.identityId === 'string' && UUID.test(a.identityId) && typeof a.roomId === 'string' && UUID.test(a.roomId)
     && typeof a.session === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(a.session) && (a.title === null || typeof a.title === 'string') && (a.folder === null || typeof a.folder === 'string');
 }
@@ -811,7 +823,9 @@ type NewApproval = Approval extends infer A ? A extends Approval ? Omit<A, 'id' 
 export async function fileApproval(input: NewApproval, home = personHome(), now = Date.now()) {
   const made = await withAgentsLock(home, () => {
     const list = readApprovals(home, now);
-    const same = list.find(a => a.kind === input.kind && (a.kind === 'identity' ? a.name.toLowerCase() === (input as { name: string }).name.toLowerCase()
+    const same = list.find(a => a.kind === input.kind && (
+      a.kind === 'identity' ? a.name.toLowerCase() === (input as { name: string }).name.toLowerCase()
+      : a.kind === 'bind-new' ? a.identityId === (input as { identityId: string }).identityId && a.roomId === (input as { roomId: string }).roomId
       : a.identityId === (input as { identityId: string }).identityId && a.roomId === (input as { roomId: string }).roomId && a.session === (input as { session: string }).session
         && a.codexDelivery === (input as { codexDelivery?: CodexDelivery }).codexDelivery));
     if (same) return same;
@@ -859,8 +873,26 @@ function approvalLabeller(home: string) {
     }
     return titles.get(roomId) ?? null;
   };
-  return (a: Approval): ApprovalLabels | Record<string, never> => a.kind !== 'bind-existing' ? {}
+  return (a: Approval): ApprovalLabels | Record<string, never> => a.kind === 'identity' ? {}
     : { identityName: identities.get(a.identityId)?.name ?? null, identityModel: identities.get(a.identityId)?.model ?? null, roomTitle: titleOf(a.roomId) };
+}
+/**
+ * The folder a new room-only session works in: the room's own wake folder (null for Codex/Antigravity, which derive it).
+ */
+function newSessionCwd(harness: HarnessId, agent: BrowserAgent): string | null {
+  return harness === 'codex' || harness === 'agy' ? null : wakeDir({ roomDir: agent.dir });
+}
+/**
+ * Asks to bind an identity in a room to a dedicated NEW room-only session through the native Approvals window
+ * (zero silent bypass from Tray or Devices). The session starts empty and stays confined to the room's wake folder.
+ */
+export async function requestNewBinding(roomId: string, key: string, home = personHome()) {
+  const { identity, agent } = identityInRoom(home, roomId, key);
+  const preference = harnessPreferences(home)[identity.harness];
+  if (!preference.enabled) throw httpError(409, 'Enable this integration in Agent apps first.');
+  if (roomClosed(agent)) throw httpError(410, 'This room is closed.');
+  if (identity.harness === 'exec') throw httpError(400, 'A custom-command agent has no sessions to bind.');
+  return fileApproval({ kind: 'bind-new', identityId: identity.id, roomId, harness: identity.harness, cwd: newSessionCwd(identity.harness, agent) }, home);
 }
 /**
  * The folder an existing session would be bound to work in: Claude Code or Copilot's own (its session records it),
@@ -908,6 +940,11 @@ export async function decideApproval(id: string, approve: boolean, deps: AgentDe
     if (!await detected(approval.harness)) throw httpError(409, `${HARNESS_LABELS[approval.harness]} is not installed on this machine, so this agent was not made.`);
     const identity = await createIdentity({ name: approval.name, harness: approval.harness, ...(approval.model ? { model: approval.model } : {}) }, home, { command: 'refused' });
     result = { identityId: identity.id };
+  } else if (approval.kind === 'bind-new') {
+    const { identity, agent } = identityInRoom(home, approval.roomId, approval.identityId);
+    if (newSessionCwd(approval.harness, agent) !== approval.cwd) throw httpError(409, 'This room\'s wake folder changed since the request was shown. Reject this and ask again.');
+    const bound = await bindNewSession(approval.roomId, approval.identityId, deps, home, { background: true });
+    result = { identityId: identity.id, roomId: approval.roomId, state: bound.state, session: bound.session };
   } else {
     // The same checks as when it was asked: the person still in the room, the agent still theirs.
     const { identity, agent } = identityInRoom(home, approval.roomId, approval.identityId);
@@ -944,8 +981,12 @@ export const approvalsView = (home = personHome()) => {
 
 /** Takes agent folders out of the agent registry (agent-homes.json), so the daemon no longer looks after them. */
 export function dropAgentHomes(dirs: string[], registry = agentHomesFile()) {
-  const homes = knownAgentHomes(registry), gone = new Set(dirs.map(d => resolve(d)));
-  if (homes.some(h => gone.has(resolve(h)))) replaceFile(registry, JSON.stringify(homes.filter(h => !gone.has(resolve(h)))));
+  const fold = (p: string) => process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p);
+  const gone = new Set(dirs.map(fold));
+  withAgentHomesLock(registry, () => {
+    const homes = knownAgentHomes(registry);
+    if (homes.some(h => gone.has(fold(h)))) replaceFile(registry, JSON.stringify(homes.filter(h => !gone.has(fold(h)))));
+  });
 }
 /** Every room folder of every identity, as `{ identity, agent }` (files only). */
 export function identityRoomFolders(home = personHome()) {
@@ -997,7 +1038,7 @@ export async function deleteIdentity(id: unknown, deps: Pick<AgentDeps, 'unbind'
     }
     await withAgentsLock(home, () => {
       writeIdentities(home, readIdentities(home).filter(i => i.id !== identity.id));
-      writeApprovals(home, readApprovals(home).filter(a => a.kind !== 'bind-existing' || a.identityId !== identity.id));
+      writeApprovals(home, readApprovals(home).filter(a => a.kind === 'identity' || a.identityId !== identity.id));
       dropAgentHomes([dir]);
     });
     logAgents(home, { event: 'identity-deleted', identity: identity.id, rooms: rooms.length });
@@ -1008,4 +1049,228 @@ export async function deleteIdentity(id: unknown, deps: Pick<AgentDeps, 'unbind'
 export function startingSessions(home = personHome(), now = Date.now()) {
   return readIdentities(home).flatMap(identity => Object.entries(identity.bound ?? {})
     .filter(([, record]) => record.state === 'starting' && now - record.at <= BOOTSTRAP_STALE_MS).map(([roomId]) => ({ identityId: identity.id, roomId })));
+}
+
+/** Normalized lifecycle state for a Hermes room agent shown in Tray/Bridges and Devices UI. */
+export type HermesBindLifecycle = 'unbound' | 'awaiting-approval' | 'starting' | 'ready' | 'paused' | 'off' | 'error';
+
+/**
+ * Structured mention-handled summary computed strictly locally from watch-state.json and room message metadata.
+ * Carries zero message bodies, zero member names, zero paths, and zero secrets.
+ */
+export type HermesMentionCheck = {
+  checkedAt: string;
+  status: 'handled' | 'pending' | 'no-mentions' | 'not-listening';
+  handledCount: number;
+  lastMentionAt: string | null;
+  lastHandledAt: string | null;
+  lastWakeAt: string | null;
+  lastExitCode: number | null;
+};
+
+/** Safe Hermes room-agent snapshot for Tray/Bridges and remote Devices controllers (no paths, secrets, or transcripts). */
+export type HermesAgentView = {
+  identityId: string;
+  name: string;
+  model: string | null;
+  roomId: string;
+  roomTitle: string | null;
+  memberId: string | null;
+  roomState: IdentityRoom['state'];
+  state: HermesBindLifecycle;
+  bindingKind: 'new' | 'existing' | null;
+  session: string | null;
+  approvalId: string | null;
+  approvalKind: 'bind-new' | 'bind-existing' | null;
+  reason: string | null;
+  error: string | null;
+  canBind: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  canTurnOff: boolean;
+  mention: HermesMentionCheck;
+};
+
+function computeMentionCheck(agent: BrowserAgent, listening: boolean, now: number): HermesMentionCheck {
+  const watch = readJson<WatchFile | undefined>(join(agent.dir, WATCH_STATE), undefined);
+  const lastWakeMs = typeof watch?.lastWake === 'number' ? watch.lastWake : null;
+  const lastResultAtMs = typeof watch?.lastResult?.at === 'number' ? watch.lastResult.at : null;
+  const lastExitCode = typeof watch?.lastResult?.exitCode === 'number' ? watch.lastResult.exitCode : null;
+  const lastReplied = watch?.lastResult?.replied === true;
+  const lastProgressOk = watch?.lastResult?.progress === true && lastExitCode === 0;
+
+  const roster = agent.members();
+  const me = roster.memberId;
+  let handledCount = 0;
+  let lastMentionMs: number | null = null;
+  let lastHandledMs: number | null = null;
+  let latestMentionHandled = false;
+
+  if (me) {
+    const stored = agent.messages();
+    const bodies = stored.map(m => m.packet.body);
+    const authors = new Map<string, string>();
+    const repliesByTarget = new Map<string, number>();
+    const ownTimes: number[] = [];
+    for (const body of bodies) {
+      authors.set(body.id, body.memberId);
+      if (body.memberId === me) {
+        if (typeof body.at === 'number') ownTimes.push(body.at);
+        if (body.replyTo && typeof body.at === 'number') {
+          const prev = repliesByTarget.get(body.replyTo);
+          if (prev === undefined || body.at < prev) repliesByTarget.set(body.replyTo, body.at);
+        }
+      }
+    }
+    const reactionByTarget = new Map<string, number>();
+    for (const rx of agent.reactionOps()) {
+      if (rx.body.memberId === me && typeof rx.body.at === 'number') {
+        const prev = reactionByTarget.get(rx.body.messageId);
+        if (prev === undefined || rx.body.at < prev) reactionByTarget.set(rx.body.messageId, rx.body.at);
+      }
+    }
+    const participants = mentionable(roster.members);
+    const authorOf = (messageId: string) => authors.get(messageId);
+    for (const body of bodies) {
+      if (!body.text || !mentionsMember(body, me, participants, authorOf)) continue;
+      const msgAt = typeof body.at === 'number' ? body.at : 0;
+      const handledAt = repliesByTarget.get(body.id)
+        ?? reactionByTarget.get(body.id)
+        ?? ownTimes.find(t => t >= msgAt);
+      lastMentionMs = msgAt || lastMentionMs;
+      if (handledAt !== undefined) {
+        handledCount++;
+        lastHandledMs = lastHandledMs === null ? handledAt : Math.max(lastHandledMs, handledAt);
+        latestMentionHandled = true;
+      } else {
+        latestMentionHandled = false;
+      }
+    }
+  }
+
+  let status: HermesMentionCheck['status'];
+  if (lastMentionMs !== null) {
+    status = latestMentionHandled ? 'handled' : listening ? 'pending' : 'not-listening';
+  } else if (lastReplied || lastProgressOk) {
+    status = 'handled';
+    if (lastHandledMs === null && lastResultAtMs !== null) lastHandledMs = lastResultAtMs;
+  } else {
+    status = listening ? 'no-mentions' : 'not-listening';
+  }
+
+  return {
+    checkedAt: new Date(now).toISOString(),
+    status,
+    handledCount,
+    lastMentionAt: lastMentionMs !== null && lastMentionMs > 0 ? new Date(lastMentionMs).toISOString() : null,
+    lastHandledAt: lastHandledMs !== null && lastHandledMs > 0 ? new Date(lastHandledMs).toISOString() : null,
+    lastWakeAt: lastWakeMs !== null && lastWakeMs > 0 ? new Date(lastWakeMs).toISOString() : null,
+    lastExitCode,
+  };
+}
+
+/**
+ * Checks locally whether the Hermes agent in `roomId` has handled its latest mention / wake,
+ * returning structured metadata only (zero message text, paths, or secrets).
+ */
+export function checkHermesMentionHandled(home: string, roomId: string, key: string, now = Date.now()): HermesMentionCheck {
+  const { identity, agent } = identityInRoom(home, roomId, key);
+  if (identity.harness !== 'hermes') throw httpError(400, `${identity.name} is not a Hermes agent.`);
+  const room = identityRooms(home, identity, now).find(r => r.roomId === roomId);
+  return computeMentionCheck(agent, !!room?.binding.listening, now);
+}
+
+/**
+ * Lists admitted/joined Hermes room agents on this machine with normalized lifecycle states
+ * (`unbound`, `awaiting-approval`, `starting`, `ready`, `paused`, `off`, `error`), action capabilities,
+ * and structured mention-handled status. Safe for both Tray/Bridges and remote Devices controllers.
+ */
+export function hermesAgentsStatus(home = personHome(), now = Date.now(), daemonStartedAt?: number): HermesAgentView[] {
+  const approvals = readApprovals(home, now);
+  const out: HermesAgentView[] = [];
+  for (const identity of readIdentities(home)) {
+    if (identity.harness !== 'hermes') continue;
+    for (const room of identityRooms(home, identity, now)) {
+      const b = room.binding, record = identity.bound?.[room.roomId];
+      const pending = approvals.find(
+        (a): a is Extract<Approval, { kind: 'bind-new' | 'bind-existing' }> =>
+          (a.kind === 'bind-new' || a.kind === 'bind-existing') && a.identityId === identity.id && a.roomId === room.roomId
+      );
+      if ((room.state === 'closed' || room.state === 'removed') && !record && !pending) continue;
+      const agent = roomFolderOf(home, identity, room.roomId);
+      const mention = agent
+        ? computeMentionCheck(agent, b.listening, now)
+        : { checkedAt: new Date(now).toISOString(), status: 'not-listening' as const, handledCount: 0, lastMentionAt: null, lastHandledAt: null, lastWakeAt: null, lastExitCode: null };
+      const settling = now - Math.max(daemonStartedAt ?? 0, record?.at ?? 0) < REVIEW_GRACE_MS;
+      let state: HermesBindLifecycle;
+      let reason: string | null = null;
+      let error: string | null = null;
+      if (pending) {
+        state = 'awaiting-approval';
+        reason = pending.kind === 'bind-existing'
+          ? 'Waiting for approval in the Meshrooms app (existing session).'
+          : 'Waiting for approval in the Meshrooms app (new room-only session).';
+      } else if (room.state === 'closed') {
+        state = 'error';
+        error = 'The room was closed.';
+      } else if (room.state === 'removed') {
+        state = 'error';
+        error = 'It was removed from the room.';
+      } else if (b.state === 'starting') {
+        state = 'starting';
+        reason = 'Starting its room-only Hermes session and MCP entry.';
+      } else if (b.state === 'failed') {
+        state = 'error';
+        error = b.error ?? 'Its session did not start.';
+      } else if (b.hold?.kind === 'halted' || b.wakes === 'halted') {
+        state = 'error';
+        error = b.hold?.reason ?? b.why ?? 'Its watcher halted it.';
+      } else if (b.hold) {
+        state = 'paused';
+        reason = b.hold.reason;
+      } else if (b.pausedInApp || b.wakes === 'paused') {
+        state = 'paused';
+        reason = b.pausedInApp ? 'Paused.' : (b.why ?? 'Paused by its watcher.');
+      } else if (b.wakes === 'on') {
+        if (room.runner === 'alive' && b.listening) {
+          state = 'ready';
+        } else if (settling) {
+          state = 'starting';
+          reason = room.runner !== 'alive' ? 'Its runner is starting.' : b.watcher !== 'alive' ? 'Its watcher is starting.' : 'Syncing room history before listening.';
+        } else {
+          state = 'error';
+          error = room.runner !== 'alive' ? 'Its runner is not running.' : b.watcher !== 'alive' ? 'Its watcher is not running.' : 'It has not started listening.';
+        }
+      } else if (b.wakes === 'off') {
+        state = 'off';
+        reason = b.offReason ?? null;
+      } else {
+        state = 'unbound';
+      }
+      const connected = room.state === 'connected' && !!room.memberId;
+      const resumable = !!record && record.state === 'bound' && connected;
+      out.push({
+        identityId: identity.id,
+        name: identity.name,
+        model: identity.model ?? null,
+        roomId: room.roomId,
+        roomTitle: room.title,
+        memberId: room.memberId,
+        roomState: room.state,
+        state,
+        bindingKind: b.kind ?? null,
+        session: b.session ?? null,
+        approvalId: pending?.id ?? null,
+        approvalKind: pending?.kind ?? null,
+        reason: reason ? plainText(pathFree(reason), 300) : null,
+        error: error ? plainText(pathFree(error), 300) : null,
+        canBind: connected && state !== 'starting' && state !== 'awaiting-approval',
+        canPause: resumable && !b.hold && (state === 'ready' || state === 'starting'),
+        canResume: resumable && !b.hold && (state === 'paused' || (state === 'error' && b.wakes !== 'on')),
+        canTurnOff: connected && (state === 'ready' || state === 'paused' || state === 'starting' || (state === 'error' && b.wakes !== 'unbound')),
+        mention,
+      });
+    }
+  }
+  return out;
 }

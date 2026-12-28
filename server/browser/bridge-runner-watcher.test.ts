@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RUNNER_LOCK, RUNNER_REPAIR, agentCli, watcherRunnerCheck } from '../agent-cli';
+import { LOCK_TIMING, RUNNER_LOCK, RUNNER_LOCK_WAIT_MS, RUNNER_REPAIR, WATCH_LOCK_WAIT_MS, agentCli, watcherRunnerCheck } from '../agent-cli';
 import { RUNNER_ALIVE, runBridge, within } from '../browser-agent';
 import { fakeRunner } from './fake-runner';
 import { roomId, alex, wren, members, room, inHome, useTempDirs, deviceKey } from './bridge-runner-kit';
@@ -53,9 +53,19 @@ test('a runner.pid naming a process that is gone, or one that isn\'t this room\'
       // And stop never signals it.
       expect(await agentCli(['stop', '--room', roomId])).toEqual({ stopped: false });
     }
-    // Another process holds the runner lock: stop waits for it (up to 20 s), then says why it stopped nothing.
-    writeFileSync(join(r.agent.dir, RUNNER_LOCK), String(process.pid));
-    expect(await agentCli(['stop', '--room', roomId])).toEqual({ stopped: false, reason: 'busy' });
+    // Production defaults stay at 20 s; shorten only the test wait for the busy lock check below.
+    expect(RUNNER_LOCK_WAIT_MS).toBe(20_000);
+    expect(WATCH_LOCK_WAIT_MS).toBe(20_000);
+    expect(LOCK_TIMING.runnerWaitMs).toBe(20_000);
+    const savedWait = LOCK_TIMING.runnerWaitMs;
+    LOCK_TIMING.runnerWaitMs = 150;
+    try {
+      // Another process holds the runner lock: stop waits out the lock limit, then says why it stopped nothing.
+      writeFileSync(join(r.agent.dir, RUNNER_LOCK), String(process.pid));
+      expect(await agentCli(['stop', '--room', roomId])).toEqual({ stopped: false, reason: 'busy' });
+    } finally {
+      LOCK_TIMING.runnerWaitMs = savedWait;
+    }
   });
 }, 90_000);
 

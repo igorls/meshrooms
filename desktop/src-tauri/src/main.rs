@@ -254,13 +254,22 @@ fn show_rooms(app: &AppHandle, rows: Result<Vec<(String, Vec<String>)>, String>)
         let added = if details.is_empty() {
             MenuItem::new(app, label, false, None::<&str>).and_then(|item| menu.append(&item))
         } else {
-            let items: Vec<MenuItem<Wry>> = details.iter().filter_map(|line| MenuItem::new(app, text::label(line, 100), false, None::<&str>).ok()).collect();
+            let mut items: Vec<MenuItem<Wry>> = details.iter().filter_map(|line| MenuItem::new(app, text::label(line, 100), false, None::<&str>).ok()).collect();
+            if let Ok(manage) = MenuItem::with_id(app, "bridges", "Manage automatic replies…", true, None::<&str>) {
+                items.push(manage);
+            }
             let refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = items.iter().map(|item| item as &dyn tauri::menu::IsMenuItem<Wry>).collect();
             Submenu::with_items(app, label, true, &refs).and_then(|submenu| menu.append(&submenu))
         };
         if added.is_err() {
             return;
         }
+    }
+    if let Ok(sep) = PredefinedMenuItem::separator(app) {
+        let _ = menu.append(&sep);
+    }
+    if let Ok(item) = MenuItem::with_id(app, "bridges", "Enable / manage Hermes automatic replies…", true, None::<&str>) {
+        let _ = menu.append(&item);
     }
     *shown = signature;
 }
@@ -333,10 +342,33 @@ fn show_login(app: &AppHandle) {
     home.login_label = label;
 }
 
+/// Whether this run of the app has succeeded in running its bridge's `daemon status` once (see `refresh_locked`).
+static BRIDGE_INSTALLED: AtomicBool = AtomicBool::new(false);
+/// Prevents overlapping background `/api/local/app/account-status` poll threads when network calls are slow.
+static ACCOUNT_POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct AtomicFlagReset(&'static AtomicBool);
+impl Drop for AtomicFlagReset {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// One poll: starts the daemon when it should run, then shows its status, the rooms and the login item. Callers hold `work`.
 fn refresh_locked(app: &AppHandle) {
     let shell = app.state::<Shell>();
-    let mut status = cli(app, &["daemon", "status"]);
+    // From the daemon itself while it runs; the CLI when it doesn't (or is too old to say), which is when it may be started.
+    // The first refresh of each run asks the CLI anyway: `daemon status` installs this app's bridge into ~/.meshrooms/bin
+    // (an update's new one), and nothing else the app runs while the daemon answers would. Only latch once it succeeds.
+    let mut status = if BRIDGE_INSTALLED.load(Ordering::Acquire) {
+        daemon_answer("/api/local/app/status", 10).or_else(|_| cli(app, &["daemon", "status"]))
+    } else {
+        let first = cli(app, &["daemon", "status"]);
+        if first.is_ok() {
+            BRIDGE_INSTALLED.store(true, Ordering::Release);
+        }
+        first
+    };
     let stopped = matches!(&status, Ok(status) if status["running"] != Value::Bool(true));
     let waiting = lock(&shell.failed_start).is_some_and(|at| at.elapsed() < START_BACKOFF);
     if stopped && !shell.held.load(Ordering::Relaxed) && !waiting {
@@ -390,7 +422,8 @@ fn refresh_locked(app: &AppHandle) {
         }
         Err(error) => report(app, None, &text::clean(error, 120)),
     }
-    show_rooms(app, cli(app, &["bindings", "--json"]).map(|list| room_rows(&list)));
+    // Align read timeout with the daemon's 90 s `/api/local/app/bindings` timeout (Windows WMI table refresh takes up to 60 s).
+    show_rooms(app, daemon_answer("/api/local/app/bindings", 90).or_else(|_| cli(app, &["bindings", "--json"])).map(|list| room_rows(&list)));
     // The shell needs summaries only. The CLI additionally looks up a process per room on Windows.
     let summaries = proven_endpoint().and_then(|(port, token)| {
         let result = loopback_http_json(port, "GET", "/api/local/rooms", Some(&token))?;
@@ -399,13 +432,22 @@ fn refresh_locked(app: &AppHandle) {
     show_personal_rooms(app, summaries.or_else(|_| cli(app, &["person", "rooms", "--json"]).and_then(|list| home::rooms(&list))));
     show_attention(app);
     show_login(app);
-    // Network account status check runs off the main refresh path so it never delays local startup.
-    let account_app = app.clone();
-    std::thread::spawn(move || {
-        if let Ok(account) = cli(&account_app, &["person", "account-status", "--json"]) {
-            lock(&account_app.state::<Shell>().home).account = Some(account);
-        }
-    });
+    // Network account status check runs off the main refresh path so it never delays local startup; at most one in flight.
+    if ACCOUNT_POLL_IN_FLIGHT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+        let account_app = app.clone();
+        std::thread::spawn(move || {
+            let _guard = AtomicFlagReset(&ACCOUNT_POLL_IN_FLIGHT);
+            // The daemon asks the account service itself; one that couldn't reach it is not asked again through the CLI.
+            let account = match daemon_answer("/api/local/app/account-status", 45) {
+                Ok(account) => Ok(account),
+                Err(Some(error)) => Err(error),
+                Err(None) => cli(&account_app, &["person", "account-status", "--json"]),
+            };
+            if let Ok(account) = account {
+                lock(&account_app.state::<Shell>().home).account = Some(account);
+            }
+        });
+    }
 }
 
 /// The tray's "Approvals…" item, with the count of requests waiting.
@@ -522,37 +564,73 @@ fn open_owned_room(app: &AppHandle, room: &str) -> Result<(), String> {
 
 /// Direct loopback HTTP/1.1 request to `127.0.0.1:<port>` (plain local IPC, ~2ms vs ~2,200ms spawning a Bun CLI).
 fn loopback_http_json(port: u16, method: &str, path: &str, bearer: Option<&str>) -> Result<Value, String> {
+    // A bridge change can include process inspection and a guarded stop on Windows.
+    let timeout = if path.starts_with("/api/local/app/bridges") { 15 } else { 3 };
+    loopback_http_json_within(port, method, path, bearer, timeout)
+}
+
+/// `loopback_http_json`, waiting up to `timeout` seconds for each read: longer than the daemon may hold a long poll.
+pub(crate) fn loopback_http_json_within(port: u16, method: &str, path: &str, bearer: Option<&str>, timeout: u64) -> Result<Value, String> {
+    loopback_http_json_body(port, method, path, bearer, None, timeout)
+}
+
+/// Direct loopback HTTP/1.1 JSON request with optional JSON body (control-token authenticated desktop actions).
+pub(crate) fn loopback_http_json_body(port: u16, method: &str, path: &str, bearer: Option<&str>, body_json: Option<&str>, timeout: u64) -> Result<Value, String> {
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
     let addr = std::net::SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800))
         .map_err(|e| format!("Local service not reachable: {e}"))?;
-    // A bridge change can include process inspection and a guarded stop on Windows.
-    let timeout = if path.starts_with("/api/local/app/bridges") { 15 } else { 3 };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = bearer {
         req.push_str(&format!("Authorization: Bearer {token}\r\n"));
     }
+    let payload = body_json.unwrap_or("");
     if method == "POST" {
-        req.push_str("Content-Length: 0\r\n");
+        if body_json.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+        }
+        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
     }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes()).map_err(|e| format!("Write failed: {e}"))?;
+    if !payload.is_empty() {
+        stream.write_all(payload.as_bytes()).map_err(|e| format!("Write failed: {e}"))?;
+    }
     let mut buf = Vec::with_capacity(2048);
     stream.read_to_end(&mut buf).map_err(|e| format!("Read failed: {e}"))?;
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n").ok_or("Malformed local API response.")?;
     let status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
     if !(200..300).contains(&status) {
+        if status != 404 {
+            if let Ok(parsed) = serde_json::from_str::<Value>(body.trim()) {
+                if let Some(err) = parsed["error"].as_str().map(|e| text::clean(e, 200)).filter(|e| !e.is_empty()) {
+                    return Err(err);
+                }
+            }
+        }
         return Err(format!("Local API returned {status}."));
     }
     serde_json::from_str(body.trim()).map_err(|_| "Local API returned non-JSON.".to_string())
 }
 
+/// Constant-time byte-slice equality so HMAC proofs are never compared with short-circuiting `!=`.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Prove the local daemon before sending the control token. Neither credential reaches a webview.
-fn proven_endpoint() -> Result<(u16, String), String> {
+pub(crate) fn proven_endpoint() -> Result<(u16, String), String> {
     let file = runtime::home()?.join(".meshrooms").join("daemon").join("local-api.json");
     let text = std::fs::read_to_string(&file).map_err(|_| "Local daemon endpoint not ready.".to_string())?;
     let record: Value = serde_json::from_str(&text).map_err(|_| "Endpoint file unreadable.".to_string())?;
@@ -564,11 +642,20 @@ fn proven_endpoint() -> Result<(u16, String), String> {
     let nonce = pair::encode(&nonce_bytes);
     let hello = loopback_http_json(port, "GET", &format!("/api/local/hello?nonce={nonce}"), None)?;
     let expected = pair::encode(&pair::hmac_sha256(secret.as_bytes(), format!("meshrooms-local-hello:{port}:{nonce}").as_bytes()));
-    if hello["pid"].as_u64() != Some(pid) || hello["proof"].as_str() != Some(expected.as_str()) {
+    let proof_ok = hello["proof"].as_str().is_some_and(|proof| constant_time_eq(proof.as_bytes(), expected.as_bytes()));
+    if hello["pid"].as_u64() != Some(pid) || !proof_ok {
         return Err("Local daemon identity check failed.".into());
     }
     let token = pair::encode(&pair::hmac_sha256(secret.as_bytes(), b"meshrooms-local-control"));
     Ok((port, token))
+}
+
+/// The daemon's own answer to one of the app's polls (`/api/local/app/status`, `bindings`, `account-status`): what the
+/// bridge's CLI would print, without starting a bridge process for it every few seconds. `Err(None)`: the daemon can't be
+/// proven (it isn't running) or doesn't know the route (an older one), so the CLI is asked instead, as before.
+fn daemon_answer(path: &str, timeout: u64) -> Result<Value, Option<String>> {
+    let (port, token) = proven_endpoint().map_err(|_| None)?;
+    loopback_http_json_within(port, "GET", path, Some(&token), timeout).map_err(|error| (error != "Local API returned 404.").then_some(error))
 }
 
 fn direct_local_ticket(room: Option<&str>) -> Result<String, String> {
@@ -768,6 +855,7 @@ fn menu_action(app: &AppHandle, id: &str) {
         "review" => review::show(app),
         "approvals" => approvals::show(app),
         "remote" => remote::show(app),
+        "bridges" => open_side_panel(app, "bridges"),
         "refresh" => act(app, "Checking the background connection…", |_| Ok(())),
         "update" => update::act(app),
         "pause:hour" => pause_notifications(app, "hour"),
@@ -1166,6 +1254,25 @@ mod tests {
         assert_eq!(pixel(&dotted, 2, 2), [10, 20, 30, 255]);
         // The real marks decode, with and without the dot.
         assert!(tray_image(false).is_ok() && tray_image(true).is_ok());
+    }
+
+    #[test]
+    fn constant_time_eq_and_atomic_flag_reset_behave_safely() {
+        assert!(constant_time_eq(b"proof-abc", b"proof-abc"));
+        assert!(constant_time_eq(b"", b""));
+        assert!(!constant_time_eq(b"proof-abc", b"proof-abd"));
+        assert!(!constant_time_eq(b"proof-abc", b"proof-ab"));
+
+        static TEST_FLAG: AtomicBool = AtomicBool::new(false);
+        assert!(TEST_FLAG.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok());
+        assert!(TEST_FLAG.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err());
+        let panicked = std::panic::catch_unwind(|| {
+            let _guard = AtomicFlagReset(&TEST_FLAG);
+            assert!(TEST_FLAG.load(Ordering::Acquire));
+            panic!("simulated thread panic");
+        });
+        assert!(panicked.is_err());
+        assert!(!TEST_FLAG.load(Ordering::Acquire), "drop guard must clear flag even on panic");
     }
 
     #[cfg(target_os = "linux")]

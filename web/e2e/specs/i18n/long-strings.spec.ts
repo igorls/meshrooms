@@ -201,11 +201,21 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         // Connect agent -> AgentStrip + MeshDialog
         const scripted = agents.create();
         await scripted.connect(match![0]);
-        const admit = room.admitButton(LONG_AGENT_NAME).first();
-        if (await admit.isVisible().catch(() => false)) {
-          await admit.click();
-        }
-        await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+        const meshReady = page
+          .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
+          .first();
+        await expect
+          .poll(
+            async () => {
+              const admit = room.requestRow(LONG_AGENT_NAME).locator('button.mr-room-requests__admit').first();
+              if (await admit.isVisible().catch(() => false)) {
+                await admit.click().catch(() => undefined);
+              }
+              return meshReady.isVisible();
+            },
+            { timeout: 15_000 },
+          )
+          .toBe(true);
         await expectNoHorizontalOverflow(page);
         await assertControlsNotClipped(page, 'Room with AgentStrip');
 

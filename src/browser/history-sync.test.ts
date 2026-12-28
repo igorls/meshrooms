@@ -764,3 +764,33 @@ describe('history-sync vector analysis, equivocation, gaps, DoS safety, and conv
     }
   });
 });
+
+describe('entryDigest', () => {
+  // The form it had, a BigInt step per character: peers on older versions compute the same digests, so it must match.
+  const reference = (deviceId: string, id: string) => {
+    const MASK64 = 0xffffffffffffffffn, input = `${deviceId}\0${id}`;
+    let h = 0xcbf29ce484222325n;
+    for (let i = 0; i < input.length; i++) h = ((h ^ BigInt(input.charCodeAt(i))) * 0x100000001b3n) & MASK64;
+    h = ((h ^ (h >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK64;
+    h = ((h ^ (h >> 27n)) * 0x94d049bb133111ebn) & MASK64;
+    h = (h ^ (h >> 31n)) & MASK64;
+    return h.toString(16).padStart(16, '0');
+  };
+
+  test('is the FNV-1a 64 + SplitMix64 digest it always was', () => {
+    expect(entryDigest('', '')).toBe('25fc6dd36ce04b20');
+    expect(entryDigest('a'.repeat(64), '0b1f2c3d-0000-4000-8000-000000000001')).toBe('a22b19df893b757a');
+    expect(entryDigest('dev', 'héllo ✓ 😀')).toBe('4f602d14009c7381');
+  });
+
+  test('matches the BigInt form for any UTF-16 input, short or long', () => {
+    // A fixed pseudo-random sequence, so a failure repeats.
+    let seed = 0x2545f491;
+    const next = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return seed >>> 0; };
+    const text = (n: number) => Array.from({ length: n }, () => String.fromCharCode(next() & 0xffff)).join('');
+    for (let i = 0; i < 3000; i++) {
+      const deviceId = i % 3 ? text(i % 70) : 'f'.repeat(64), id = text((i * 7) % 400);
+      expect(entryDigest(deviceId, id)).toBe(reference(deviceId, id));
+    }
+  });
+});

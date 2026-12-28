@@ -4,12 +4,15 @@ import { Disclosure } from '../../ui/disclosure/disclosure';
 import { Icon } from '../../ui/icon/icon';
 import { TimeAgo } from '../../ui/time-ago/time-ago';
 import { DevicesCopy } from './devices-copy';
+import { HermesAutoBind } from './hermes-auto-bind';
 import { MachineSetup, type SetupStep } from './machine-setup';
 import {
   machineStateOf,
   type DeviceCardView,
   type HarnessId,
   type HarnessSession,
+  type HermesBindRequest,
+  type HermesControlRequest,
   type SessionRoomLink,
 } from './devices.model';
 
@@ -41,7 +44,7 @@ interface SessionRowView {
  */
 @Component({
   selector: 'mr-device-card',
-  imports: [Button, Disclosure, Icon, MachineSetup, TimeAgo],
+  imports: [Button, Disclosure, HermesAutoBind, Icon, MachineSetup, TimeAgo],
   templateUrl: './device-card.html',
   styleUrl: './device-card.css',
 })
@@ -62,6 +65,9 @@ export class DeviceCard {
   }>();
   readonly refreshMachine = output<string>();
   readonly revokeMachine = output<string>();
+  readonly refreshHermes = output<string>();
+  readonly bindHermes = output<{ readonly machineDevice: string; readonly request: HermesBindRequest }>();
+  readonly controlHermes = output<{ readonly machineDevice: string; readonly request: HermesControlRequest }>();
 
   protected readonly t = this.devicesCopy.text;
 
@@ -161,6 +167,12 @@ export class DeviceCard {
     const m = this.machine();
     if (!m.selectedHarness || !m.hello) return false;
     return m.hello.policy.enabled && m.hello.policy.harnesses.includes(m.selectedHarness);
+  });
+
+  protected readonly showHermesAutoBind = computed(() => {
+    const m = this.machine();
+    if (m.selectedHarness !== 'hermes' || !m.hello) return false;
+    return m.hello.capabilities.includes('hermes-bind') || m.hermesAgents !== undefined;
   });
 
   protected readonly sessionRows = computed<readonly SessionRowView[]>(() => {

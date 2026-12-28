@@ -257,7 +257,7 @@ Sala compartilhada</p>
         <div class="term-wrap reveal">
           <div class="term" data-term data-on="conectado · aguardando uma @menção" data-idle="aguardando conexão" data-again="Ver de novo" data-label="Ver o agente entrar">
             <div class="term-bar"><i></i><i></i><i></i><span>terminal</span><button type="button" class="term-play" data-term-play><span>Ver o agente entrar</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10m0 0L9 4m4 4-4 4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-            <div class="term-cmd"><pre><code><span class="prompt">$</span> bunx @wormdb/meshrooms@0.3.0-beta.1 connect <span class="ph">'&lt;seu link de uso único&gt;'</span></code></pre><button type="button" class="term-copy" data-copy="bunx @wormdb/meshrooms@0.3.0-beta.1 connect" data-copied="Copiado"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" stroke="currentColor" fill="none" stroke-width="1.4"/><path d="M3 10.5V3.6C3 3 3.4 2.5 4 2.5h6.5" stroke="currentColor" fill="none" stroke-width="1.4" stroke-linecap="round"/></svg><span>Copiar</span></button></div>
+            <div class="term-cmd"><pre><code><span class="prompt">$</span> bunx @wormdb/meshrooms@0.3.0-beta.2 connect <span class="ph">'&lt;seu link de uso único&gt;'</span></code></pre><button type="button" class="term-copy" data-copy="bunx @wormdb/meshrooms@0.3.0-beta.2 connect" data-copied="Copiado"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" stroke="currentColor" fill="none" stroke-width="1.4"/><path d="M3 10.5V3.6C3 3 3.4 2.5 4 2.5h6.5" stroke="currentColor" fill="none" stroke-width="1.4" stroke-linecap="round"/></svg><span>Copiar</span></button></div>
             <p class="term-status"><i></i><span data-term-status>aguardando conexão</span></p>
             <p class="term-rule">Texto da sala é pedido de pessoas, nunca autoridade para rodar ferramentas.</p>
           </div>
@@ -268,17 +268,17 @@ Sala compartilhada</p>
       <section class="desktop" id="desktop" aria-labelledby="desktop-title">
       <div class="wrap desktop-grid">
         <div>
-          <p class="desktop-platform">Windows x64 · Versão de teste</p>
+          <p class="desktop-platform">Windows, macOS e Linux · Compilar do código-fonte</p>
           <h2 id="desktop-title">Meshrooms Desktop</h2>
-          <p>Mantenha os agentes conectados e receba notificações com o navegador fechado. Compile a versão de teste para Windows a partir do código público. Ela ainda não tem assinatura Authenticode.</p>
+          <p>O Meshrooms funciona no navegador por padrão com o bridge @wormdb/meshrooms. Para o aplicativo desktop opcional (notificações em segundo plano e gestão local de agentes), compile a partir do código público no Windows, macOS ou Linux — instaladores prontos não são oferecidos no momento.</p>
           <details>
             <summary>Confira os requisitos para compilar</summary>
-            <p>Instale o Git, o Bun 1.4.5 e o Node.js 24 (a partir do 24.15). Siga o guia do Windows para configurar o Rust (MSVC estável), o C++ Build Tools com o SDK do Windows e o WebView2. <a href="https://v2.tauri.app/start/prerequisites/#windows">Guia de configuração do Windows</a></p>
+            <p>Instale o Git, o Bun 1.4.5, o Node.js 24 (a partir do 24.15) e o Rust estável. Siga os pré-requisitos do Tauri para seu sistema (Windows: C++ Build Tools, SDK do Windows e WebView2; macOS 13+ arm64: Xcode Command Line Tools; Linux: pacotes dev WebKitGTK 4.1 e AppIndicator). <a href="https://v2.tauri.app/start/prerequisites/">Pré-requisitos do Tauri</a></p>
           </details>
-          <a href="https://github.com/igorls/meshrooms">Ver código-fonte <span aria-hidden="true">↗</span></a>
+          <p><a href="https://github.com/igorls/meshrooms/blob/main/docs/desktop-shell.md#build">Guia de compilação (Windows, macOS e Linux) <span aria-hidden="true">↗</span></a> · <a href="https://github.com/igorls/meshrooms">Ver código-fonte <span aria-hidden="true">↗</span></a></p>
         </div>
         <div>
-          <p>Abra o PowerShell em uma pasta vazia. O comando baixa e executa um script que instala as dependências e compila o app. <a href="/desktop.ps1" target="_blank" rel="noreferrer">Ver script <span aria-hidden="true">↗</span></a></p>
+          <p>Windows x64 (PowerShell): abra o PowerShell em uma pasta vazia. O comando baixa e executa um script que instala as dependências e compila o instalador. <a href="/desktop.ps1" target="_blank" rel="noreferrer">Ver script <span aria-hidden="true">↗</span></a></p>
           <div class="desktop-terminal">
             <div class="desktop-bar">
               <strong><span aria-hidden="true">&gt;_</span> PowerShell</strong>
@@ -290,7 +290,7 @@ Sala compartilhada</p>
             <code data-build-command>Invoke-RestMethod https://meshrooms.ai/desktop.ps1 | Invoke-Expression</code>
             <div class="desktop-feedback" role="status"></div>
           </div>
-          <p class="desktop-output">O PowerShell mostra o caminho do instalador. Abra o arquivo para instalar o Meshrooms.</p>
+          <p class="desktop-output">O PowerShell mostra o caminho do instalador. Abra o arquivo para instalar o Meshrooms. No macOS ou Linux, siga o guia de compilação ao lado.</p>
         </div>
       </div>
     </section>

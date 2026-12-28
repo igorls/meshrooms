@@ -29,6 +29,11 @@ type Options = {
   home: string; dir: string; registry: string; alive(pid: number): boolean;
   status(): DaemonRoom[];
   installed(pids: number[]): Promise<Map<number, string>>;
+  /**
+   * Whether the entry names a runner the daemon hosts in its own process (runner-host.ts): verified by the host, as
+   * `installed` verifies a runner process by its command line. Many rooms share the daemon's pid, so no lookup could.
+   */
+  hosted?(entry: RunnerRegistryEntry): boolean;
   restart(ref: RoomRef, pid: number, stillCurrent: () => boolean): Promise<string>;
 };
 const valid = (t: Target) => !!t && typeof t.home === 'string' && isAbsolute(t.home) && uuid.test(t.roomId) && hex.test(t.deviceId);
@@ -97,12 +102,12 @@ export function desktopBridges(options: Options) {
   const checked = new Map<number, { room: string; started: number }>();
   async function inspect(entries: (RunnerRegistryEntry | undefined)[]) {
     const pending = entries.filter((entry): entry is RunnerRegistryEntry =>
-      !!entry && checked.get(entry.pid)?.started !== entry.startedAt);
+      !!entry && !options.hosted?.(entry) && checked.get(entry.pid)?.started !== entry.startedAt);
     if (!pending.length) return;
     const found = await options.installed(pending.map(e => e.pid));
     for (const e of pending) if (found.get(e.pid) === e.roomId) checked.set(e.pid, { room: e.roomId, started: e.startedAt });
   }
-  const installed = (e: RunnerRegistryEntry) => checked.get(e.pid)?.room === e.roomId && checked.get(e.pid)?.started === e.startedAt;
+  const installed = (e: RunnerRegistryEntry) => !!options.hosted?.(e) || (checked.get(e.pid)?.room === e.roomId && checked.get(e.pid)?.started === e.startedAt);
   const cache = new Map<string, { stamp: string; until: number; value: ReturnType<typeof operator> }>();
   function discover() {
     const current = stamp(registry);

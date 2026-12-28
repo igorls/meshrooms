@@ -72,7 +72,7 @@ export interface TranscriptRowEntry {
   readonly posInSet: number | null;
 }
 
-function estimateRowHeight(row: TimelineRowView): number {
+function estimateRowHeight(row: TimelineRowView, folded = false): number {
   switch (row.kind) {
     case 'day':
     case 'unread-divider':
@@ -96,6 +96,7 @@ function estimateRowHeight(row: TimelineRowView): number {
       return 148 + row.options.length * 38 + (row.threadSummary && row.threadSummary.count > 0 ? 36 : 0);
     case 'message': {
       if (row.retracted) return 38;
+      if (folded) return 64;
       const lines = Math.max(1, Math.ceil(row.text.length / 64));
       return (
         (row.surface === 'outcome' ? 92 : row.continuation ? 32 : 62) +
@@ -181,8 +182,10 @@ export class Transcript {
   private boundRoomId = '';
 
   protected readonly rowKey = (entry: TranscriptRowEntry): string => entry.key;
-  protected readonly estimateEntry = (entry: TranscriptRowEntry): number =>
-    estimateRowHeight(untracked(() => entry.row()));
+  protected readonly estimateEntry = (entry: TranscriptRowEntry): number => {
+    const row = untracked(() => entry.row());
+    return estimateRowHeight(row, row.kind === 'message' && untracked(() => this.folded(row)));
+  };
 
   protected readonly members = this.roomStore.members;
   protected readonly viewerId = this.roomStore.memberId;

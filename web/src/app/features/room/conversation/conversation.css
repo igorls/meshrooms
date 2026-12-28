@@ -55,6 +55,42 @@
   color: var(--color-text);
 }
 
+/* Where Find hangs from when no Find control is on screen: the conversation's top inline-end corner. */
+.mr-conversation__find-anchor {
+  position: absolute;
+  inset-block-start: var(--space-1);
+  inset-inline-end: var(--space-4);
+  inline-size: 0;
+  block-size: 0;
+  pointer-events: none;
+}
+
+/* Find: one floating field. The card is the field (search icon, the words, how many matches, up and down, close),
+   so it takes the accent edge and the halo while the words are typed in it, as a field drawn in a larger shape does. */
+.mr-find-pop {
+  inline-size: min(440px, 100vw - var(--space-6));
+  padding: var(--space-1);
+  overflow: visible;
+  transition:
+    border-color var(--dur-feedback) var(--ease-out),
+    box-shadow var(--dur-feedback) var(--ease-out);
+}
+
+.mr-find-pop:has(input:focus-visible) {
+  border-color: var(--color-accent);
+  box-shadow: var(--field-halo), var(--shadow-pop);
+}
+
+.mr-find-pop__placeholder {
+  block-size: var(--control-height);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-find-pop {
+    transition: none;
+  }
+}
+
 .mr-drop-overlay {
   position: absolute;
   inset: var(--space-2);

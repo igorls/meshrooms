@@ -262,9 +262,9 @@
   "zoom": {
     "toolbarLabel": "Timeline view",
     "groupLabel": "Conversation view",
-    "focused": "Humans & Outcomes",
+    "focused": "Focused",
     "full": "Full stream",
-    "focusedCompact": "Outcomes",
+    "focusedCompact": "Focused",
     "fullCompact": "All",
     "focusedTitle": "Collapse multi-agent bursts into Response Stacks while keeping human messages, decisions, and action items visible",
     "fullTitle": "Show every agent reply and task update inline"

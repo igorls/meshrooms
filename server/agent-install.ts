@@ -14,8 +14,18 @@ import { version as packageVersion } from '../packages/meshrooms/package.json';
 import { bundledUiManifest, uiFolders, verifiedUi, type UiManifest } from './local-ui';
 import { compareVersions, isVersion } from '../src/browser/versions';
 
+/**
+ * The light client for `listen --until-addressed` (listen-client.ts) this bundle carries, built into it by
+ * scripts/build-agent.ts: installed beside the bundle, and the launcher runs it before the bundle. None from source.
+ */
+declare const __MESHROOMS_LISTEN_CLIENT__: string | undefined;
+export const listenClientCode = (): string | undefined => typeof __MESHROOMS_LISTEN_CLIENT__ === 'string' ? __MESHROOMS_LISTEN_CLIENT__ : undefined;
+export const listenClientFile = (version: string) => `meshrooms-${version}.listen.js`;
+/** Set by the launcher once its client asked the daemon, so the bundle it runs next doesn't ask again (agent-cli.ts main). */
+export const LISTEN_ASKED = '__meshroomsListenAsked';
 /** Desktop-only prerelease builds can advance runners independently between npm releases. */
 declare const __MESHROOMS_DESKTOP_BRIDGE__: string | undefined;
+export const isDesktopBridgeBuild = (): boolean => typeof __MESHROOMS_DESKTOP_BRIDGE__ === 'string';
 export const BRIDGE_VERSION: string = typeof __MESHROOMS_DESKTOP_BRIDGE__ === 'string' ? __MESHROOMS_DESKTOP_BRIDGE__ : packageVersion;
 /** The oldest Bun the bridge is tested on (the repository's pinned Bun); packages/meshrooms declares the same in engines. */
 export const MIN_BUN_VERSION = '1.4.5';
@@ -108,11 +118,19 @@ export async function checkBridgeVersion(origin: string, command: string, option
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 /**
  * The launcher runs one installed version, after checking it still has the hash recorded when it was installed.
- * Background runners start from this file, never the bunx cache.
+ * Background runners start from this file, never the bunx cache. With that version's light listen client (`listen`,
+ * its hash), `listen --until-addressed` tries it first, checked the same way: while the daemon serves listens it waits
+ * there, and the bundle is never loaded (listen-client.ts). Whatever the client can't do, the bundle does, as before.
  */
-export const launcherSource = (version: string, hash: string) => '#!/usr/bin/env bun\n'
+export const launcherSource = (version: string, hash: string, listen?: string) => '#!/usr/bin/env bun\n'
   + '// Written by the Meshrooms bridge (npm package "@wormdb/meshrooms"). Runs the newest installed version below.\n'
   + "import { createHash } from 'node:crypto';\nimport { readFileSync } from 'node:fs';\n"
+  + (listen ? '// listen --until-addressed: while the daemon serves listens it waits there, and this process only holds the request.\n'
+    + "if (process.argv[2] === 'listen' && process.argv.includes('--until-addressed')) {\n"
+    + `  const client = new URL('./${listenClientFile(version)}', import.meta.url);\n`
+    + '  let code;\n'
+    + `  try { if (createHash('sha256').update(readFileSync(client)).digest('hex') === '${listen}') { code = await (await import(client.href)).listenThroughDaemon(process.argv.slice(2)); globalThis.${LISTEN_ASKED} = true; } } catch {}\n`
+    + '  if (code !== undefined) process.exit(code);\n}\n' : '')
   + `const file = new URL('./meshrooms-${version}.js', import.meta.url);\n`
   + `if (createHash('sha256').update(readFileSync(file)).digest('hex') !== '${hash}') {\n`
   + `  console.error('The installed Meshrooms bridge ${version} changed since it was installed, so it was not run. Run ${bunXCommand(version)} connect with a new link to reinstall it.');\n`
@@ -120,7 +138,9 @@ export const launcherSource = (version: string, hash: string) => '#!/usr/bin/env
   + 'const { main } = await import(file.href);\nawait main(process.argv.slice(2));\n';
 
 export const MANIFEST = 'installed.json';
-type Manifest = { versions: Record<string, { file: string; sha256: string }> };
+/** Each installed version: its bundle, and its light listen client when it carries one. */
+type ManifestEntry = { file: string; sha256: string; listen?: { file: string; sha256: string } };
+type Manifest = { versions: Record<string, ManifestEntry> };
 function readManifest(dir: string): Manifest {
   try {
     const value = JSON.parse(readFileSync(join(dir, MANIFEST), 'utf8'));
@@ -134,7 +154,10 @@ function writeAtomic(path: string, content: string | Uint8Array, mode = 0o644) {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, content, { mode });
   // Windows refuses to replace a file for a moment while a scanner or a starting runner has it open.
-  try { whileBusy(() => renameSync(temporary, path)); } catch (error) { rmSync(temporary, { force: true }); throw error; }
+  try { whileBusy(() => renameSync(temporary, path)); } catch (error) {
+    try { whileBusy(() => rmSync(temporary, { force: true }), 500); } catch { /* Never mask the rename error. */ }
+    throw error;
+  }
 }
 
 /** On macOS and Linux, code in the folder runs as this user, so nobody else may be able to change it. */
@@ -214,11 +237,47 @@ function installUi(dir: string, version: string, ui: { folder: string; files: Ma
  * launcher at the newest recorded version whose file still has its recorded hash. Files that merely look like a
  * version are ignored, and an older bunx cache never moves runners back to an older version. The UI the bundle carries
  * goes beside it as ui-<version>, file by file and verified against the hashes compiled into the bundle (`ui`), since
- * the daemon runs from this folder, not from wherever the bundle came from.
+ * the daemon runs from this folder, not from wherever the bundle came from. The light listen client it carries (`listen`)
+ * goes beside it as meshrooms-<version>.listen.js, with its hash in installed.json and in the launcher.
  */
-export function installBridge(source: string, version = BRIDGE_VERSION, dir = binDir(), ui: UiManifest | undefined = bundledUiManifest()) {
+export function installBridge(source: string, version = BRIDGE_VERSION, dir = binDir(), ui: UiManifest | undefined = bundledUiManifest(), listen = listenClientCode()) {
+  return installBridgeCore(source, version, dir, ui, listen);
+}
+
+/**
+ * Installs an external bundle (such as one extracted from a verified auto-update tarball) into `dir` without inheriting
+ * the currently running process's compiled-in UI manifest or light listen client.
+ */
+export function installBridgeBundle(
+  source: string,
+  version: string,
+  dir = binDir(),
+  options: { ui?: UiManifest; listen?: string } = {},
+) {
+  return installBridgeCore(source, version, dir, options.ui, options.listen);
+}
+
+/** Snapshot of launcher + manifest in `dir` so a failed auto-update restart can roll back cleanly under the install lock. */
+export type BridgeInstallSnapshot = { launcher?: string; manifest?: string };
+export function snapshotBridgeInstall(dir = binDir()): BridgeInstallSnapshot {
+  const read = (name: string) => { try { return readFileSync(join(dir, name), 'utf8'); } catch { return undefined; } };
+  return { launcher: read(LAUNCHER), manifest: read(MANIFEST) };
+}
+export function restoreBridgeInstall(dir: string, snapshot: BridgeInstallSnapshot) {
+  if (!existsSync(dir)) return;
+  assertPrivateDir(dir);
+  withInstallLock(dir, () => {
+    const manifestPath = join(dir, MANIFEST), launcherPath = join(dir, LAUNCHER);
+    if (snapshot.manifest !== undefined) writeAtomic(manifestPath, snapshot.manifest);
+    else try { whileBusy(() => rmSync(manifestPath, { force: true })); } catch { /* Best effort. */ }
+    if (snapshot.launcher !== undefined) writeAtomic(launcherPath, snapshot.launcher, 0o755);
+    else try { whileBusy(() => rmSync(launcherPath, { force: true })); } catch { /* Best effort. */ }
+  });
+}
+
+function installBridgeCore(source: string, version: string, dir: string, ui: UiManifest | undefined, listen: string | undefined) {
   if (!isVersion(version)) throw new Error(`Not a version: ${version}`);
-  const intact = intactInstall(source, version, dir, ui);
+  const intact = intactInstall(source, version, dir, ui, listen);
   if (intact) return intact;
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -229,16 +288,21 @@ export function installBridge(source: string, version = BRIDGE_VERSION, dir = bi
       if (!existsSync(versioned) || sha256(readFileSync(versioned)) !== hash) writeAtomic(versioned, code);
       const carried = carriedUi(source, version, ui);
       if (carried) installUi(dir, version, carried);
+      let client: ManifestEntry['listen'];
+      if (listen !== undefined) {
+        client = { file: listenClientFile(version), sha256: sha256(Buffer.from(listen)) };
+        const path = join(dir, client.file);
+        if (!existsSync(path) || sha256(readFileSync(path)) !== client.sha256) writeAtomic(path, listen);
+      }
       const manifest = readManifest(dir);
-      manifest.versions[version] = { file, sha256: hash };
-      const intact = Object.entries(manifest.versions).filter(([v, entry]) => {
-        try { return isVersion(v) && entry.file === `meshrooms-${v}.js` && sha256(readFileSync(join(dir, entry.file))) === entry.sha256; }
-        catch { return false; }
-      });
+      manifest.versions[version] = { file, sha256: hash, ...(client ? { listen: client } : {}) };
+      // A client changed since it was installed is dropped (its version runs the bundle for every listen); its bundle stays.
+      const intact = Object.entries(manifest.versions).filter(([v, entry]) => bundleIntact(dir, v, entry))
+        .map(([v, { listen: own, ...entry }]): [string, ManifestEntry] => [v, own && listenIntact(dir, v, own) ? { ...entry, listen: own } : entry]);
       manifest.versions = Object.fromEntries(intact);
       writeAtomic(join(dir, MANIFEST), JSON.stringify(manifest, null, 2));
       const [newest, entry] = intact.reduce((best, next) => compareVersions(next[0], best[0]) > 0 ? next : best);
-      const launcher = join(dir, LAUNCHER), wanted = launcherSource(newest, entry.sha256);
+      const launcher = join(dir, LAUNCHER), wanted = launcherSource(newest, entry.sha256, entry.listen?.sha256);
       if (!existsSync(launcher) || readFileSync(launcher, 'utf8') !== wanted) writeAtomic(launcher, wanted, 0o755);
       return { dir, launcher, version: newest, installed: versioned };
     });
@@ -254,20 +318,32 @@ export function installBridge(source: string, version = BRIDGE_VERSION, dir = bi
  * written (no lock, no manifest), so a command run from the installed launcher never needs the bin folder writable,
  * and the launcher is checked before a runner or watcher starts from it. Anything else takes the full install.
  */
-function intactInstall(source: string, version: string, dir: string, ui: UiManifest | undefined) {
+function intactInstall(source: string, version: string, dir: string, ui: UiManifest | undefined, listen: string | undefined) {
   try {
     // A UI the bundle carries must be installed beside it too (hashing it takes a few milliseconds).
     if (ui && carriedUi(source, version, ui) && !verifiedUi(join(dir, `ui-${version}`), ui)) return undefined;
     const hash = sha256(readFileSync(source)), file = `meshrooms-${version}.js`, manifest = readManifest(dir);
     if (manifest.versions[version]?.sha256 !== hash || manifest.versions[version]?.file !== file) return undefined;
+    // And the listen client it carries, as it is.
+    if (listen !== undefined && manifest.versions[version]?.listen?.sha256 !== sha256(Buffer.from(listen))) return undefined;
     const entries = Object.entries(manifest.versions);
-    if (!entries.every(([v, entry]) => isVersion(v) && entry.file === `meshrooms-${v}.js` && sha256(readFileSync(join(dir, entry.file))) === entry.sha256)) return undefined;
+    if (!entries.every(([v, entry]) => bundleIntact(dir, v, entry) && (!entry.listen || listenIntact(dir, v, entry.listen)))) return undefined;
     const [newest, entry] = entries.reduce((best, next) => compareVersions(next[0], best[0]) > 0 ? next : best);
     const launcher = join(dir, LAUNCHER);
-    if (readFileSync(launcher, 'utf8') !== launcherSource(newest, entry.sha256)) return undefined;
+    if (readFileSync(launcher, 'utf8') !== launcherSource(newest, entry.sha256, entry.listen?.sha256)) return undefined;
     assertPrivateDir(dir);
     return { dir, launcher, version: newest, installed: join(dir, file) };
   } catch { return undefined; }
+}
+
+/** Whether an installed version's bundle, and its listen client, still have the hashes recorded when they were installed. */
+function bundleIntact(dir: string, version: string, entry: ManifestEntry) {
+  try { return isVersion(version) && entry.file === `meshrooms-${version}.js` && sha256(readFileSync(join(dir, entry.file))) === entry.sha256; }
+  catch { return false; }
+}
+function listenIntact(dir: string, version: string, listen: NonNullable<ManifestEntry['listen']>) {
+  try { return listen.file === listenClientFile(version) && typeof listen.sha256 === 'string' && sha256(readFileSync(join(dir, listen.file))) === listen.sha256; }
+  catch { return false; }
 }
 
 /** The bundle this process runs from, or undefined when running from source (bun run server/agent-cli.ts). */

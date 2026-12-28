@@ -158,6 +158,7 @@ pub fn visible(text: &str) -> String {
 /// Who asked, as the window says it: never text from the request, which anything that files one could word as it likes.
 /// The daemon records neither which program ran `agent request` nor which client of its local API filed a bind.
 pub const IDENTITY_PROVENANCE: &str = "Filed on this computer with meshrooms agent request, by an agent or another program of yours. Which one is not recorded. Approving makes this identity only: it joins no room and binds no session.";
+pub const BIND_NEW_PROVENANCE: &str = "Filed on this computer from the Meshrooms app or a linked device. Starts a dedicated new room-only session confined to the room's own wake folder, with no terminal or repo-editing tools.";
 pub const BIND_PROVENANCE: &str = "Filed on this computer through the local Meshrooms page's API: by the page, or by another program of yours. Which one is not recorded. The session's conversation so far comes into the room with it, and its wakes run in the working folder above.";
 
 /// The rows marked when they hold a non-ASCII character: the names a request makes or binds, and the folder it works in.
@@ -221,6 +222,39 @@ pub fn item(entry: &Value) -> Option<Value> {
             // Who asked is never the request's own say: the daemon doesn't record it, and the window says so.
             ("identity", "An agent asks for an identity", rows, IDENTITY_PROVENANCE)
         }
+        Some("bind-new") => {
+            let agent = label("identityName", 64, "An agent of yours that was not found");
+            let model = label("identityModel", 100, "The harness's default");
+            let room = label("roomTitle", 60, "A room of yours, untitled");
+            let agent_id = shown(raw("identityId").filter(|id| id_like(id)), 36, "");
+            let room_id = shown(raw("roomId").filter(|id| id_like(id)), 36, "");
+            if agent_id.is_empty() || room_id.is_empty() {
+                whole.set(false);
+            }
+            let cwd = match &entry["cwd"] {
+                Value::Null if harness == "codex" => "The room's own folder (Codex always works there)".to_string(),
+                Value::Null if harness == "agy" => "The room's own folder (Antigravity wakes work there)".to_string(),
+                Value::String(cwd) => shown(Some(cwd), MAX_FOLDER, ""),
+                _ => {
+                    whole.set(false);
+                    String::new()
+                }
+            };
+            if cwd.is_empty() {
+                whole.set(false);
+            }
+            let rows = vec![
+                ("Agent", agent),
+                ("Agent id", agent_id),
+                ("Model", model),
+                ("Room", room),
+                ("Room id", room_id),
+                ("Harness", harness_shown),
+                ("Session", "New room-only session (confined to this room; no terminal or repo-editing tools)".to_string()),
+                ("Working folder", cwd),
+            ];
+            ("bind-new", "Enable automatic replies (new room-only session)", rows, BIND_NEW_PROVENANCE)
+        }
         Some("bind-existing") => {
             let desktop = harness == "codex" && entry["codexDelivery"].as_str() == Some("desktop");
             if !entry["codexDelivery"].is_null() && (harness != "codex" || !matches!(entry["codexDelivery"].as_str(), Some("desktop" | "headless"))) { whole.set(false); }
@@ -253,6 +287,7 @@ pub fn item(entry: &Value) -> Option<Value> {
             let mut rows = vec![("Agent", agent), ("Agent id", agent_id), ("Model", model), ("Room", room), ("Room id", room_id), ("Harness", harness_shown),
                 ("Session", title), ("Folder label", folder), ("Working folder", cwd), ("Session id", session)];
             if harness == "codex" { rows.push(("Delivery", if desktop { "Into this desktop chat during work. Not sandboxed: the chat's own tools and approval settings apply to room messages." } else { "A separate, confined CLI wake." }.to_string())); }
+            if harness == "hermes" { rows.push(("Transcript notice", "Existing session: its prior transcript will be available to room-triggered runs.".to_string())); }
             ("bind-existing", "Bind an agent to an existing session", rows, BIND_PROVENANCE)
         }
         _ => return None,
@@ -534,6 +569,8 @@ pub fn approve(app: &AppHandle, id: String, digest: String) -> Result<(), String
         let row = |label: &str| shown["rows"].as_array().and_then(|rows| rows.iter().find(|r| r["label"] == label)).and_then(|r| r["value"].as_str()).unwrap_or_default().to_string();
         if shown["kind"] == "identity" {
             format!("Made {}. Put it into a room from the Meshrooms page.", row("Name"))
+        } else if shown["kind"] == "bind-new" {
+            format!("Started automatic replies for {} in {} with a new room-only session.", row("Agent"), row("Room"))
         } else {
             format!("Bound {} in {} to that session, working in {}.", row("Agent"), row("Room"), row("Working folder"))
         }
@@ -1056,5 +1093,48 @@ mod tests {
         assert_eq!(tray_label(0), "Approvals…");
         assert_eq!(tray_label(2), "Approvals (2 waiting)…");
         assert!(read_problem("Unknown local endpoint.").contains("without the app's approvals"));
+    }
+
+    #[test]
+    fn hermes_bind_new_and_bind_existing_approvals_render_confinement_and_transcript_notice() {
+        let new_req = json!({
+            "id": BIND,
+            "digest": D1,
+            "kind": "bind-new",
+            "identityId": ID,
+            "roomId": "00000000-0000-4000-8000-000000000099",
+            "harness": "hermes",
+            "cwd": "/tmp/meshrooms/wake",
+            "identityName": "HermesBot",
+            "identityModel": null,
+            "roomTitle": "Ops",
+            "requestedAt": "2026-12-28T06:00:00.000Z"
+        });
+        let shown_new = item(&new_req).expect("bind-new should render");
+        assert_eq!(shown_new["kind"], "bind-new");
+        assert_eq!(shown_new["canApprove"], true);
+        assert_eq!(shown_new["who"], BIND_NEW_PROVENANCE);
+        assert!(row(&shown_new, "Session").contains("no terminal or repo-editing tools"));
+        assert_eq!(row(&shown_new, "Working folder"), "/tmp/meshrooms/wake");
+
+        let existing_req = json!({
+            "id": BIND,
+            "digest": D2,
+            "kind": "bind-existing",
+            "identityId": ID,
+            "roomId": "00000000-0000-4000-8000-000000000099",
+            "harness": "hermes",
+            "session": "20261228_060000_ab12cd",
+            "title": "Existing work",
+            "folder": "workspace",
+            "cwd": "/tmp/meshrooms/wake",
+            "identityName": "HermesBot",
+            "identityModel": null,
+            "roomTitle": "Ops",
+            "requestedAt": "2026-12-28T06:00:00.000Z"
+        });
+        let shown_existing = item(&existing_req).expect("hermes bind-existing should render");
+        assert_eq!(shown_existing["canApprove"], true);
+        assert!(row(&shown_existing, "Transcript notice").contains("prior transcript will be available"));
     }
 }

@@ -21,6 +21,7 @@ import { RoomNav } from './room-nav';
 import { RoomsShell } from './rooms-shell';
 import { SelfCard } from './self-card';
 import { ThemePicker } from './theme-picker';
+import { DarkPalettePicker } from './dark-palette-picker';
 
 const ROOM_A = '11111111-1111-4111-8111-111111111111';
 const ROOM_B = '22222222-2222-4222-8222-222222222222';
@@ -110,6 +111,29 @@ describe('M1 Shell components', () => {
     themeStore.choose('system');
     await themeFixture.whenStable();
     expect(document.documentElement.hasAttribute('data-theme')).toBe(false);
+  });
+
+  it('puts the chosen dark palette on the document and counts it as a change of appearance', async () => {
+    const fixture = TestBed.createComponent(DarkPalettePicker);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('mr-select')).toBeTruthy();
+
+    const themeStore = TestBed.inject(ThemeStore);
+    themeStore.choose('dark');
+    expect(themeStore.darkPalette()).toBe('navy');
+    themeStore.chooseDarkPalette('graphite');
+    await fixture.whenStable();
+    expect(document.documentElement.getAttribute('data-dark-palette')).toBe('graphite');
+    expect(themeStore.resolved()).toBe('dark');
+    expect(themeStore.appearance()).toBe('graphite');
+
+    themeStore.choose('light');
+    expect(themeStore.appearance()).toBe('light');
+
+    themeStore.chooseDarkPalette('navy');
+    themeStore.choose('system');
+    await fixture.whenStable();
+    expect(document.documentElement.hasAttribute('data-dark-palette')).toBe(false);
   });
 
   it('renders unread, mention, and waiting badges with screen-reader labels', async () => {

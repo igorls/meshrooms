@@ -1,6 +1,6 @@
 import { CdkDrag, CdkDropList, type CdkDragDrop } from '@angular/cdk/drag-drop';
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, inject, input, output, signal, type TemplateRef } from '@angular/core';
+import { Component, ElementRef, Service, afterNextRender, computed, inject, input, output, viewChild, type TemplateRef } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TranslationService } from '@angular-translation-service/core';
 import {
@@ -15,6 +15,10 @@ import { DraftStore } from '../../state/prefs/draft-store';
 import { RoomOrderStore } from '../../state/prefs/room-order';
 import { RoomTones } from '../../state/prefs/room-tones';
 import { Icon } from '../../ui/icon/icon';
+import { MenuEntry } from '../../ui/menu/menu-entry';
+import { MenuOpener } from '../../ui/menu/menu-opener';
+import { MenuPanel } from '../../ui/menu/menu-panel';
+import { Popover } from '../../ui/popover/popover';
 import { RoomGlyph } from '../../ui/room-glyph/room-glyph';
 import { Tooltip } from '../../ui/tooltip/tooltip';
 import { RoomBadges } from './room-badges';
@@ -51,16 +55,33 @@ export function needsAttention(count: UnreadCount | undefined): boolean {
   return (count?.mentions ?? 0) > 0 || (count?.waiting?.length ?? 0) > 0;
 }
 
+/** One handoff between route instances. Never persist a room or scroll offset across tabs. */
+@Service()
+class RailPosition {
+  next?: { id: string; top: number };
+}
+
 @Component({
   selector: 'mr-room-nav',
-  imports: [CdkDrag, CdkDropList, NgTemplateOutlet, RouterLink, Icon, RoomBadges, RoomGlyph, Tooltip],
+  imports: [
+    CdkDrag,
+    CdkDropList,
+    NgTemplateOutlet,
+    RouterLink,
+    Icon,
+    MenuEntry,
+    MenuOpener,
+    MenuPanel,
+    Popover,
+    RoomBadges,
+    RoomGlyph,
+    Tooltip,
+  ],
   templateUrl: './room-nav.html',
   styleUrl: './room-nav.css',
   host: {
     class: 'mr-room-nav mr-scrollbar-slim',
     '[class.is-collapsed]': 'collapsed()',
-    '(document:click)': 'onDocumentClick($event)',
-    '(document:keydown.escape)': 'closeSortMenu()',
   },
 })
 export class RoomNav {
@@ -68,9 +89,33 @@ export class RoomNav {
   private readonly drafts = inject(DraftStore);
   private readonly order = inject(RoomOrderStore);
   private readonly tones = inject(RoomTones);
+  private readonly position = inject(RailPosition);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   constructor() {
     void inject(TranslationService).ensureNamespaces(['inbox']);
+    const next = this.position.next;
+    this.position.next = undefined;
+    if (!next?.top) return;
+    afterNextRender(() => {
+      if (next.id !== this.openRoomId()) return;
+      const rail = this.host.nativeElement;
+      // A smaller topic tree leaves a taller room list. Let the list end with
+      // enough space to keep the clicked row in place, even during admission.
+      rail.style.setProperty('--rail-offset', `${String(next.top)}px`);
+      rail.scrollTop = next.top;
+      const release = () => {
+        if (rail.scrollTop > 0) return;
+        rail.style.removeProperty('--rail-offset');
+        rail.removeEventListener('scroll', release);
+      };
+      rail.addEventListener('scroll', release);
+    });
+  }
+
+  protected selectRoom(id: string): void {
+    this.position.next = { id, top: this.host.nativeElement.scrollTop };
+    this.roomSelected.emit();
   }
 
   protected readonly text = this.copy.select('common');
@@ -81,7 +126,8 @@ export class RoomNav {
 
   protected readonly sortModes = ROOM_SORT_MODES;
   protected readonly sortMode = this.order.sort;
-  protected readonly sortMenuOpen = signal(false);
+  protected readonly sortPanel = viewChild(MenuPanel<RoomSortMode>);
+  private readonly sortTrigger = viewChild(MenuOpener<RoomSortMode>);
 
   readonly rooms = input.required<readonly NavRoomItem[]>();
   readonly openRoomId = input<string | null>(null);
@@ -93,9 +139,8 @@ export class RoomNav {
   /** The quick switcher's shortcut as shown (⌘K or Ctrl+K), and as `aria-keyshortcuts` names it. */
   readonly shortcutLabel = input<string>('');
   readonly shortcutKeys = input<string>('');
-  /** Drawn under the open room's row while the rail is wide: that room's own part of the rail. */
+  /** The workspace Inbox occupies a stable row even while a room opens. */
   readonly inboxRail = input<TemplateRef<unknown> | null>(null);
-  readonly roomRail = input<TemplateRef<unknown> | null>(null);
   /** Pending operator-only private requests across rooms. */
   readonly pendingRequests = input<number>(0);
   readonly highRiskRequests = input<boolean>(false);
@@ -170,26 +215,11 @@ export class RoomNav {
     }
   }
 
-  protected toggleSortMenu(event: Event): void {
-    event.stopPropagation();
-    this.sortMenuOpen.update(open => !open);
-  }
-
-  protected closeSortMenu(): void {
-    if (this.sortMenuOpen()) this.sortMenuOpen.set(false);
-  }
-
-  protected onDocumentClick(event: Event): void {
-    if (!this.sortMenuOpen()) return;
-    const target = event.target as HTMLElement | null;
-    if (!target?.closest('[data-room-sort-control]')) {
-      this.sortMenuOpen.set(false);
+  protected selectSort(mode: unknown): void {
+    if (typeof mode === 'string' && (this.sortModes as readonly string[]).includes(mode)) {
+      this.order.setSort(mode as RoomSortMode);
     }
-  }
-
-  protected selectSort(mode: RoomSortMode): void {
-    this.order.setSort(mode);
-    this.sortMenuOpen.set(false);
+    this.sortTrigger()?.close();
   }
 
   protected togglePin(event: Event, roomId: string): void {

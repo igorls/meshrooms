@@ -52,6 +52,7 @@
   "previewMessage": "Here’s how messages look in your rooms.",
   "generalLanguageHint": "Interface language across rooms and dialogs.",
   "generalAppearanceRowHint": "Match your device theme or pick light or dark.",
+  "generalDarkPaletteRowHint": "The colors Meshrooms wears whenever it is dark.",
   "desktopAppHeading": "Desktop app",
   "desktopAppHint": "Meshrooms works best with the desktop app: it keeps you in your rooms with no tab open.",
   "desktopAppButton": "Set up the desktop app",

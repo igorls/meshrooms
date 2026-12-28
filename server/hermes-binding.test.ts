@@ -4,8 +4,15 @@
  * correct and acts somewhere else.
  */
 import { describe, expect, test } from 'bun:test';
-import { join } from 'node:path';
-import { duplicateMcpServerKey, hermesBindingProblem, hermesBindingSnippet, hermesConfigPath, readMcpServerArgs, roomToolsetName } from './hermes-binding';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import {
+  duplicateMcpServerKey, ensureHermesMcpBinding, hermesBindingProblem, hermesBindingSnippet, hermesConfigPath,
+  hermesMcpAddArgs, inspectHermesBinding, readMcpServerArgs, roomToolsetName, runHermesMcpCli,
+  type HermesCliResult, type HermesProgram,
+} from './hermes-binding';
+import { HERMES_EXPECTED_TOOLS, hermesToolsProblem, resolveProgram } from './agent-watch';
 
 const ROOM_A = '11111111-2222-4333-8444-555555555555';
 const ROOM_B = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -447,5 +454,191 @@ describe('Room VFS confinement in Hermes bindings', () => {
       ['mcp', '--room', ROOM_A, '--agent-home', posixHome, '--wake-dir', validWake],
       ROOM_A, posixHome, validWake, 'linux',
     )).toBeUndefined();
+  });
+});
+
+describe('Slice 1: Hermes MCP inspection, auto-provisioning, conflict refusal and rollback', () => {
+  const LAUNCHER = '/x/bin/meshrooms.js';
+  const WAKE_A = `/x/agents/browser-agents/${ROOM_A}/wake`;
+  const GOOD_LISTING = [
+    '  Testing \'meshrooms-11111111\'...',
+    '  ✓ Connected (100ms)',
+    '  ✓ Tools discovered: 3',
+    '',
+    '    listen     Read the room once',
+    '    send       Reply in the room',
+    '    tasks      Read the task board',
+  ].join('\n');
+
+  test('hermesConfigPath honours Windows LOCALAPPDATA fallback while keeping HERMES_HOME first', () => {
+    expect(hermesConfigPath({ LOCALAPPDATA: 'C:\\Users\\Jane\\AppData\\Local' }, 'C:\\Users\\Jane', 'win32'))
+      .toBe(join('C:\\Users\\Jane\\AppData\\Local', 'hermes', 'config.yaml'));
+    expect(hermesConfigPath({ HERMES_HOME: 'D:\\custom-hermes', LOCALAPPDATA: 'C:\\Users\\Jane\\AppData\\Local' }, 'C:\\Users\\Jane', 'win32'))
+      .toBe(join('D:\\custom-hermes', 'config.yaml'));
+    expect(hermesConfigPath({ LOCALAPPDATA: 'C:\\Users\\Jane\\AppData\\Local' }, FAKE_HOME, 'darwin'))
+      .toBe(join(FAKE_HOME, '.hermes', 'config.yaml'));
+  });
+
+  test('inspectHermesBinding distinguishes absent, matched, and conflict cleanly', () => {
+    const serverName = roomToolsetName(ROOM_A);
+    expect(inspectHermesBinding(undefined, serverName, ROOM_A, HOME, WAKE_A, 'linux').kind).toBe('absent');
+    expect(inspectHermesBinding('', serverName, ROOM_A, HOME, WAKE_A, 'linux').kind).toBe('absent');
+    expect(inspectHermesBinding('agent:\n  max_turns: 200\n', serverName, ROOM_A, HOME, WAKE_A, 'linux').kind).toBe('absent');
+    expect(inspectHermesBinding(
+      `mcp_servers:\n  other:\n    command: bun\n    args: [x]\n`,
+      serverName, ROOM_A, HOME, WAKE_A, 'linux',
+    ).kind).toBe('absent');
+
+    const matchingYaml = hermesBindingSnippet(serverName, ROOM_A, HOME, LAUNCHER, WAKE_A);
+    expect(inspectHermesBinding(matchingYaml, serverName, ROOM_A, HOME, WAKE_A, 'linux').kind).toBe('matched');
+
+    // Disabled matching entry is a conflict, not silently reused or overwritten.
+    const disabledYaml = matchingYaml.replace('enabled: true', 'enabled: false');
+    expect(inspectHermesBinding(disabledYaml, serverName, ROOM_A, HOME, WAKE_A, 'linux')).toMatchObject({ kind: 'conflict' });
+
+    // Conflicting room, duplicate key, and invalid YAML all classify as conflict.
+    const wrongRoom = hermesBindingSnippet(serverName, ROOM_B, HOME, LAUNCHER, WAKE_A);
+    expect(inspectHermesBinding(wrongRoom, serverName, ROOM_A, HOME, WAKE_A, 'linux')).toMatchObject({ kind: 'conflict' });
+    const dup = `mcp_servers:\n  ${serverName}:\n    args: [a]\n  ${serverName}:\n    args: [b]\n`;
+    expect(inspectHermesBinding(dup, serverName, ROOM_A, HOME, WAKE_A, 'linux')).toMatchObject({ kind: 'conflict' });
+    expect(inspectHermesBinding('mcp_servers: [not, a, map]', serverName, ROOM_A, HOME, WAKE_A, 'linux')).toMatchObject({ kind: 'conflict' });
+    expect(inspectHermesBinding(':\n  [broken', serverName, ROOM_A, HOME, WAKE_A, 'linux')).toMatchObject({ kind: 'conflict' });
+  });
+
+  test('reuses an existing exact match without touching config and never removes it if preflight fails', () => {
+    const serverName = roomToolsetName(ROOM_A);
+    const configText = hermesBindingSnippet(serverName, ROOM_A, HOME, LAUNCHER, WAKE_A);
+    const calls: string[][] = [];
+
+    const ok = ensureHermesMcpBinding({
+      roomId: ROOM_A, agentHome: HOME, wakeDir: WAKE_A, launcher: LAUNCHER, bunCommand: 'bun',
+      env: { HERMES_HOME: CUSTOM_HERMES_HOME }, home: FAKE_HOME, platform: 'linux',
+      expectedTools: HERMES_EXPECTED_TOOLS, checkTools: hermesToolsProblem,
+      readConfig: () => configText,
+      run: args => { calls.push([...args]); return { exitCode: 0, stdout: GOOD_LISTING, stderr: '' }; },
+    });
+    expect(ok.status).toBe('existing');
+    expect(ok.provisioned).toBe(false);
+    expect(calls).toEqual([['mcp', 'test', serverName]]);
+    expect(ok.rollback()).toEqual({ attempted: false, removed: false });
+    expect(calls).toHaveLength(1);
+
+    // If preflight fails on a pre-existing entry, throw and NEVER call `mcp remove`.
+    calls.length = 0;
+    expect(() => ensureHermesMcpBinding({
+      roomId: ROOM_A, agentHome: HOME, wakeDir: WAKE_A, launcher: LAUNCHER, bunCommand: 'bun',
+      env: { HERMES_HOME: CUSTOM_HERMES_HOME }, home: FAKE_HOME, platform: 'linux',
+      expectedTools: HERMES_EXPECTED_TOOLS, checkTools: hermesToolsProblem,
+      readConfig: () => configText,
+      run: args => { calls.push([...args]); return { exitCode: 1, stdout: '', stderr: 'connect failed' }; },
+    })).toThrow(/Could not test/);
+    expect(calls).toEqual([['mcp', 'test', serverName]]);
+  });
+
+  test('refuses conflicting, duplicate, disabled, or unparseable entries cleanly without overwriting', () => {
+    const serverName = roomToolsetName(ROOM_A);
+    const cases = [
+      hermesBindingSnippet(serverName, ROOM_B, HOME, LAUNCHER, WAKE_A),
+      `mcp_servers:\n  ${serverName}:\n    args: [a]\n  ${serverName}:\n    args: [b]\n`,
+      hermesBindingSnippet(serverName, ROOM_A, HOME, LAUNCHER, WAKE_A).replace('enabled: true', 'enabled: false'),
+      'mcp_servers:\n  [unparseable',
+    ];
+    for (const badConfig of cases) {
+      let ran = false;
+      expect(() => ensureHermesMcpBinding({
+        roomId: ROOM_A, agentHome: HOME, wakeDir: WAKE_A, launcher: LAUNCHER, bunCommand: 'bun',
+        env: { HERMES_HOME: CUSTOM_HERMES_HOME }, home: FAKE_HOME, platform: 'linux',
+        expectedTools: HERMES_EXPECTED_TOOLS, checkTools: hermesToolsProblem,
+        readConfig: () => badConfig,
+        run: () => { ran = true; return { exitCode: 0, stdout: GOOD_LISTING, stderr: '' }; },
+      })).toThrow(/refused to overwrite/);
+      expect(ran).toBe(false);
+    }
+  });
+
+  test('provisions an absent entry via hermes mcp add, verifies config + test, and supports caller rollback', () => {
+    const serverName = roomToolsetName(ROOM_A);
+    let configOnDisk: string | undefined = 'mcp_servers:\n  other:\n    command: echo\n    args: [hi]\n    enabled: true\n';
+    const calls: { args: string[]; input?: string; hermesHome?: string }[] = [];
+
+    const res = ensureHermesMcpBinding({
+      roomId: ROOM_A, agentHome: HOME, wakeDir: WAKE_A, launcher: LAUNCHER, bunCommand: '/x/bun',
+      env: { HERMES_HOME: CUSTOM_HERMES_HOME }, home: FAKE_HOME, platform: 'linux',
+      expectedTools: HERMES_EXPECTED_TOOLS, checkTools: hermesToolsProblem,
+      readConfig: () => configOnDisk,
+      run: (args, opts): HermesCliResult => {
+        calls.push({ args: [...args], input: opts.input, hermesHome: opts.env.HERMES_HOME });
+        if (args[0] === 'mcp' && args[1] === 'add') {
+          configOnDisk = `mcp_servers:\n  other:\n    command: echo\n    args: [hi]\n    enabled: true\n`
+            + hermesBindingSnippet(serverName, ROOM_A, HOME, LAUNCHER, WAKE_A).replace(/^mcp_servers:\n/, '') + '\n';
+          return { exitCode: 0, stdout: 'Saved', stderr: '' };
+        }
+        if (args[0] === 'mcp' && args[1] === 'test') return { exitCode: 0, stdout: GOOD_LISTING, stderr: '' };
+        if (args[0] === 'mcp' && args[1] === 'remove') {
+          configOnDisk = 'mcp_servers:\n  other:\n    command: echo\n    args: [hi]\n    enabled: true\n';
+          return { exitCode: 0, stdout: 'Removed', stderr: '' };
+        }
+        throw new Error(`unexpected args: ${args.join(' ')}`);
+      },
+    });
+
+    expect(res.status).toBe('provisioned');
+    expect(res.provisioned).toBe(true);
+    expect(calls.map(c => c.args)).toEqual([
+      hermesMcpAddArgs(serverName, '/x/bun', LAUNCHER, ROOM_A, HOME, WAKE_A),
+      ['mcp', 'test', serverName],
+    ]);
+    expect(calls[0].input).toBe('\n');
+    expect(calls[0].hermesHome).toBe(CUSTOM_HERMES_HOME);
+    expect(calls[1].hermesHome).toBe(CUSTOM_HERMES_HOME);
+
+    // Caller rollback removes the newly provisioned entry and is idempotent.
+    expect(res.rollback()).toEqual({ attempted: true, removed: true });
+    expect(res.rollback()).toEqual({ attempted: false, removed: true });
+    expect(calls.at(-1)!.args).toEqual(['mcp', 'remove', serverName]);
+    expect(inspectHermesBinding(configOnDisk, serverName, ROOM_A, HOME, WAKE_A, 'linux').kind).toBe('absent');
+  });
+
+  test('rolls back via hermes mcp remove on post-add mismatch, failed test, missing tools, or cancellation', () => {
+    const serverName = roomToolsetName(ROOM_A);
+    const baseOther = 'mcp_servers:\n  other:\n    command: echo\n    args: [hi]\n    enabled: true\n';
+
+    const runScenario = (mode: 'mismatch' | 'test-fail' | 'missing-tools' | 'cancel') => {
+      let configOnDisk: string | undefined = baseOther;
+      const calls: string[][] = [];
+      const ac = new AbortController();
+      expect(() => ensureHermesMcpBinding({
+        roomId: ROOM_A, agentHome: HOME, wakeDir: WAKE_A, launcher: LAUNCHER, bunCommand: 'bun',
+        env: { HERMES_HOME: CUSTOM_HERMES_HOME }, home: FAKE_HOME, platform: 'linux',
+        expectedTools: HERMES_EXPECTED_TOOLS, checkTools: hermesToolsProblem,
+        signal: ac.signal,
+        readConfig: () => configOnDisk,
+        run: args => {
+          calls.push([...args]);
+          if (args[1] === 'add') {
+            const roomToWrite = mode === 'mismatch' ? ROOM_B : ROOM_A;
+            configOnDisk = baseOther + hermesBindingSnippet(serverName, roomToWrite, HOME, LAUNCHER, WAKE_A).replace(/^mcp_servers:\n/, '') + '\n';
+            if (mode === 'cancel') ac.abort();
+            return { exitCode: 0, stdout: 'Saved', stderr: '' };
+          }
+          if (args[1] === 'test') {
+            if (mode === 'test-fail') return { exitCode: 1, stdout: '', stderr: 'connection failed' };
+            return { exitCode: 0, stdout: '    listen   Read the room once\n', stderr: '' };
+          }
+          if (args[1] === 'remove') {
+            configOnDisk = baseOther;
+            return { exitCode: 0, stdout: 'Removed', stderr: '' };
+          }
+          return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+        },
+      })).toThrow(/Rolled back/);
+      expect(calls.at(-1)).toEqual(['mcp', 'remove', serverName]);
+      expect(configOnDisk).toBe(baseOther);
+    };
+
+    runScenario('mismatch');
+    runScenario('test-fail');
+    runScenario('missing-tools');
+    runScenario('cancel');
   });
 });

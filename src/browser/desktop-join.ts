@@ -15,7 +15,7 @@ export { desktopSync, forgetDesktopSync, forgetRemovedDesktopApp, saveDesktopSyn
 
 /** Set once this browser paired with the desktop app (DesktopPairing). Read here to offer opening rooms in the app. */
 export { ADD_TRIES_KEY, PAIRED_FLAG, SYNC_KEY };
-export const DOWNLOAD_URL = 'https://github.com/igorls/meshrooms/releases';
+export const DOWNLOAD_URL = 'https://github.com/igorls/meshrooms/blob/main/docs/desktop-shell.md#build';
 
 /**
  * The app's join link for a room of this site. `proof`: the secret (`k`) and host pin (`h`) of the room link this page was

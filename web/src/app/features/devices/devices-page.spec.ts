@@ -13,6 +13,9 @@ import type { RemoteTurnRecord } from '../../state/devices/control-storage';
 import {
   DevicesStore,
   type ActiveEnrolment,
+  type HermesBindRequest,
+  type HermesControlRequest,
+  type HermesRemoteAgent,
   type MachineHello,
 } from '../../state/devices/devices-store';
 import { DialogService } from '../../ui/dialog/dialog';
@@ -62,6 +65,7 @@ function createFakeDevicesStore(options: {
   offers?: readonly string[];
   hellos?: Readonly<Record<string, MachineHello>>;
   sessions?: Readonly<Record<string, SessionListing>>;
+  hermesAgents?: Readonly<Record<string, readonly HermesRemoteAgent[]>>;
   turns?: Readonly<Record<string, readonly RemoteTurnRecord[]>>;
 } = {}) {
   const machines = signal(options.machines ?? []);
@@ -70,6 +74,7 @@ function createFakeDevicesStore(options: {
   const connectionState = signal<ControlState>('ready');
   const hellos = signal<Readonly<Record<string, MachineHello>>>(options.hellos ?? {});
   const sessions = signal<Readonly<Record<string, SessionListing>>>(options.sessions ?? {});
+  const hermesAgents = signal<Readonly<Record<string, readonly HermesRemoteAgent[]>>>(options.hermesAgents ?? {});
   const turns = signal<Readonly<Record<string, readonly RemoteTurnRecord[]>>>(options.turns ?? {});
   const enrolment = signal<ActiveEnrolment | null>(null);
   const words = signal<string | null>(null);
@@ -84,6 +89,9 @@ function createFakeDevicesStore(options: {
     removeMachine: [] as string[],
     fetchHello: [] as string[],
     fetchSessions: [] as Array<{ machineDevice: string; harness: HarnessId }>,
+    fetchHermesAgents: [] as string[],
+    requestHermesBind: [] as Array<{ machineDevice: string; req: HermesBindRequest }>,
+    controlHermesAgent: [] as Array<{ machineDevice: string; req: HermesControlRequest }>,
     loadSessionTurns: [] as Array<{ machineDevice: string; harness: HarnessId; sessionId: string }>,
     sendPrompt: [] as Array<{ machineDevice: string; harness: HarnessId; sessionId: string; text: string }>,
     cancelTurn: [] as Array<{ machineDevice: string; turnId: string }>,
@@ -96,6 +104,7 @@ function createFakeDevicesStore(options: {
     connectionState: connectionState.asReadonly(),
     hellos: hellos.asReadonly(),
     sessions: sessions.asReadonly(),
+    hermesAgents: hermesAgents.asReadonly(),
     turns: turns.asReadonly(),
     enrolment: enrolment.asReadonly(),
     words: words.asReadonly(),
@@ -142,6 +151,39 @@ function createFakeDevicesStore(options: {
       calls.fetchSessions.push({ machineDevice, harness });
       return sessions()[`${machineDevice}:${harness}`] ?? null;
     },
+    fetchHermesAgents: async (machineDevice: string) => {
+      calls.fetchHermesAgents.push(machineDevice);
+      return hermesAgents()[machineDevice] ?? [];
+    },
+    requestHermesBind: async (machineDevice: string, req: HermesBindRequest) => {
+      calls.requestHermesBind.push({ machineDevice, req });
+      const updated = (hermesAgents()[machineDevice] ?? []).map(a =>
+        a.identityId === req.identityId && a.roomId === req.roomId
+          ? {
+              ...a,
+              state: 'awaiting-approval' as const,
+              approvalId: 'appr-1',
+              approvalKind: req.mode === 'existing' ? ('bind-existing' as const) : ('bind-new' as const),
+              canBind: false,
+            }
+          : a
+      );
+      hermesAgents.update(prev => ({ ...prev, [machineDevice]: updated }));
+      return { approvalId: 'appr-1', agents: updated };
+    },
+    controlHermesAgent: async (machineDevice: string, req: HermesControlRequest) => {
+      calls.controlHermesAgent.push({ machineDevice, req });
+      const updated = (hermesAgents()[machineDevice] ?? []).map(a => {
+        if (a.identityId !== req.identityId || a.roomId !== req.roomId) return a;
+        if (req.action === 'pause') return { ...a, state: 'paused' as const, canPause: false, canResume: true, canTurnOff: true };
+        if (req.action === 'off') return { ...a, state: 'off' as const, canPause: false, canResume: false, canTurnOff: false, canBind: true };
+        if (req.action === 'check') return { ...a, mention: { ...a.mention, status: 'handled' as const, handledCount: 2 } };
+        return a;
+      });
+      hermesAgents.update(prev => ({ ...prev, [machineDevice]: updated }));
+      const hit = updated.find(a => a.identityId === req.identityId && a.roomId === req.roomId) ?? null;
+      return { mention: hit?.mention ?? null, agents: updated };
+    },
     loadSessionTurns: async (machineDevice: string, harness: HarnessId, sessionId: string) => {
       calls.loadSessionTurns.push({ machineDevice, harness, sessionId });
       return turns()[`${machineDevice}:${harness}:${sessionId}`] ?? [];
@@ -175,7 +217,7 @@ function createFakeDevicesStore(options: {
     },
   };
 
-  return { store, signals: { machines, peers, offers, connectionState, hellos, sessions, turns, enrolment, error }, calls };
+  return { store, signals: { machines, peers, offers, connectionState, hellos, sessions, hermesAgents, turns, enrolment, error }, calls };
 }
 
 describe('DevicesPage & Devices i18n dictionaries', () => {
@@ -438,5 +480,181 @@ describe('DevicesPage & Devices i18n dictionaries', () => {
     // The machine is gone, so its screen gives way to the list
     await fixture.whenStable();
     expect(router.url).not.toContain('machine=dev-2');
+  });
+
+  it('supports Slice 2 Hermes auto-bind in Devices: default new room-only session, existing-session warning, Approvals routing, Pause/Off, and mention check', async () => {
+    const now = Date.now() - 60_000;
+    const roomId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const identityId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const hermesAgent: HermesRemoteAgent = {
+      identityId,
+      name: 'HermesBot',
+      model: null,
+      roomId,
+      roomTitle: 'Ops Room',
+      memberId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      roomState: 'connected',
+      state: 'unbound',
+      bindingKind: null,
+      session: null,
+      approvalId: null,
+      approvalKind: null,
+      reason: null,
+      error: null,
+      canBind: true,
+      canPause: false,
+      canResume: false,
+      canTurnOff: false,
+      mention: {
+        checkedAt: new Date(now).toISOString(),
+        status: 'not-listening',
+        handledCount: 0,
+        lastMentionAt: null,
+        lastHandledAt: null,
+        lastWakeAt: null,
+        lastExitCode: null,
+      },
+    };
+    const fake = createFakeDevicesStore({
+      machines: [
+        {
+          device: 'dev-hermes',
+          sign: 's1',
+          enc: 'e1',
+          encVersion: 1,
+          encSig: 'sig1',
+          name: 'Studio Mac',
+          platform: 'darwin',
+          enrolledAt: now,
+        },
+      ],
+      peers: [{ device: 'dev-hermes', online: true }],
+      hellos: {
+        'dev-hermes': {
+          ok: true,
+          machine: { name: 'Studio Mac', platform: 'darwin' },
+          harnesses: [
+            { harness: 'hermes', label: 'Hermes', detected: true, sessionsAvailable: true },
+          ],
+          capabilities: ['sessions', 'prompt', 'cancel', 'hermes-bind'],
+          policy: { enabled: true, harnesses: ['hermes'] },
+          trusted: true,
+        },
+      },
+      sessions: {
+        'dev-hermes:hermes': {
+          harness: 'hermes',
+          sessionsAvailable: true,
+          truncated: false,
+          sessions: [
+            { id: '20261228_060000_ab12cd', title: 'Prior Hermes work', folder: 'ops', lastActiveAt: null },
+          ],
+        },
+      },
+      hermesAgents: {
+        'dev-hermes': [hermesAgent],
+      },
+    });
+
+    const { fixture, router, i18n } = await setup({ fakeStore: fake });
+    await router.navigate(['/devices'], { queryParams: { machine: 'dev-hermes' } });
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    expect(hostEl.querySelector('mr-hermes-auto-bind')).toBeTruthy();
+    expect(hostEl.textContent).toContain('Hermes automatic replies');
+    expect(hostEl.textContent).toContain('HermesBot');
+    expect(hostEl.textContent).toContain('Ops Room');
+    expect(hostEl.textContent).toContain('Not enabled');
+
+    // Open bind chooser -> defaults to new room-only session, switching to existing shows transcript warning.
+    const enableBtn = Array.from(hostEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Enable automatic replies'
+    ) as HTMLButtonElement;
+    enableBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const radios = Array.from(hostEl.querySelectorAll<HTMLInputElement>('mr-hermes-auto-bind input[type="radio"]'));
+    expect(radios.length).toBe(2);
+    expect(radios[0].checked).toBe(true);
+    expect(radios[1].checked).toBe(false);
+
+    // Switch to existing session -> displays explicit prior-transcript warning.
+    radios[1].click();
+    radios[1].dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(hostEl.textContent).toContain('prior transcript available');
+
+    // Switch back to recommended new room-only session and submit to Approvals.
+    radios[0].click();
+    radios[0].dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const submitBtn = Array.from(hostEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Send to Approvals'
+    ) as HTMLButtonElement;
+    submitBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(fake.calls.requestHermesBind).toEqual([
+      { machineDevice: 'dev-hermes', req: { roomId, identityId, mode: 'new' } },
+    ]);
+    expect(hostEl.textContent).toContain('Awaiting approval');
+    expect(hostEl.textContent).toContain('Studio Mac');
+
+    // Simulate machine moving to Ready -> Pause, Turn off, and Check mention work cleanly.
+    fake.signals.hermesAgents.set({
+      'dev-hermes': [
+        {
+          ...hermesAgent,
+          state: 'ready',
+          bindingKind: 'new',
+          canBind: false,
+          canPause: true,
+          canTurnOff: true,
+        },
+      ],
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(hostEl.textContent).toContain('Ready');
+
+    const checkBtn = Array.from(hostEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Check mention'
+    ) as HTMLButtonElement;
+    checkBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fake.calls.controlHermesAgent).toContainEqual({
+      machineDevice: 'dev-hermes',
+      req: { roomId, identityId, action: 'check' },
+    });
+    expect(hostEl.textContent).toContain('Mention handled (2)');
+
+    const pauseBtn = Array.from(hostEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Pause'
+    ) as HTMLButtonElement;
+    pauseBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(hostEl.textContent).toContain('Paused');
+
+    const offBtn = Array.from(hostEl.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === 'Turn off'
+    ) as HTMLButtonElement;
+    offBtn.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(hostEl.textContent).toContain('Off');
+
+    // Localized pt-BR rendering.
+    await i18n.setLang('pt-BR');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(hostEl.textContent).toContain('Respostas automáticas do Hermes');
   });
 });

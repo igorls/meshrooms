@@ -38,7 +38,7 @@
           }
           <a class="mr-desktop-app__other" [href]="otherDownloads" target="_blank" rel="noreferrer">{{ d.otherDownloads }}</a>
         </div>
-        @if (downloads()?.mac; as mac) {
+        @if (macInstaller(); as mac) {
           <p class="mr-desktop-app__hint mr-muted">
             {{ d.macNote }} {{ format(d.version, { version: mac.version }) }}
           </p>

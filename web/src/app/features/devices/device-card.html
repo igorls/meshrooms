@@ -115,6 +115,19 @@
         </ul>
       }
     </section>
+
+    @if (showHermesAutoBind()) {
+      <mr-hermes-auto-bind
+        [machineDevice]="m.record.device"
+        [machineName]="m.record.name || m.record.device"
+        [agents]="m.hermesAgents ?? []"
+        [sessions]="m.sessionListing?.sessions ?? []"
+        [busy]="busy()"
+        (refresh)="refreshHermes.emit($event)"
+        (bindAgent)="bindHermes.emit($event)"
+        (controlAgent)="controlHermes.emit($event)"
+      />
+    }
   }
 
   <details mrDisclosure class="mr-device__details">

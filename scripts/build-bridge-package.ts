@@ -56,9 +56,11 @@ export async function buildBridgePackage(out = join(root, 'dist', 'agent'), revi
   const ui = await buildUi();
   const built = await buildAgent(out, { ui, desktopVersion });
   const bin = join(packageDir, 'bin', 'meshrooms.js');
+  const listenBin = join(packageDir, 'bin', 'meshrooms.listen.js');
   mkdirSync(join(packageDir, 'bin'), { recursive: true });
   const header = desktopVersion ? `// meshrooms-desktop-version=${desktopVersion}\n` : '';
   writeFileSync(bin, `#!/usr/bin/env bun\n${header}${readFileSync(built.file, 'utf8')}`);
+  writeFileSync(listenBin, built.listenClient);
   if (process.platform !== 'win32') chmodSync(bin, 0o755);
 
   const notices = [`Third-party software bundled into bin/meshrooms.js (meshrooms ${version}).`,

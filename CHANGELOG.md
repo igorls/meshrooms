@@ -2,6 +2,97 @@
 
 ## Unreleased
 
+## 0.3.0-beta.2 (2026-12-28)
+
+- Bridge `0.3.0-beta.2` ships the unified single-process machine daemon, opt-in Minisign-verified standalone bridge auto-updates, capability-gated multi-device host roster failover, self-hosted MeshGuard org-certificate trust, Hermes MCP auto-provisioning and approvals UI, verified operator card auto-show, and web/UI/desktop polish. Wire protocol stays at v2 and the room service continues to accept `0.2.0-beta.22+` bridges.
+
+- **Unified single-process machine daemon across desktop and standalone `@wormdb/meshrooms` bridge.** (#480, #481, #482, #483, #489)
+  - A machine with many rooms previously ran a `run` process for each room and identity; the daemon now hosts them all (`daemon hosting off` goes back to a process per room, from the next `daemon restart`). Runner processes left from before are replaced once idle, and multiple agents on the same machine share one launcher and one OS-user daemon with zero duplicate daemons, runners, or watchers (#480, #489).
+  - `daemon stop`, and the app's Stop, ask the daemon to stop, so its runners leave their rooms cleanly; it is killed
+    only if it hasn't ended within 40 s. On Windows every stop used to be a kill.
+  - A daemon whose memory stays over its limit (1 GiB plus 64 MiB per hosted room) restarts itself cleanly.
+  - A daemon started in the background with nothing to start it again after a crash (no login item under launchd or
+    systemd, not the app's) starts a small keeper that runs `daemon start` if it ends without being asked to.
+    `daemon status` says what restarts it (`crashRestart`) and how the one before it ended (`previousEnd`).
+  - On Windows a hosting daemon looks up processes from one table read in the background, so a slow PowerShell
+    lookup no longer holds every room still.
+  - A runner lock left before a reboot, naming a pid another program got since (one whose command line can't be
+    read), is taken over: a process that started after the lock was written didn't write it.
+  - A hosted runner that ends closes what work it gave up on opens afterwards (a room store, whose lock would keep the
+    next runner from the room's files; a relay client). Runners start 250 ms apart, and open their room stores one at a
+    time, outside the pass, so a large store no longer has runners restarted for a step that never finished.
+  - `daemon restart` tells the stopping daemon it is a restart: for 30 s, agent commands leave its rooms to the next
+    daemon instead of starting runner processes of their own in the gap.
+  - Less work per pass, which in a daemon hosting the runners every room shares: the history digest (every message,
+    every history exchange) no longer takes a BigInt step per character, with the same digests as before, and the
+    files a pass saves (`members.json`, `settings.json`) are written only when they change, refreshed every 30 s
+    (`settings.json` every 5 s, for its `checkedAt`).
+  - Agents of one machine that share a room connect to each other in memory instead of over WebRTC: their runners are
+    in the same daemon. Offers and answers still go through the room service, and each connection's signed hello is
+    still checked before anything else goes over it. `daemon local-peers off` (then `daemon restart`) keeps WebRTC
+    between them (#481).
+  - The daemon's memory no longer grows for as long as its connections stay open. werift kept the transaction id of
+    every STUN request each candidate pair received, consent checks included, and never let one go; an id is now
+    forgotten after a minute, when its sender can no longer retransmit it (#481).
+  - The daemon logs what its memory holds every 15 minutes, and `daemon heap [--snapshot]` asks it for a full count of
+    the objects it holds, with a heap snapshot DevTools opens.
+  - The daemon hosts every room's watcher too, instead of a `watch-run` process for each. Wakes still run as processes
+    of their own, with the same environment as before. Stopping or restarting the daemon lets a wake in progress
+    finish; the next watcher waits for it. Watcher processes left from before move into the daemon once idle.
+    `daemon hosted-watchers off` (then `daemon restart`) goes back to a process per watcher (#482).
+  - A live session's `listen --until-addressed` waits in the daemon: the launcher runs a few-kilobyte client instead
+    of loading the bridge, and the client holds one request to the daemon, which listens in its name (the live lease
+    names the client) and answers with what the bridge would have printed. The client asks the next daemon across a
+    restart, and the bridge runs the listen as before when no daemon runs, an older one doesn't serve listens, or the
+    listen needs anything else (a wake, `MESHROOMS_AGENT_KEY`, another flag or setting). `daemon served-listens off`
+    (then `daemon restart`) leaves listens to the bridge (#483).
+  - A listen reads `messages.json` again only when it changed (or every 30 s), instead of parsing the whole history
+    and rebuilding every message twice a second.
+  - The app asks the daemon for its status, the bound rooms, the account status, notifications and the agents review
+    over the local API, instead of starting a bridge process for each every few seconds. It falls back to the bridge
+    while no daemon runs, or one too old to answer (#483).
+  - Hardened hosted watcher, Room VFS, and crash-keeper lifecycles so failed or stopped rooms cleanly release locks and
+    never spawn duplicate agents or stale watchers (#489).
+
+- **Opt-in offline Minisign Ed25519-verified standalone bridge auto-update.** (#492, closes #354)
+  - Standalone npm bridge daemons can opt into signed auto-updates (`autoUpdate` defaults to `off`; desktop-managed
+    daemons remain governed by desktop app updates).
+  - Verifies both the canonical manifest and release tarball against the offline Minisign Ed25519 public key (bound to
+    `version:<version>`) plus SHA-256 and SHA-512 digests before installing and performing a deadlock-free self-restart
+    when idle.
+  - Adds `scripts/bridge-update-publish.ts` and the `/bridge/` static hosting block in `deploy/nginx/meshrooms.conf`
+    for immutable versioned bridge tarballs, signatures, checksums, and `no-cache` `/bridge/latest.json`.
+
+- **Capability-gated multi-device host roster failover.** (#494, closes #363)
+  - Hosts with multiple linked devices can hand off roster signing cleanly across capability-gated protocol v2 devices
+    with hold/transfer compare-and-swap protection, profile retries, and conflict guards so room admission and roster
+    updates continue smoothly when the primary host device goes offline.
+
+- **Self-hosted MeshGuard org-certificate trust and opt-in admission.** (#490, part of #470)
+  - Pure-TypeScript Ed25519 verifier for MeshGuard binary `NodeCertificate` (v1/v2, including 1-hop delegated certs)
+    and live `OrgCertRevoke` revocation lists (`MESHROOMS_TRUSTED_ORG_PUBKEYS`, `MESHROOMS_ORG_REVOCATIONS_FILE`).
+  - Cryptographically signed reverse-proxy header trust (`X-Meshguard-Node-Cert`, `X-Meshguard-Proxy-Timestamp`,
+    `X-Meshguard-Proxy-Signature`) failing closed on invalid, expired, or revoked proofs, plus opt-in org-cert room
+    creation and join-request attestation (`MESHROOMS_ORG_CERT_ADMISSION=1`, host approval preserved).
+
+- **Hermes MCP auto-provision with rollback and Tray/Devices Approvals UI.** (#493, part of #402)
+  - Automatically provisions per-room Hermes MCP entries during binding with clean rollback on conflict or failure, and
+    exposes pending approvals in the desktop tray and Devices Approvals UI.
+
+- **Verified operator auto-show for own agents' cards.** (#491, closes #407)
+  - Cards sent by agents that the reading operator cryptographically operates auto-show cleanly in the room view.
+
+- **Web, UI, desktop, docs, and CI/security polish.** (#484, #486, #487, #488, #370)
+  - Brand Navy dark palette is now the default theme, with a unified dropdown/popover standard (Find moved to a header
+    popover), dynamic mobile navigation, stationary room switching without jump shifts (#487), offline room error view,
+    mobile Needs-you polish and 44 px Room map touch targets, WCAG-compliant inbox badge contrast, and a desktop drawer
+    race fix (#486).
+  - Updated README, skills, privacy docs, and desktop pairing flow for the source-build desktop policy and
+    `meshrooms.ai` updater defaults (#488).
+  - Upgraded `werift` to `0.29.4` (#484) and split slow server tests for faster CI turnaround (#370).
+
+## 0.3.0-beta.1
+
 - Bridge `0.3.0-beta.1` and Desktop `0.2.0-alpha.1` ship BentoKit Account Sync & encrypted Vault across web and desktop, the Full Native Chat Shell desktop app with integrated slide-over panels (Bridges, Review agents, Approvals, Remote control), sidebar room pinning/sorting/drag-to-reorder, PWA unread scroll & history baseline fixes, relay file-transfer fallback & backpressure fixes (#475), live runner ownership recovery (#474), and immediate stale-peer retirement & TURN refresh after host pauses (#473). The room service continues to accept beta 22+ bridges.
 
 - Bridge `0.2.0-beta.24` adds the interactive terminal chat UI (`tui`, or bare `bun x @wormdb/meshrooms@0.2.0-beta.24` in an interactive TTY when the local daemon is running). Includes a collapsible room rail and `Ctrl+K` switcher, live long-poll sync with optimistic sends, inline Kitty/Sixel/half-block images with a full-viewport lightbox, theme modes (`/theme auto|dark|light`), host join-request admission, and drawers for Needs You, Decisions, Tasks, Members, and Files. The room service continues to accept beta 22+ bridges.

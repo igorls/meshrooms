@@ -197,8 +197,8 @@ const DEVICE_HEX = /^[a-f0-9]{64}$/;
 const UUID_HEX = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const DIGEST_HEX = /^[a-f0-9]{16}$/;
 const MASK64 = 0xffffffffffffffffn;
-const FNV_OFFSET = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x100000001b3n;
+// FNV-1a 64's offset basis (0xcbf29ce484222325) as 32-bit halves; its prime is 0x100000001b3.
+const FNV_OFFSET_HI = 0xcbf29ce4, FNV_OFFSET_LO = 0x84222325;
 
 /** Composite storage & deduplication key `(deviceId, id)` so one member can never squat on another member's message ID. */
 export const messageKey = (deviceId: string, id: string): string => `${deviceId}:${id}`;
@@ -210,10 +210,17 @@ export const messageKey = (deviceId: string, id: string): string => `${deviceId}
  */
 export function entryDigest(deviceId: string, id: string): string {
   const input = `${deviceId}\0${id}`;
-  let h = FNV_OFFSET;
+  // FNV-1a over 32-bit halves (`hi`, `lo`): a BigInt step per character made this the busiest code in a runner, since
+  // every history exchange digests every held message. The prime is 2^40 + 0x1b3: h * prime = h * 0x1b3 + (lo << 40),
+  // and each partial product stays below 2^53, so it is exact (tested against the BigInt form it replaced).
+  let hi = FNV_OFFSET_HI, lo = FNV_OFFSET_LO;
   for (let i = 0; i < input.length; i++) {
-    h = ((h ^ BigInt(input.charCodeAt(i))) * FNV_PRIME) & MASK64;
+    lo ^= input.charCodeAt(i);
+    const low = (lo >>> 0) * 0x1b3;
+    hi = (hi * 0x1b3 + Math.floor(low / 0x1_0000_0000) + ((lo << 8) >>> 0)) >>> 0;
+    lo = low >>> 0;
   }
+  let h = (BigInt(hi) << 32n) | BigInt(lo >>> 0);
   h = ((h ^ (h >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK64;
   h = ((h ^ (h >> 27n)) * 0x94d049bb133111ebn) & MASK64;
   h = (h ^ (h >> 31n)) & MASK64;

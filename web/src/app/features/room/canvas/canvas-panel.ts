@@ -45,9 +45,11 @@ import type {
   SceneRenderer,
   SnapGuide,
 } from '../../../render/canvas/types';
+import { CdkOverlayOrigin } from '@angular/cdk/overlay';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
 import { Notice } from '../../../ui/notice/notice';
+import { Popover, type PopoverDismissal } from '../../../ui/popover/popover';
 import { SegmentedToggle, type SegmentedToggleOption } from '../../../ui/segmented-toggle/segmented-toggle';
 import { Select } from '../../../ui/select/select';
 import type { SelectOption } from '../../../ui/select/select.model';
@@ -78,8 +80,10 @@ type GestureState =
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     Button,
+    CdkOverlayOrigin,
     Icon,
     Notice,
+    Popover,
     Select,
     SegmentedToggle,
     CanvasInspector,
@@ -365,9 +369,9 @@ export class CanvasPanel {
       }
     });
 
-    // Sync theme & locale strings on change.
+    // Sync theme & locale strings on change (a switch between dark palettes included).
     effect(() => {
-      this.themeStore.resolved();
+      this.themeStore.appearance();
       const copy = this.t();
       if (!this.renderer) return;
       this.renderer.setTheme(resolveCanvasTheme(this.doc));
@@ -474,6 +478,15 @@ export class CanvasPanel {
   protected onPickerClosed(): void {
     this.pickerOpen.set(false);
     this.stageEl()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  /** A press elsewhere leaves the focus where it went; Escape (outside the search) goes back to the canvas. */
+  protected onPickerDismissed(reason: PopoverDismissal): void {
+    if (reason === 'escape') {
+      this.onPickerClosed();
+    } else {
+      this.pickerOpen.set(false);
+    }
   }
 
   protected onViewModeChange(mode: CanvasViewMode): void {

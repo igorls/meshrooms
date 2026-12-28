@@ -237,6 +237,7 @@ export class Card {
     // A theme switch restyles a running card without loading it again.
     effect(onCleanup => {
       const theme = this.themeStore?.resolved() ?? 'light';
+      this.themeStore?.appearance();
       if (!this.themed() || this.frameHtml() === null) return;
       // After the app's own theme has landed on the document, so the values read are the new ones.
       onCleanup(

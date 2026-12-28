@@ -523,18 +523,20 @@ describe('holds kept across an adoption are proved again under the adopted roste
   test('a claim the former host signed past its handoff no longer holds once this device takes the handoff', async () => {
     fakeStorage.records.clear();
     const me1 = await self(), h1 = await withEnc(await keyPair()), h2 = await withEnc(await keyPair());
-    const all = [entryOf(me1, me), entryOf(h1, other), entryOf(h2, other)];
+    const h2Member = crypto.randomUUID();
+    const all = [entryOf(me1, me), entryOf(h1, other), entryOf(h2, h2Member)];
     const v1 = await rosterBy(h1, 1, all);
     const v2 = await rosterBy(h1, 2, all, { prev: v1, hostId: h2.id });
-    // The former host signs a head for a version 5 it has no authority over after v2.
+    // The former host signs a head for a version 5 it has no authority over after v2 (cross-member transfer).
     const forged = await rosterBy(h1, 5, all);
     let served = v1;
     const api = { command: async (action: string) => { if (action === 'roster-chain') throw Object.assign(new Error('nf'), { status: 404 }); return {}; } };
     const engine = new BrowserPeers(api as never, roomId, local.id, 'local-session', () => {}, () => {}) as any;
     engine.fenced(await claimFence(`owner:${local.id}:${roomId}`));
     await engine.load();
-    const status = () => ({ roomId, title: 'Room', epoch: 'e', hostOnline: true, deviceId: local.id, memberId: me, ownerId: other, members, roster: served,
-      devices: [recordOf(me1, me), recordOf(h1, other), recordOf(h2, other)] });
+    const status = () => ({ roomId, title: 'Room', epoch: 'e', hostOnline: true, deviceId: local.id, memberId: me, ownerId: other,
+      members: [...members, { id: h2Member, name: 'Host2', role: 'human' }], roster: served,
+      devices: [recordOf(me1, me), recordOf(h1, other), recordOf(h2, h2Member)] });
     await engine.update(status());
     await engine.noteClaim(h1.id, { v: 5, h: await hashRosterBody(forged.body), s: forged.head });
     await until(() => !!engine.rosterBehind?.failed);
@@ -582,9 +584,10 @@ describe('roster gossip does not cross a host transfer this device has not seen 
     fakeStorage.records.clear();
     const me1 = await self();
     const h1 = await withEnc(await keyPair()), h2 = await withEnc(await keyPair()), gone = await withEnc(await keyPair());
-    const all = [entryOf(me1, me), entryOf(h1, other), entryOf(h2, other), entryOf(gone, other)];
+    const h2Member = crypto.randomUUID();
+    const all = [entryOf(me1, me), entryOf(h1, other), entryOf(h2, h2Member), entryOf(gone, other)];
     const v1 = await rosterBy(h1, 1, all);
-    // v2: the handoff to h2 (signed by h1), or a plain renewal by h1.
+    // v2: the cross-member handoff to h2 (signed by h1), or a plain renewal by h1.
     const v2 = await rosterBy(h1, 2, all, { prev: v1, ...(transfer ? { hostId: h2.id } : {}) });
     // v3: the host of v2 removes `gone`.
     const v3 = await rosterBy(transfer ? h2 : h1, 3, all.filter(e => e.id !== gone.id), { prev: v2, removed: [{ id: gone.id, at: Date.now(), revoked: true }] });
@@ -597,9 +600,10 @@ describe('roster gossip does not cross a host transfer this device has not seen 
       enqueuePacket(_p: unknown, o: any) { enqueued.push(o.recipients.map((r: RosterEntry) => r.id)); return crypto.randomUUID(); } };
     engine.relayClient = fakeRelay; engine.createRelayClient = () => fakeRelay;
     // The room service keeps serving v1.
-    await engine.update({ roomId, title: 'Room', epoch: 'e', hostOnline: false, deviceId: local.id, memberId: me, ownerId: other, members, roster: v1,
-      devices: [recordOf(me1, me), recordOf(h1, other), recordOf(h2, other), recordOf(gone, other)] });
-    // h2, which v1 lists, says in its signed hello or envelope that it holds v3, with v3's head.
+    await engine.update({ roomId, title: 'Room', epoch: 'e', hostOnline: false, deviceId: local.id, memberId: me, ownerId: other,
+      members: [...members, { id: h2Member, name: 'Host2', role: 'human' }], roster: v1,
+      devices: [recordOf(me1, me), recordOf(h1, other), recordOf(h2, h2Member), recordOf(gone, other)] });
+    // h2, which v1 lists under another member, says in its signed hello or envelope that it holds v3, with v3's head.
     await engine.noteClaim(h2.id, { v: 3, h: await hashRosterBody(v3.body), s: v3.head });
     await Bun.sleep(20);
     return { engine, enqueued, gone };

@@ -18,7 +18,7 @@ export const LOCAL_API_CODES: ReadonlySet<string> = new Set([
   'invalid-reply-target', 'invalid-request-id', 'invalid-room-id', 'invalid-session-id', 'invalid-task',
   'invalid-ticket', 'invalid-topic', 'invalid-wait', 'message-not-found', 'message-too-large',
   'notifications-unavailable', 'pairing-proof-failed', 'pending-uploads-limit', 'remote-control-off',
-  'remote-unavailable', 'room-not-admitted', 'runner-busy', 'session-not-found', 'session-required',
+  'remote-unavailable', 'not-served', 'room-not-admitted', 'runner-busy', 'session-not-found', 'session-required',
   'task-not-found', 'too-many-attachments', 'too-many-event-waiters', 'too-many-sessions', 'too-many-tickets',
   'upstream-unavailable',
 ]);

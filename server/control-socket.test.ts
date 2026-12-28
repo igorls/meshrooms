@@ -660,3 +660,141 @@ test("this computer's control of others is off with the switch too: no enrolment
   expect(a.control.machines.view().enrolling).toBeUndefined();
   expect(a.control.status()).toMatchObject({ connections: [] });
 });
+
+test('Slice 2 control socket: remote Devices Hermes bind always routes through target machine Approvals and respects policy + trust', async () => {
+  const { approvalsView, createIdentity, decideApproval, identityHome, markIdentityRoom, readApprovals } = await import('./agents');
+  const { authorizeBinding, disableBinding } = await import('./agent-daemon');
+  const { BrowserAgent, RUNNER_ALIVE } = await import('./browser-agent');
+  const { saveHarnessPreference } = await import('./harness-apps');
+  const { personAgent, recordPersonRoom } = await import('./person');
+  const { WATCH_STATE } = await import('./agent-watch');
+
+  const s = await service();
+  const dir = testDirectory('control-hermes-bind'); cleanups.push(dir.cleanup);
+  const home = join(dir.path, 'person'); mkdirSync(home, { recursive: true });
+  setRemoteSwitch(home, true);
+  const me = await keys();
+  writeFileSync(join(home, PERSON_IDENTITY), await me.identityJson());
+  s.admitted.add(me.id);
+
+  // Set up one admitted personal room + one Hermes identity operated by this person.
+  const roomId = crypto.randomUUID(), personMemberId = crypto.randomUUID(), agentMemberId = crypto.randomUUID();
+  recordPersonRoom({ origin: s.origin, roomId, kind: 'person', joinedAt: Date.now() }, home);
+  const person = personAgent(roomId, home, s.origin);
+  writeFileSync(join(person.dir, 'room.json'), JSON.stringify({ origin: s.origin, roomId }));
+  writeFileSync(join(person.dir, 'members.json'), JSON.stringify({
+    roomId, title: 'Hermes Ops', memberId: personMemberId,
+    members: [
+      { id: personMemberId, name: 'Operator', role: 'human' },
+      { id: agentMemberId, name: 'HermesRemote', role: 'agent', operatorId: personMemberId },
+    ],
+  }));
+  const identity = await createIdentity({ name: 'HermesRemote', harness: 'hermes' }, home);
+  markIdentityRoom(home, identity.id, roomId);
+  const agentRoomDir = join(identityHome(home, identity.id), 'browser-agents', roomId);
+  writeFileSync(join(agentRoomDir, 'room.json'), JSON.stringify({ origin: s.origin, roomId }));
+  writeFileSync(join(agentRoomDir, 'members.json'), JSON.stringify({
+    roomId, title: 'Hermes Ops', memberId: agentMemberId,
+    members: [
+      { id: personMemberId, name: 'Operator', role: 'human' },
+      { id: agentMemberId, name: 'HermesRemote', role: 'agent', operatorId: personMemberId },
+    ],
+  }));
+  saveHarnessPreference(home, 'hermes', { enabled: true });
+
+  const hermesSessionId = '20261228_061000_ef34ab';
+  const bindCalls: Record<string, string>[] = [], bootstrapCalls: unknown[] = [];
+  const deps: import('./agents').AgentDeps = {
+    connect: async () => ({ state: 'connected' }),
+    bootstrap: async (_agent, input) => { bootstrapCalls.push(input); return '20261228_061500_new001'; },
+    bind: async (agent, values) => {
+      bindCalls.push(values);
+      const cfg = { roomId: agent.roomId, harness: values['--harness'], session: values['--session'], cwd: values['--cwd'] ?? agent.dir, generation: crypto.randomUUID(), enabled: true };
+      authorizeBinding(agent.dir, cfg);
+      writeFileSync(join(agent.dir, 'watch.json'), JSON.stringify(cfg));
+      return { pid: null };
+    },
+    unbind: async agent => { disableBinding(agent.dir); return { stopped: true, wakes: 'off' }; },
+    sessionFolder: () => undefined,
+  };
+  const scanner = {
+    scan: async () => [{ harness: 'hermes' as const, label: 'Hermes', detected: true, sessionsAvailable: true }],
+    sessions: async () => ({
+      harness: 'hermes' as const, sessionsAvailable: true, truncated: false,
+      sessions: [{ id: hermesSessionId, title: 'Existing Hermes thread', folder: 'ops', lastActiveAt: null }],
+    }),
+  };
+
+  const control = new MachineControl({
+    home, log: () => {}, backoff: fast, pollMs: 50, machine: { name: 'Mac Mini', platform: 'darwin' }, service: () => s.origin,
+    scan: scanner.scan,
+    remote: { home, locks: join(dir.path, 'locks'), machine: {} as never, scanner },
+    agents: { deps, scanner },
+  });
+  cleanups.push(() => control.stop());
+  await control.start();
+
+  const b = await browser(s.origin, s.url, s.admitted);
+  const { fields, code, words, secret } = await b.startEnrolment();
+  await control.enrol({ ...fields, secret, code, words, trusted: false });
+  expect(await until(() => b.machines.has(me.id))).toBe(true);
+
+  // hello advertises hermes-bind when agents services are wired.
+  const [hello] = await b.replyTo(await b.request(me.id, { op: 'hello' }));
+  expect(hello.capabilities).toContain('hermes-bind');
+
+  // Refused while policy is disabled.
+  expect((await b.replyTo(await b.request(me.id, { op: 'hermes-agents' })))[0]).toMatchObject({ ok: false, code: 'disabled' });
+
+  // Refused while hermes is not allowed by policy.
+  writeFileSync(join(home, POLICY_FILE), JSON.stringify({ enabled: true, harnesses: ['claude'], trusted: [b.me.id] }));
+  expect((await b.replyTo(await b.request(me.id, { op: 'hermes-agents' })))[0]).toMatchObject({ ok: false, code: 'not-allowed' });
+
+  // Refused when controller is untrusted even if hermes is enabled in policy.
+  writeFileSync(join(home, POLICY_FILE), JSON.stringify({ enabled: true, harnesses: ['hermes'], trusted: [] }));
+  expect((await b.replyTo(await b.request(me.id, { op: 'hermes-bind', roomId, identityId: identity.id, mode: 'new' })))[0]).toMatchObject({ ok: false, code: 'not-allowed' });
+  expect(readApprovals(home)).toHaveLength(0);
+
+  // Trusted + hermes allowed: hermes-agents lists admitted Hermes room agent.
+  writeFileSync(join(home, POLICY_FILE), JSON.stringify({ enabled: true, harnesses: ['hermes'], trusted: [b.me.id] }));
+  const [listed] = await b.replyTo(await b.request(me.id, { op: 'hermes-agents' }));
+  expect(listed).toMatchObject({ ok: true, agents: [{ identityId: identity.id, roomId, name: 'HermesRemote', state: 'unbound', canBind: true }] });
+
+  // Remote hermes-bind (default new room-only session) ALWAYS files a pending approval (zero silent bind!).
+  const [bindNewRes] = await b.replyTo(await b.request(me.id, { op: 'hermes-bind', roomId, identityId: identity.id, mode: 'new' }));
+  expect(bindNewRes).toMatchObject({ ok: true, approval: 'pending', mode: 'new', state: 'awaiting-approval' });
+  expect(bootstrapCalls).toHaveLength(0);
+  expect(bindCalls).toHaveLength(0);
+  expect(readApprovals(home)).toHaveLength(1);
+
+  // Native desktop approval executes bindNewSession.
+  const [shown] = approvalsView(home);
+  expect(shown).toMatchObject({ kind: 'bind-new', harness: 'hermes', identityId: identity.id, roomId });
+  await decideApproval(shown.id, true, deps, home, shown.digest);
+  expect(await until(() => bindCalls.length === 1)).toBe(true);
+  expect(bootstrapCalls).toHaveLength(1);
+
+  // Mark runner + watcher listening -> remote hermes-agents sees 'ready' and mention check works without leaking paths.
+  writeFileSync(join(agentRoomDir, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  writeFileSync(join(agentRoomDir, WATCH_STATE), JSON.stringify({ wakes: [Date.now()], noProgress: 0, aliveAt: Date.now(), lastWake: Date.now(), lastResult: { at: Date.now(), durationMs: 300, exitCode: 0, progress: true, replied: true } }));
+  new BrowserAgent(identityHome(home, identity.id), s.origin, roomId, { mkdir: false }).saveListenCursor({ after: 'seed', boardAfter: 0, decisionsAfter: 0 });
+
+  const [readyList] = await b.replyTo(await b.request(me.id, { op: 'hermes-agents' }));
+  expect(readyList.agents[0]).toMatchObject({ state: 'ready', bindingKind: 'new', canPause: true, canTurnOff: true });
+  const [checked] = await b.replyTo(await b.request(me.id, { op: 'hermes-control', roomId, identityId: identity.id, action: 'check' }));
+  expect(checked).toMatchObject({ ok: true, action: 'check', mention: { status: 'handled', lastExitCode: 0 } });
+  expect(JSON.stringify(checked)).not.toContain(home);
+
+  // Remote pause and off work cleanly.
+  const [paused] = await b.replyTo(await b.request(me.id, { op: 'hermes-control', roomId, identityId: identity.id, action: 'pause' }));
+  expect(paused.agent.state).toBe('paused');
+  const [off] = await b.replyTo(await b.request(me.id, { op: 'hermes-control', roomId, identityId: identity.id, action: 'off' }));
+  expect(off.agent.state).toBe('off');
+
+  // Remote existing-session bind rejects unknown sessions and routes valid ones through Approvals.
+  expect((await b.replyTo(await b.request(me.id, { op: 'hermes-bind', roomId, identityId: identity.id, mode: 'existing', sessionId: 'no-such-session' })))[0])
+    .toMatchObject({ ok: false, code: 'unknown-session' });
+  const [bindExistingRes] = await b.replyTo(await b.request(me.id, { op: 'hermes-bind', roomId, identityId: identity.id, mode: 'existing', sessionId: hermesSessionId }));
+  expect(bindExistingRes).toMatchObject({ ok: true, approval: 'pending', mode: 'existing', state: 'awaiting-approval' });
+  expect(readApprovals(home)).toMatchObject([{ kind: 'bind-existing', session: hermesSessionId }]);
+});

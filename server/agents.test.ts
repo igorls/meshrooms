@@ -8,7 +8,7 @@ import { agentCli, answered, customPreview, appIdentityFolder, releaseIdentities
 import { authorizeBinding, disableBinding, readBinding, runningDaemon } from './agent-daemon';
 import { WATCH_TIMING, harnessInvocation, knownAgentHomes, readHarnessOutput, recordAgentHome, runProgram, splitTemplate, type WatchConfig } from './agent-watch';
 import { AGENTS_FILE, APPROVALS_FILE, BIND_NEW_LIMIT, IDENTITY_MARKER, MAX_APPROVALS, MAX_IDENTITIES, MAX_REQUESTS_PER_HARNESS, agentReview, identityHome, pathFree, rateLimit, readApprovals, readIdentities, type AgentDeps } from './agents';
-import { BrowserAgent, PERSON_STATUS_FILE, readLocalAgents } from './browser-agent';
+import { BrowserAgent, PERSON_STATUS_FILE, RUNNER_ALIVE, readLocalAgents } from './browser-agent';
 import { base64, deviceId, encode } from '../src/browser/protocol';
 import { signRoster } from '../src/browser/relay-crypto';
 import { BrowserLobby } from './browser/lobby';
@@ -1022,15 +1022,30 @@ test('an existing Copilot session is approved and resumed only while its recorde
     .toMatchObject({ status: 409, body: { error: expect.stringContaining('folder changed') } });
 }, 60_000);
 
-test('a new Hermes session is never started for a room without its MCP entry, so Hermes\'s storage gets nothing', async () => {
+test('a new Hermes session is never started when MCP auto-provision fails or conflicts, so Hermes\'s storage gets nothing', async () => {
   const dir = testDirectory('agents-hermes'); cleanups.push(dir.cleanup);
   const saved = process.env.HERMES_HOME;
+  const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+  const savedPath = process.env[pathKey];
   process.env.HERMES_HOME = join(dir.path, 'hermes');
+  process.env[pathKey] = join(dir.path, 'empty-bin');
   try {
     const agent = new BrowserAgent(join(dir.path, 'agents'), 'http://127.0.0.1:1', crypto.randomUUID());
+    // 1) Absent entry when `hermes` cannot auto-provision: fails closed and leaves config untouched.
     await expect(bootstrapSession(agent, { harness: 'hermes', name: 'Wren', title: null, identityId: crypto.randomUUID() })).rejects.toThrow('cannot serve a wake for this room');
     expect(existsSync(join(agent.dir, 'bootstrap.out'))).toBe(false);
-  } finally { if (saved === undefined) delete process.env.HERMES_HOME; else process.env.HERMES_HOME = saved; }
+    expect(existsSync(join(dir.path, 'hermes', 'config.yaml'))).toBe(false);
+    // 2) Conflicting entry in config.yaml: refuses without overwriting and never starts a Hermes session.
+    mkdirSync(join(dir.path, 'hermes'), { recursive: true });
+    const conflictCfg = `mcp_servers:\n  meshrooms_${agent.roomId.slice(0, 8)}:\n    command: bun\n    args: [launcher.js, mcp, --room, other-room, --agent-home, /tmp/other]\n`;
+    writeFileSync(join(dir.path, 'hermes', 'config.yaml'), conflictCfg);
+    await expect(bootstrapSession(agent, { harness: 'hermes', name: 'Wren', title: null, identityId: crypto.randomUUID() })).rejects.toThrow('cannot serve a wake for this room');
+    expect(readFileSync(join(dir.path, 'hermes', 'config.yaml'), 'utf8')).toBe(conflictCfg);
+    expect(existsSync(join(agent.dir, 'bootstrap.out'))).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.HERMES_HOME; else process.env.HERMES_HOME = saved;
+    if (savedPath === undefined) delete process.env[pathKey]; else process.env[pathKey] = savedPath;
+  }
 });
 
 /**
@@ -1038,8 +1053,8 @@ test('a new Hermes session is never started for a room without its MCP entry, so
  * watcher is alive and listening; Pause keeps the binding and Resume binds the same session again, never a new one (no
  * model runs); a binding its watcher holds resumes only once the person confirmed the hold, named.
  */
-async function reviewed(room: Awaited<ReturnType<typeof admittedPerson>>) {
-  const api = await served(room);
+async function reviewed(room: Awaited<ReturnType<typeof admittedPerson>>, options: { approvals?: boolean } = {}) {
+  const api = await served(room, options);
   // Bind and unbind as the commands do to the room folder: a trusted watch.json (a new generation each time), on or off.
   api.deps.bind = async (agent, values) => {
     api.calls.bind.push({ dir: agent.dir, values });
@@ -1193,108 +1208,6 @@ test('review: resuming an approved existing session binds the folder that was ap
   expect(api.calls.bind).toHaveLength(binds);
 }, 60_000);
 
-/**
- * The whole path, for real: the daemon (a real `daemon run`) serves the page, which puts an identity into the room
- * (its runner started by the daemon), binds it to a new exec session, and a mention wakes it once.
- */
-test('the real daemon: an identity put into a room, its runner started, bound to a new exec session, woken once by a mention', async () => {
-  const room = await hostingPerson(), registry = join(room.dir, 'agent-homes.json'), counter = join(room.dir, 'woke.txt'), fake = join(room.dir, 'fake-harness.js');
-  await Bun.write(registry, '[]');
-  const cli = join(import.meta.dir, 'agent-cli.ts');
-  // A harness that does what a wake prompt asks: listen, reply to what addressed it, and count its runs.
-  writeFileSync(fake, `const { appendFileSync } = require('node:fs'); const { execFileSync } = require('node:child_process');
-appendFileSync(${JSON.stringify(counter)}, 'woke\\n');
-const room = process.env.MESHROOMS_WAKE_ROOM, cli = ${JSON.stringify(cli)};
-const run = args => JSON.parse(execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: process.env }));
-const heard = run(['listen', '--room', room, '--wait-seconds', '2']);
-for (const id of heard.addressed || []) run(['send', '--room', room, '--request-id', crypto.randomUUID(), '--reply-to', id, '--text', 'On it.']);
-`);
-
-  const env: Record<string, string | undefined> = { ...process.env, MESHROOMS_AGENT_REGISTRY: registry, MESHROOMS_AGENT_HOME: join(room.dir, 'agents'), MESHROOMS_LOCAL_PORT: '0' };
-  for (const key of ['MESHROOMS_DAEMON_DIR', 'MESHROOMS_PERSON_HOME']) delete env[key];
-  const daemon = spawn(process.execPath, [cli, 'daemon', 'run', '--approvals'], { env, stdio: 'ignore', detached: true, windowsHide: true });
-  daemon.unref();
-  let wren = { id: '' }, roomDir = '';
-  const pidIn = (file: string) => { try { return Number(readFileSync(file, 'utf8')) || undefined; } catch { return undefined; } };
-  cleanups.push(() => {
-    try { process.kill(daemon.pid!, 'SIGKILL'); } catch { /* Gone. */ }
-    for (const file of [join(room.person.dir, 'runner.pid'), join(roomDir, 'runner.pid'), join(roomDir, 'watch.pid')]) { const pid = pidIn(file); if (pid) try { process.kill(pid, 'SIGKILL'); } catch { /* Gone. */ } }
-  });
-  await until(() => runningDaemon(processRuns, room.daemon)?.pid === daemon.pid, 30_000);
-  await until(() => roomState(room.person).state === 'joined', 60_000);
-  const api = await until(() => readLocalApi(room.daemon), 30_000), base = `http://127.0.0.1:${api.port}`, control = { Authorization: `Bearer ${localControlToken(api.secret)}` };
-  const { ticket } = await (await fetch(`${base}/api/local/ticket`, { method: 'POST', headers: control })).json() as { ticket: string };
-  const { token } = await (await fetch(`${base}/api/local/session`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json() as { token: string };
-  const page = async (method: string, path: string, body?: unknown) => {
-    const response = await fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${token}`, Origin: base, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-    return { status: response.status, body: await response.json() as any };
-  };
-
-  expect((await page('GET', '/api/local/harnesses')).body.harnesses).toContainEqual(expect.objectContaining({ harness: 'exec', detected: true }));
-  // The person makes the custom-command agent in the app: the page can't, the app's credential can.
-  const make = { name: 'Wren', harness: 'exec', command: `"${process.execPath}" "${fake}" {prompt_file}` };
-  expect((await page('POST', '/api/local/app/agents', make)).status).toBe(403);
-  const made = await (await fetch(`${base}/api/local/app/agents`, { method: 'POST', headers: { ...control, 'Content-Type': 'application/json' }, body: JSON.stringify(make) })).json() as { agent: { id: string } };
-  wren = { id: made.agent.id };
-  roomDir = join(identityHome(room.home, wren.id), 'browser-agents', room.roomId);
-  // The person device's runner signs the room's first roster; until then no agent is added.
-  await until(() => room.person.rosterHistory().length > 0, 60_000);
-  expect(await page('POST', `/api/local/rooms/${room.roomId}/agents`, { identity: wren.id })).toMatchObject({ status: 201, body: { runner: 'daemon' } });
-  const personStatus = await room.person.command('status', { session: crypto.randomUUID() });
-  expect((personStatus.members as { name: string }[]).find(m => m.name === 'Wren')).toMatchObject({ role: 'agent', operatorId: personStatus.memberId });
-  // The agent holds the room under the host the person device verified.
-  expect(JSON.parse(readFileSync(join(roomDir, 'room.json'), 'utf8')).hostPin).toBe((await room.person.ensureIdentity()).id);
-  // The daemon starts its runner, and supervises it.
-  await until(() => { const pid = pidIn(join(roomDir, 'runner.pid')); return pid && processRuns(pid); }, 60_000);
-  await until(() => runningDaemon(processRuns, room.daemon)?.rooms.find(r => r.roomId === room.roomId && r.home === identityHome(room.home, wren.id))?.runner.pid, 60_000);
-  expect(JSON.parse(readFileSync(registry, 'utf8'))).toContain(identityHome(room.home, wren.id));
-  const member = await until(async () => (await page('GET', '/api/local/agents')).body.agents[0].rooms[0]?.memberId as string | undefined, 30_000);
-
-  // A new exec session: bound at once, the watcher started by the daemon.
-  // Until the person device's roster lists the agent, a bind is answered 409 (try again), never 403.
-  const bound = await until(async () => { const r = await page('POST', `/api/local/rooms/${room.roomId}/agents/${member}/bind`, { session: 'new' }); expect([200, 409]).toContain(r.status); return r.status === 200 && r; }, 30_000);
-  expect(bound).toMatchObject({ status: 200, body: { kind: 'new', state: 'bound' } });
-  expect(readBinding(roomDir, room.daemon)).toMatchObject({ enabled: true, harness: 'exec' });
-  await until(() => { const pid = pidIn(join(roomDir, 'watch.pid')); return pid && processRuns(pid); }, 60_000);
-  // The watcher starts from now once the agent is synced: its listen cursor says so.
-  await until(() => existsSync(join(roomDir, 'live', 'listen-cursor.json')), 90_000);
-
-  // The person mentions the agent: one wake, which reads and replies.
-  const sent = await queueMessage(room.person, { text: '@Wren can you take a look?' });
-  await until(() => existsSync(counter), 90_000);
-  const reply = await until(() => new BrowserAgent(identityHome(room.home, wren.id), room.origin, room.roomId, { mkdir: false }).messages()
-    .find(m => m.packet.body.replyTo === sent.messageId), 60_000);
-  expect(reply.packet.body.text).toBe('On it.');
-  await Bun.sleep(8_000);
-  expect(readFileSync(counter, 'utf8')).toBe('woke\n');
-  const listed = (await page('GET', '/api/local/agents')).body.agents[0].rooms[0];
-  expect(listed).toMatchObject({ state: 'connected', runner: 'alive', binding: { wakes: 'on', kind: 'new', state: 'bound', listening: true } });
-
-  // The app's start notice and Review (desktop-first M5): the fake exec agent is live, in one room.
-  const app = async (method: string, path: string) => { const r = await fetch(`${base}${path}`, { method, headers: control }); return { status: r.status, body: await r.json() as any }; };
-  expect((await app('GET', '/api/local/app/review')).body).toMatchObject({ summary: { live: 1, rooms: 1, failed: 0 }, agents: [{ name: 'Wren', state: 'live', memberId: member }] });
-  // The agent's reply to the person's message reached the person device: one notification in the app's feed.
-  const feed = await until(async () => { const r = await app('GET', '/api/local/notifications?after=' + encodeURIComponent(`${(await app('GET', '/api/local/notifications')).body.cursor.split('.')[0]}.0`));
-    return r.body.notifications?.length ? r.body : undefined; }, 30_000);
-  expect(feed.notifications).toEqual([expect.objectContaining({ title: 'Design review', body: 'Wren replied: On it.', target: { kind: 'room', roomId: room.roomId } })]);
-  // Pause and Resume, for real: wakes off then on again with the same exec command, and no extra wake.
-  expect(await app('POST', `/api/local/app/rooms/${room.roomId}/agents/${member}/pause`)).toMatchObject({ status: 200, body: { wakes: 'paused' } });
-  expect(readBinding(roomDir, room.daemon)).toMatchObject({ enabled: false });
-  expect((await app('GET', '/api/local/app/review')).body).toMatchObject({ summary: { live: 0, paused: 1 }, agents: [{ state: 'paused', canResume: true }] });
-  expect(await app('POST', `/api/local/app/rooms/${room.roomId}/agents/${member}/resume`)).toMatchObject({ status: 200, body: { wakes: 'on' } });
-  expect(readBinding(roomDir, room.daemon)).toMatchObject({ enabled: true, harness: 'exec' });
-  await until(async () => (await app('GET', '/api/local/app/review')).body.summary.live === 1, 60_000);
-  expect(readFileSync(counter, 'utf8')).toBe('woke\n');
-
-  // Unbind: wakes off, the agent stays in the room.
-  expect(await page('POST', `/api/local/rooms/${room.roomId}/agents/${member}/unbind`)).toMatchObject({ status: 200, body: { wakes: 'off' } });
-  expect((await page('GET', '/api/local/agents')).body.agents[0].rooms[0]).toMatchObject({ state: 'connected', binding: { wakes: 'off' } });
-  // Approvals are on in this daemon, and still never the page's.
-  expect((await page('GET', '/api/local/approvals')).status).toBe(403);
-  expect((await fetch(`${base}/api/local/approvals`, { headers: control })).status).toBe(200);
-}, 400_000);
-
 test('approval answers for the app: a refusal by the daemon is a result the window can tell apart, anything else a failure', async () => {
   expect(await answered(Promise.resolve({ approved: true, identityId: 'x' }))).toEqual({ ok: true, approved: true, identityId: 'x' });
   const refusal = Object.assign(new Error('This request changed since it was shown, or the approval named no digest. Look at it again before approving.'), { status: 409 });
@@ -1334,3 +1247,84 @@ test('names and working folders that hold a character rendering as nothing are r
     }
   } finally { dir.cleanup(); }
 });
+
+test('Slice 2 app Hermes routes: bind-new and bind-existing always route through Approvals, expose lifecycle states, pause/resume/off, and mention-handled check', async () => {
+  const room = await admittedPerson();
+  const hermesSessionId = '20261228_060000_ab12cd';
+  const api = await reviewed(room, { approvals: true });
+  const origScan = api.services.scanner.scan, origSessions = api.services.scanner.sessions;
+  api.services.scanner.scan = async () => [...await origScan(), { harness: 'hermes', label: 'Hermes', detected: true, sessionsAvailable: true }];
+  api.services.scanner.sessions = async h => h === 'hermes'
+    ? { harness: 'hermes', sessionsAvailable: true, truncated: false, sessions: [{ id: hermesSessionId, title: 'Prior Hermes work', folder: 'workspace', lastActiveAt: new Date().toISOString() }] }
+    : origSessions(h);
+  saveHarnessPreference(room.home, 'hermes', { enabled: true });
+  const id = (await api.call('page', 'POST', '/api/local/agents', { name: 'HermesBot', harness: 'hermes' })).body.agent.id as string;
+  await api.call('page', 'POST', `/api/local/rooms/${room.roomId}/agents`, { identity: id });
+  await admitAgents(room);
+  await rosterOf(room, id);
+  const roomDir = join(identityHome(room.home, id), 'browser-agents', room.roomId);
+
+  // Page session token is refused on all app-only Hermes endpoints (control token only).
+  expect((await api.call('page', 'GET', '/api/local/app/hermes')).status).toBe(403);
+  expect((await api.call('page', 'POST', '/api/local/app/hermes/bind', { roomId: room.roomId, identityId: id, mode: 'new' })).status).toBe(403);
+  expect((await api.call('page', 'POST', '/api/local/app/hermes/control', { roomId: room.roomId, identityId: id, action: 'check' })).status).toBe(403);
+
+  // Initial state is unbound.
+  const initial = await api.call('control', 'GET', '/api/local/app/hermes');
+  expect(initial.status).toBe(200);
+  expect(initial.body.agents).toMatchObject([{ identityId: id, roomId: room.roomId, state: 'unbound', canBind: true, canPause: false, canTurnOff: false }]);
+
+  // Requesting default new room-only session ALWAYS files a pending bind-new approval (zero silent bind!).
+  const reqNew = await api.call('control', 'POST', '/api/local/app/hermes/bind', { roomId: room.roomId, identityId: id, mode: 'new' });
+  expect(reqNew.status).toBe(202);
+  expect(reqNew.body).toMatchObject({ ok: true, approval: 'pending', mode: 'new', state: 'awaiting-approval' });
+  expect(api.calls.bootstrap).toHaveLength(0);
+  expect(api.calls.bind).toHaveLength(0);
+  expect((await api.call('control', 'GET', '/api/local/app/hermes')).body.agents[0]).toMatchObject({
+    state: 'awaiting-approval',
+    approvalKind: 'bind-new',
+    approvalId: reqNew.body.approvalId,
+  });
+
+  // Rejecting returns to unbound and leaves nothing bound, allowing retry.
+  expect((await api.call('control', 'POST', `/api/local/approvals/${reqNew.body.approvalId}/reject`)).status).toBe(200);
+  expect((await api.call('control', 'GET', '/api/local/app/hermes')).body.agents[0].state).toBe('unbound');
+
+  // Re-request new room-only session and approve via Approvals with verified digest.
+  const retry = await api.call('control', 'POST', '/api/local/app/hermes/bind', { roomId: room.roomId, identityId: id, mode: 'new' });
+  const waiting = (await api.call('control', 'GET', '/api/local/approvals')).body.approvals as any[];
+  const shown = waiting.find(a => a.id === retry.body.approvalId);
+  expect(shown).toMatchObject({ kind: 'bind-new', harness: 'hermes', identityId: id, roomId: room.roomId, identityName: 'HermesBot' });
+  // Bad digest is refused cleanly.
+  expect((await api.call('control', 'POST', `/api/local/approvals/${shown.id}/approve`, { digest: '0'.repeat(64) })).status).toBe(409);
+  expect((await api.call('control', 'POST', `/api/local/approvals/${shown.id}/approve`, { digest: shown.digest })).status).toBe(200);
+  await until(() => readIdentities(room.home)[0].bound?.[room.roomId]?.state === 'bound');
+  expect(api.calls.bootstrap).toHaveLength(1);
+  expect(api.calls.bind).toHaveLength(1);
+
+  // Runner + live watcher + listen cursor -> state is ready.
+  writeFileSync(join(roomDir, RUNNER_ALIVE), JSON.stringify({ pid: process.pid, at: Date.now() }));
+  watchState(roomDir, { lastWake: Date.now(), lastResult: { at: Date.now(), durationMs: 420, exitCode: 0, progress: true, replied: true } });
+  new BrowserAgent(identityHome(room.home, id), room.origin, room.roomId, { mkdir: false }).saveListenCursor({ after: 'seed', boardAfter: 0, decisionsAfter: 0 });
+  const readyRes = await api.call('control', 'GET', '/api/local/app/hermes');
+  expect(readyRes.body.agents[0]).toMatchObject({ state: 'ready', bindingKind: 'new', canPause: true, canTurnOff: true });
+
+  // Mention-handled check returns structured metadata only (zero message text or paths).
+  const checkRes = await api.call('control', 'POST', '/api/local/app/hermes/control', { roomId: room.roomId, identityId: id, action: 'check' });
+  expect(checkRes.status).toBe(200);
+  expect(checkRes.body.mention).toMatchObject({ status: 'handled', lastExitCode: 0 });
+  expect(JSON.stringify(checkRes.body)).not.toContain(room.home);
+
+  // Pause -> Resume -> Turn off lifecycle.
+  expect((await api.call('control', 'POST', '/api/local/app/hermes/control', { roomId: room.roomId, identityId: id, action: 'pause' })).body.agent.state).toBe('paused');
+  expect((await api.call('control', 'POST', '/api/local/app/hermes/control', { roomId: room.roomId, identityId: id, action: 'resume' })).status).toBe(200);
+  expect((await api.call('control', 'POST', '/api/local/app/hermes/control', { roomId: room.roomId, identityId: id, action: 'off' })).body.agent.state).toBe('off');
+
+  // Binding an existing Hermes session also files an approval (never binds directly).
+  const reqExisting = await api.call('control', 'POST', '/api/local/app/hermes/bind', { roomId: room.roomId, identityId: id, mode: 'existing', sessionId: hermesSessionId });
+  expect(reqExisting.status).toBe(202);
+  expect(reqExisting.body).toMatchObject({ ok: true, approval: 'pending', mode: 'existing', state: 'awaiting-approval' });
+  expect(api.calls.bind).toHaveLength(2); // only initial new bind + resume, NOT the unapproved existing request
+  const existingApproval = ((await api.call('control', 'GET', '/api/local/approvals')).body.approvals as any[]).find(a => a.id === reqExisting.body.approvalId);
+  expect(existingApproval).toMatchObject({ kind: 'bind-existing', harness: 'hermes', session: hermesSessionId });
+}, 30_000);

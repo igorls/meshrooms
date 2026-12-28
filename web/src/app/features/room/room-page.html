@@ -15,7 +15,7 @@
   [upgradeRequired]="upgradeRequired()"
   [signInRequired]="signInRequired()"
   [activeAgents]="railAgents()"
-  [inboxRail]="roomStore.admitted() ? inboxRail : null"
+  [inboxRail]="roomStore.admitted() || !ready() ? inboxRail : null"
   [roomRail]="roomStore.admitted() ? roomRail : null"
   (dismissError)="clearError()"
   (dismissNotice)="clearNotice()"
@@ -118,6 +118,7 @@
       (inviteRequested)="openInvite($event)"
       (connectPhoneRequested)="openConnectPhone()"
       (meshRequested)="openMesh()"
+      [findOpen]="findOpen()"
       (findRequested)="mapOpen.set({room: id(), open: false}); findTick.set(findTick() + 1)"
       (addToApp)="addToApp()"
       (desktopApp)="openDesktopApp()"
@@ -260,7 +261,9 @@
             [roomId]="id()"
             [jumpLatestTick]="jumpLatestTick()"
             [findTrigger]="roomHeader.findButton()?.nativeElement"
+            [findAnchor]="roomHeader.findAnchor()"
             [findTick]="findTick()"
+            (findOpenChange)="findOpen.set($event)"
             [jumpToKeyRequest]="jumpToKeyRequest()"
             (replyRequested)="onReplyRequested($event)"
             (openTaskRequested)="openTask($event)"
@@ -458,10 +461,12 @@
   }
 </mr-rooms-shell>
 
-<!-- The open room's own part of the rail: its topics, under its row. -->
+<!-- Keep the Inbox slot while the new room opens, without exposing its actions before admission. -->
 <ng-template #inboxRail>
-  <mr-inbox surface="workspace" [roomId]="id()" [roomTitle]="displayTitle()"
-    [active]="inboxOpen()" (workspaceRequested)="toggleInbox()" />
+  @if (roomStore.admitted()) {
+    <mr-inbox surface="workspace" [roomId]="id()" [roomTitle]="displayTitle()"
+      [active]="inboxOpen()" (workspaceRequested)="toggleInbox()" />
+  }
 </ng-template>
 <ng-template #roomRail>
   @defer (on immediate) {

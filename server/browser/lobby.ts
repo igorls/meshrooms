@@ -2,11 +2,12 @@ import type { Database } from 'bun:sqlite';
 import { AGENT_LOOP_GUARD_PRESETS, CLAIM_TTL_MS, DEFAULT_AGENT_LOOP_GUARD, FLOORS, NEW_ROOM_FLOOR, type AgentLoopGuardPreset, type Claim, type Floor } from '../../src/collab';
 import { sniff } from '../attachments';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, MAX_HANDOFFS, type AgentHandoff, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer, ROSTER_CHAIN_MAX_BYTES, ROSTER_CHAIN_MAX_STEPS, type RosterChainAnswer, type RosterChainStep, UPGRADE_REQUIRED } from '../../src/browser/protocol';
+import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, MAX_HANDOFFS, type AgentHandoff, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type OrgCertAttestation, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer, ROSTER_CHAIN_MAX_BYTES, ROSTER_CHAIN_MAX_STEPS, type RosterChainAnswer, type RosterChainStep, UPGRADE_REQUIRED } from '../../src/browser/protocol';
+import type { OrgTrustVerifier } from './meshguard-org';
 import { curatorSettingOf, isAgentRole, isStrictUuid, ROLE_LEASE_TTL_MS, validCuratorSetting, type AgentRole, type RoleLease, type RoleOptIn } from '../../src/browser/roles';
 import { isVersion } from '../../src/browser/versions';
 import { canonicalJson, importEncPublicKey, verifyEncBinding, type DeviceCapability, type MemberAdk, type RosterEntry } from '../../src/browser/relay-crypto';
-import { verifyDelegatedRosterEntry, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from '../../src/browser/roster-crypto';
+import { canDeviceFailoverHost, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from '../../src/browser/roster-crypto';
 import { OFFER_LOOKUP, OFFER_MAX_ROOMS, OFFER_TTL_MS, PAIRING_PROOF, PAIRING_SECRET, pairingMessage, APP_DEVICE_LABEL, OFFER_VERSION } from '../../src/browser/pairing';
 import { JOIN_PROOF } from '../../src/browser/join-proof';
 import { DEVICE_CODE_LOOKUP, DEVICE_CODE_PROOF, DEVICE_CODE_SALT, MAX_CODE_REQUESTS } from '../../src/browser/device-code';
@@ -56,6 +57,13 @@ const AVATAR_BYTES = 16 * 1024, AVATAR_SIDE = 256, AVATAR_TYPES = ['image/png', 
 /** `code` is a stable machine-readable reason for errors clients act on (a closed room, an invite problem). */
 export class LobbyError extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } }
 function fail(status: number, message: string, code?: string): never { throw new LobbyError(status, message, code); }
+/** Parses optional `hostFailover` capability flag on registration/profile commands (implicitly enabled for protocol >= 3). */
+function parseHostFailover(payload: Record<string, unknown>, declared?: number): true | undefined {
+  if (payload.hostFailover !== undefined && typeof payload.hostFailover !== 'boolean') {
+    fail(400, 'Invalid host failover capability.');
+  }
+  return payload.hostFailover === true || (declared !== undefined && declared >= 3) ? true : undefined;
+}
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v);
 function label(v: unknown, max = 80): string {
   if (typeof v !== 'string') return fail(400, 'Enter a valid name.');
@@ -103,7 +111,9 @@ const settingsOf = (room: Room): RoomSettings => ({ ...DEFAULT_ROOM_SETTINGS, ..
 export type LobbyOptions = { origin: string; /** Agents one person may operate in one room (default AGENTS_PER_OPERATOR). */ agentsPerOperator?: number; /** Other origins of this service, accepted like `origin`. */ aliases?: string[]; now?: () => number; stunUrls?: string[]; turnUrls?: string[]; turnSecret?: string;
   /** Seconds a TURN credential works for new allocations (default TURN_TTL_DEFAULT; TURN_TTL_MIN to TURN_TTL_MAX). */ turnTtlSeconds?: number;
   relayUrl?: string; /** Advertise and accept the E2E relay (relay URL, host-signed rosters, device encryption keys). Default true here; the coordinator process passes its `MESHROOMS_RELAY_ENABLED` flag, which defaults to off. */ relayEnabled?: boolean; maxRooms?: number; /** Rooms one person (or unlinked device) may host at once (default 8). */ maxHostedRooms?: number; invites?: 'required' | 'off'; idleDays?: number; maxSignalChars?: number; minProtocolVersion?: number;
-  /** Rolling per-room cap on Layer 2 metadata audit log entries (default `MAX_ROOM_AUDIT_ENTRIES = 10_000`). */ maxAuditEntriesPerRoom?: number };
+  /** Rolling per-room cap on Layer 2 metadata audit log entries (default `MAX_ROOM_AUDIT_ENTRIES = 10_000`). */ maxAuditEntriesPerRoom?: number;
+  /** Optional MeshGuard org-trust verifier (`MESHROOMS_TRUSTED_ORG_PUBKEYS`). */ orgTrust?: OrgTrustVerifier;
+  /** Opt-in self-hosted org-cert room creation & join-request attestation (`MESHROOMS_ORG_CERT_ADMISSION=1`, default off). */ orgCertAdmission?: boolean };
 /**
  * Connection offers wait in memory for up to 30 seconds. One queue holds at most 32 of 16,000 characters, but there
  * is a queue per device of every room: 256 full rooms could queue about 2 GB, far past the service's memory limit.
@@ -221,6 +231,7 @@ export class BrowserLobby {
    */
   useBilling(billing: RoomBilling) { this.billing = billing; }
   get inviteRequired() { return this.options.invites === 'required'; }
+  get orgCertAdmission() { return !!this.options.orgCertAdmission && !!this.options.orgTrust; }
   get minProtocolVersion() { return this.options.minProtocolVersion ?? MIN_PROTOCOL_VERSION; }
   get relayEnabled() { return this.options.relayEnabled !== false; }
   get agentsPerOperator() { return this.options.agentsPerOperator ?? AGENTS_PER_OPERATOR; }
@@ -398,7 +409,7 @@ export class BrowserLobby {
    * signed by the member's registered Account Delegation Key in the host-signed roster.
    */
   async admitAccountRooms(
-    device: { id: string; publicKey: string; label?: string; enc?: string; encVersion?: number; encSig?: string; cap?: unknown },
+    device: { id: string; publicKey: string; label?: string; enc?: string; encVersion?: number; encSig?: string; cap?: unknown; hostFailover?: true },
     memberships: readonly { roomId: string; memberId: string }[],
   ): Promise<{ roomId: string; memberId: string; title: string; alreadyInRoom?: boolean; roster?: SignedRoster | null }[]> {
     const results: { roomId: string; memberId: string; title: string; alreadyInRoom?: boolean; roster?: SignedRoster | null }[] = [];
@@ -429,10 +440,16 @@ export class BrowserLobby {
         const existing = room.devices.find(d => d.id === device.id);
         if (existing) {
           if (existing.memberId !== memberId) return null;
+          let updated = false;
           if (prevalidatedEnc && (!existing.encVersion || prevalidatedEnc.encVersion >= existing.encVersion)) {
             Object.assign(existing, prevalidatedEnc);
-            saveRoom(this.db, room, false);
+            updated = true;
           }
+          if (device.hostFailover === true && !existing.hostFailover) {
+            existing.hostFailover = true;
+            updated = true;
+          }
+          if (updated) saveRoom(this.db, room, false);
           return { roomId, memberId, title: room.title, alreadyInRoom: true as const, roster: getRoomRoster<SignedRoster>(this.db, roomId) };
         }
         if (room.devices.length >= MAX_ROOM_DEVICES) return null;
@@ -444,6 +461,7 @@ export class BrowserLobby {
           memberId,
           admittedAt: at,
           ...prevalidatedEnc,
+          ...(device.hostFailover === true ? { hostFailover: true as const } : {}),
         });
         deleteRetiredDevice(this.db, roomId, device.id);
         saveRoom(this.db, room, true);
@@ -870,6 +888,34 @@ export class BrowserLobby {
       viewer: { isHost: actor.memberId === room.ownerId, memberId: actor.memberId },
     });
   }
+  private verifyOrgAdmissionProof(
+    c: SignedCommand['command'],
+    action: 'create' | 'request',
+    id: string,
+  ): OrgCertAttestation {
+    const verdict = this.options.orgTrust!.verifyAdmissionProof(c.payload.orgProof, {
+      origin: c.origin,
+      action,
+      roomId: c.roomId,
+      deviceId: id,
+      nowMs: this.now(),
+    });
+    if (verdict.ok) return verdict.attestation;
+    switch (verdict.reason) {
+      case 'untrusted-org':
+        fail(403, 'This organization certificate is not trusted by this server.', 'org-cert-untrusted');
+      case 'expired':
+      case 'stale-timestamp':
+        fail(403, 'This organization certificate or proof has expired.', 'org-cert-expired');
+      case 'revoked':
+      case 'issuer-revoked':
+        fail(403, 'This organization certificate has been revoked.', 'org-cert-revoked');
+      case 'revocations-unavailable':
+        fail(503, 'Organization certificate revocation status is unavailable.', 'org-cert-revocations-unavailable');
+      default:
+        fail(403, 'This organization certificate proof is invalid.', 'org-cert-invalid');
+    }
+  }
   /** `declared`: the protocol version the command's sender declared (http.ts), kept with a request it files. */
   async execute(input: SignedCommand, address?: string, admit?: () => void, declared?: number): Promise<RoomStatus | RoomAuditListResult | RosterChainAnswer | ({ roomId: string; token?: string } & CommandAnswer)> {
     const c = input?.command;
@@ -880,11 +926,29 @@ export class BrowserLobby {
     const id = await deviceId(input.publicKey);
     admit?.();
     // Read-only commands run outside any BEGIN IMMEDIATE write lock so routine status polls never block writers or each other.
-    if (c.action === 'creation-status') return { roomId: c.roomId, admitted: !this.inviteRequired || !!betaPerson(this.db, id) };
+    if (c.action === 'creation-status') {
+      let orgCert: OrgCertAttestation | undefined;
+      if (this.orgCertAdmission && c.payload.orgProof !== undefined) {
+        const verdict = this.options.orgTrust!.verifyAdmissionProof(c.payload.orgProof, {
+          origin: c.origin,
+          action: 'creation-status',
+          roomId: c.roomId,
+          deviceId: id,
+          nowMs: this.now(),
+        });
+        if (verdict.ok) orgCert = verdict.attestation;
+      }
+      return { roomId: c.roomId, admitted: !this.inviteRequired || !!betaPerson(this.db, id) || !!orgCert, ...(orgCert ? { orgCert } : {}) };
+    }
     if (c.action === 'status') return this.snapshot(this.load(c.roomId), id, c.payload, c.origin);
     if (c.action === 'audit-list') return this.auditList(c.roomId, id, c.payload);
     if (c.action === 'roster-chain') return this.rosterChain(c.roomId, id, c.payload);
     if (c.action === 'pair-offer' || c.action === 'pair-redeem' || c.action === 'pair-cancel') return this.pairOffer(c, id, address);
+    let prevalidatedOrgCert: OrgCertAttestation | undefined;
+    if (this.orgCertAdmission && (c.action === 'create' || c.action === 'request') && c.payload.orgProof !== undefined) {
+      if (c.action === 'request') this.load(c.roomId);
+      prevalidatedOrgCert = this.verifyOrgAdmissionProof(c, c.action, id);
+    }
     // A room's creation or an admission checks its owner's plan: a statement the service doesn't hold is fetched first.
     if (this.billing?.enforced && (c.action === 'create' || c.action === 'decide' || c.action === 'link')) await this.billing.prepare(c.action, c.roomId, id);
     // Async cryptographic validation of optional device `enc` keys or `roster-publish` runs before the synchronous IMMEDIATE transaction.
@@ -918,9 +982,31 @@ export class BrowserLobby {
       const room = this.load(c.roomId);
       if (!room.devices.some(d => d.id === id)) fail(403, 'Room admission is required.');
       const existing = getRoomRoster<SignedRoster>(this.db, c.roomId);
+      const incoming = c.payload.roster as SignedRoster | undefined;
       // A legacy roster (no head mark) is taken only while the stored one is legacy: once a marked one is stored, never again.
       const verdict = await verifyRoster(c.payload.roster, { roomId: c.roomId, previous: existing ?? undefined, legacy: true });
-      if (!verdict.ok) fail(400, `Invalid roster: ${verdict.reason}`);
+      if (!verdict.ok) {
+        // When a concurrent authorized co-host publishes a cryptographically valid candidate built on an already-superseded
+        // version, return 409 stale-roster so it catches up and converges cleanly (forged/corrupt payloads, duplicate replays,
+        // self-equivocation, and unauthorized callers still fail with 400).
+        if (
+          existing
+          && incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+          && incoming.body && typeof incoming.body === 'object' && !Array.isArray(incoming.body)
+          && incoming.body.room === c.roomId
+          && typeof incoming.body.version === 'number' && Number.isSafeInteger(incoming.body.version)
+          && incoming.body.version >= 1 && incoming.body.version <= existing.body.version
+          && typeof incoming.signature === 'string' && incoming.signature.length === 88
+          && incoming.signature !== existing.signature
+          && typeof incoming.body.host === 'string' && incoming.body.host === id
+          && existing.body.host !== id
+          && Boolean(canDeviceFailoverHost(existing.body, id))
+        ) {
+          const standalone = await verifyRoster(incoming, { roomId: c.roomId, legacy: true });
+          if (standalone.ok) fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+        }
+        fail(400, `Invalid roster: ${verdict.reason}`);
+      }
       prevalidatedRoster = { roster: c.payload.roster as SignedRoster, expectedPrevVersion: existing?.body.version ?? 0 };
     }
     let prevalidatedDelegation: { entry: RosterEntry; rosterVersion: number } | undefined;
@@ -950,7 +1036,7 @@ export class BrowserLobby {
     // After verification, all mutating read/modify/write work is synchronous in one IMMEDIATE transaction so an operator
     // command writing the same file in between can't invalidate what this one read.
     try {
-      const result = this.run(c, id, input, address, prevalidatedEnc, prevalidatedRoster, prevalidatedDelegation, declared, prevalidatedAdk);
+      const result = this.run(c, id, input, address, prevalidatedEnc, prevalidatedRoster, prevalidatedDelegation, declared, prevalidatedAdk, prevalidatedOrgCert);
       for (const [room, at] of this.pending) { this.active.set(room, at); this.liveRooms.add(room); }
       for (const room of this.pendingForget) this.forget(room);
       for (const { roomId, deviceIds } of this.pendingDropDevices) this.dropDevices(roomId, deviceIds);
@@ -981,6 +1067,7 @@ export class BrowserLobby {
     prevalidatedDelegation?: { entry: RosterEntry; rosterVersion: number },
     declared?: number,
     prevalidatedAdk?: MemberAdk,
+    prevalidatedOrgCert?: OrgCertAttestation,
   ): RoomStatus | ({ roomId: string; token?: string } & CommandAnswer) {
     return this.db.transaction(() => {
       const serialized = fingerprint(c);
@@ -1005,14 +1092,17 @@ export class BrowserLobby {
         const maxHosted = this.options.maxHostedRooms ?? 8;
         const limitLabel = maxHosted === 8 ? 'eight' : String(maxHosted);
         const person = betaPerson(this.db, id);
-        if (this.hostedCount(id, person) >= maxHosted) fail(429, person ? `You already host ${limitLabel} rooms.` : `This device already hosts ${limitLabel} rooms.`);
+        const orgOwnerPerson = prevalidatedOrgCert ? `org:${prevalidatedOrgCert.orgPubkey}:${prevalidatedOrgCert.nodePubkey}` : undefined;
+        const effectivePerson = person ?? orgOwnerPerson;
+        if (this.hostedCount(id, effectivePerson) >= maxHosted) fail(429, effectivePerson ? `You already host ${limitLabel} rooms.` : `This device already hosts ${limitLabel} rooms.`);
         const existing = this.db.query('SELECT id FROM rooms WHERE id=? UNION SELECT id FROM closed_rooms WHERE id=?').get(c.roomId, c.roomId);
         if (existing) fail(409, 'This room already exists.');
         const memberId = crypto.randomUUID();
         const createdAt = this.now();
+        const hostFailover = parseHostFailover(c.payload, declared);
         const room: Room = { id: c.roomId, title: label(c.payload.title), ownerId: memberId,
           members: [{ id: memberId, name: memberName(c.payload.name), joinedAt: createdAt }],
-          devices: [{ id, publicKey: input.publicKey, label: label(c.payload.label), memberId, admittedAt: createdAt, ...prevalidatedEnc }], requests: [],
+          devices: [{ id, publicKey: input.publicKey, label: label(c.payload.label), memberId, admittedAt: createdAt, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}) }], requests: [],
           settings: { guestAgentApproval: DEFAULT_ROOM_SETTINGS.guestAgentApproval, floor: NEW_ROOM_FLOOR } };
         // The account its creator's person is signed in with owns the room (the creator person is the device's own until
         // an invite admits it, under itself). Checked before an invite is used, so a refusal never spends one.
@@ -1021,11 +1111,19 @@ export class BrowserLobby {
         // Last, so nothing above can fail after a use was taken; the transaction rolls it back if anything below does.
         let ownerPerson = person;
         if (this.inviteRequired && !ownerPerson) {
-          const problem = consumeInvite(this.db, c.payload.invite, this.now());
-          if (problem) fail(problem === 'invite-required' || problem === 'invite-invalid' ? 403 : 410, inviteMessages[problem], problem);
-          this.admitCreator(id);
-          ownerPerson = betaPerson(this.db, id);
-          if (this.hostedCount(id, ownerPerson) >= maxHosted) fail(429, `You already host ${limitLabel} rooms.`);
+          if (prevalidatedOrgCert) {
+            // Self-hosted org-cert room creation bypasses the beta invite-code gate without recording a permanent
+            // beta_admissions row so revoking or expiring the org certificate takes effect immediately.
+            ownerPerson = orgOwnerPerson;
+          } else {
+            const problem = consumeInvite(this.db, c.payload.invite, this.now());
+            if (problem) fail(problem === 'invite-required' || problem === 'invite-invalid' ? 403 : 410, inviteMessages[problem], problem);
+            this.admitCreator(id);
+            ownerPerson = betaPerson(this.db, id);
+            if (this.hostedCount(id, ownerPerson) >= maxHosted) fail(429, `You already host ${limitLabel} rooms.`);
+          }
+        } else if (!ownerPerson && orgOwnerPerson) {
+          ownerPerson = orgOwnerPerson;
         }
         if (ownerPerson) room.ownerPerson = ownerPerson;
         saveRoom(this.db, room, true);
@@ -1040,6 +1138,7 @@ export class BrowserLobby {
             floor: effective.floor,
             guestAgentApproval: effective.guestAgentApproval,
             historyForNewcomers: effective.historyForNewcomers,
+            ...(prevalidatedOrgCert ? { orgCertAdmission: true } : {}),
           },
           cmdHash(),
           {},
@@ -1189,6 +1288,7 @@ export class BrowserLobby {
             if (current && (sameAsk || current.linkedMemberId)) {
               // The same device asking again may now prove its key (a newer app): the proof is kept with the request.
               if (!current.device.joinProof) Object.assign(current.device, joinProofOf(c.payload));
+              if (!current.orgCert && prevalidatedOrgCert) current.orgCert = prevalidatedOrgCert;
               break;
             }
             room.requests = room.requests.filter(r => r.device.id !== id && r.state === 'pending' && r.expiresAt > now);
@@ -1210,10 +1310,12 @@ export class BrowserLobby {
             // otherwise an outsider or removed member holding the room link could flood knocks to evict real room history
             // and inflate backups. Host/member decisions (`member.admit`, `member.decline`, `member.block`, `device.link`)
             // record the requester's targetDeviceId once acted upon.
+            const hostFailover = parseHostFailover(c.payload, declared);
             room.requests.push({ id: c.id, name, kind, state: 'pending', expiresAt: now + 600_000,
-              device: { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...joinProofOf(c.payload) },
+              device: { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...joinProofOf(c.payload) },
               ...(kind === 'companion' ? typeof pairing === 'string' ? { pairing, ...(phone === true ? { phone: true as const } : {}) }
                 : { lookup: lookup as string, codeProof: codeProof as string, codeSalt: codeSalt as string, codeAt: codeAt as number } : {}),
+              ...(prevalidatedOrgCert ? { orgCert: prevalidatedOrgCert } : {}),
               ...(declared !== undefined ? { protocol: declared } : {}) });
             break;
           }
@@ -1439,7 +1541,8 @@ export class BrowserLobby {
               if (!seat) fail(410, 'The agent this link replaces is no longer in the room. Ask for a new link.');
               room.invites = remainingInvites;
               room.requests = room.requests.filter(r => r.device.id !== id);
-              const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...joinProofOf(c.payload) };
+              const hostFailover = parseHostFailover(c.payload, declared);
+              const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...joinProofOf(c.payload) };
               const redeemedAt = this.now();
               if (revokedBefore || (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId)) {
                 // As for any guest's agent, the host decides whether this agent app comes in; the agent keeps its place
@@ -1461,7 +1564,8 @@ export class BrowserLobby {
             if (room.devices.length >= MAX_ROOM_DEVICES) fail(429, 'This room has reached its device limit.');
             room.invites = remainingInvites;
             room.requests = room.requests.filter(r => r.device.id !== id);
-            const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...joinProofOf(c.payload) };
+            const hostFailover = parseHostFailover(c.payload, declared);
+            const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...joinProofOf(c.payload) };
             if (revokedBefore || (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId)) {
               // The link was used, but the host decides whether a guest's agent enters (and whether a revoked device does).
               if (room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now()).length >= WAITING_PER_KIND) fail(429, 'The waiting room is full. Please try again later.');
@@ -1695,7 +1799,15 @@ export class BrowserLobby {
             const own = member.id === actor.memberId, operated = member.role === 'agent' && member.operatorId === actor.memberId;
             const { avatar: encoded } = c.payload;
             const runtimeFields = AGENT_RUNTIME_FIELDS.filter(field => c.payload[field] !== undefined), bridge = c.payload.bridge;
-            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc && !prevalidatedAdk && bridge === undefined) fail(400, 'Choose what to change.');
+            const rawHostFailover = c.payload.hostFailover;
+            if (rawHostFailover !== undefined && typeof rawHostFailover !== 'boolean') fail(400, 'Invalid host failover capability.');
+            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc && !prevalidatedAdk && bridge === undefined && rawHostFailover === undefined) fail(400, 'Choose what to change.');
+            if (rawHostFailover !== undefined) {
+              if (!own) fail(403, 'A device can only update its own capabilities.');
+              if (rawHostFailover) actor.hostFailover = true;
+              else delete actor.hostFailover;
+              devicesChanged = true;
+            }
             if (prevalidatedAdk) {
               if (!own || member.role === 'agent') fail(403, 'Only people can register their own Account Delegation Key.');
               room.memberAdks = [...(room.memberAdks ?? []).filter(a => a.memberId !== actor.memberId), prevalidatedAdk];
@@ -2076,7 +2188,7 @@ export class BrowserLobby {
             const { roster, expectedPrevVersion } = prevalidatedRoster;
             const current = getRoomRoster<SignedRoster>(this.db, room.id);
             if ((current?.body.version ?? 0) !== expectedPrevVersion) {
-              fail(409, 'A newer roster was already published. Refresh and try again.');
+              fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
             }
             // Genesis roster (v1) must be published by the host and name an active host device.
             // Subsequent versions are already cryptographically chained to the host via verifyRoster.
@@ -2118,7 +2230,7 @@ export class BrowserLobby {
             if (!prevalidatedDelegation) fail(400, 'Invalid certificate.');
             const { entry, rosterVersion } = prevalidatedDelegation;
             // Checked again in the transaction: the roster or the device may have changed since.
-            if ((getRoomRoster<SignedRoster>(this.db, room.id)?.body.version ?? 0) !== rosterVersion) fail(409, 'A newer roster was already published. Refresh and try again.');
+            if ((getRoomRoster<SignedRoster>(this.db, room.id)?.body.version ?? 0) !== rosterVersion) fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
             if (!room.devices.some(d => d.id === entry.id && d.publicKey === entry.sign && d.memberId === entry.memberId)) fail(409, 'That device is not in the room.');
             saveRoomDelegation(this.db, room.id, entry.id, entry, this.now());
             break;

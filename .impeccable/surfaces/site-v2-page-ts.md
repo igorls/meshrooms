@@ -5,7 +5,7 @@ primary_target: "site/v2/page.ts"
 related_targets: ["site/v2/styles.css","site/v2/main.js","site/v2/content.ts"]
 ---
 
-# Landing v2 (public English home at /)
+# Landing v2 (previous English home; replaced at / by site/v3 on 2026-12-17)
 
 Target: `site/v2/page.ts`, built to `.local/site-v2/` and served at `/v2/` by `bun site/v2/preview.ts`. Mode: Persuade.
 Ships at `/` via `bun run build:site` (website/index.html, styles.css, main.js). Portuguese `/pt/` is still the previous page.

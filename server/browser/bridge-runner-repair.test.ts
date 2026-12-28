@@ -4,7 +4,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   REPAIR_BACKOFF_MS, RUNNER_LOCK, probeRoomService, repairRunner, runRunner, runnerStarted, sameRunner, stopRunner, withRunnerLock, type FoundRunner,
-  runnerProcess, type RepairDeps,
+  runnerProcess, type RepairDeps, hostedRecord, runnerCommandOf,
 } from '../agent-cli';
 import { RunnerStopped, RunnerWedged, runBridge, within } from '../browser-agent';
 import { roomId, members, tempDir, room, fakeRepairs, useTempDirs } from './bridge-runner-kit';
@@ -25,6 +25,39 @@ test('a failed duplicate start cannot hide the live lock holder from repair', as
     expect(runnerProcess(agent, 0, undefined, { ...inspect, commandLine: () => 'other.exe' })).toBeUndefined();
     expect(runnerProcess(agent, 0, undefined, { ...inspect, commandLine: () => '' })).toMatchObject({ pid: 70, verified: false });
   }
+});
+
+test('a runner the daemon hosts is known by the daemon\'s command line while its record names it, and no longer once it ended', () => {
+  const dir = tempDir(), agent = { dir, person: false, roomId }, daemon = 4100;
+  const daemonLine = `"C:\\Users\\me\\.bun\\bin\\bun.exe" --no-env-file "C:\\Users\\me\\.meshrooms\\bin\\meshrooms.js" daemon run --approvals`;
+  writeFileSync(join(dir, 'runner.pid'), String(daemon));
+  writeFileSync(join(dir, 'runner.run.lock'), String(daemon));
+  writeFileSync(join(dir, 'runner-alive.json'), JSON.stringify({ pid: daemon, at: Date.now() }));
+  const inspect = { alive: (pid: number) => pid === daemon, commandLine: () => daemonLine };
+  // No record says it hosts the room: the daemon's command line is no runner's.
+  expect(runnerProcess(agent, 0, undefined, inspect)).toBeUndefined();
+  expect(runnerCommandOf(agent, daemon, {})(daemonLine)).toBe(false);
+  // Hosted: found, and verified by the daemon's own command line.
+  writeFileSync(join(dir, 'runner.json'), JSON.stringify({ pid: daemon, version: '0.1.0', host: 'daemon' }));
+  expect(runnerProcess(agent, 0, undefined, inspect)).toMatchObject({ pid: daemon, verified: true });
+  expect(hostedRecord({ pid: daemon, host: 'daemon' }, daemon)).toBe(true);
+  // A record for another pid doesn't make this daemon the runner, nor does any other command line.
+  expect(runnerCommandOf(agent, daemon, { pid: daemon + 1, host: 'daemon' })(daemonLine)).toBe(false);
+  expect(runnerCommandOf(agent, daemon, { pid: daemon, host: 'daemon' })('bun test')).toBe(false);
+  // Ended: the daemon lives on, but the room's runner doesn't.
+  writeFileSync(join(dir, 'runner.json'), JSON.stringify({ pid: daemon, version: '0.1.0', host: 'daemon', ended: Date.now() }));
+  expect(runnerProcess(agent, 0, undefined, inspect)).toBeUndefined();
+  expect(hostedRecord({ pid: daemon, host: 'daemon', ended: 1 }, daemon)).toBe(false);
+  // A runner process's own command line is a runner as ever, whatever the record says.
+  expect(runnerCommandOf(agent, daemon, {})(`bun meshrooms.js run --room ${roomId} --vfs`)).toBe(true);
+});
+
+test('stopRunner never kills its own process: a hosted runner is stopped through its host', async () => {
+  let killed = 0;
+  const done = await stopRunner(roomId, process.pid, { info: () => ({ command: 'bun meshrooms.js daemon run' }), record: () => ({ pid: process.pid, host: 'daemon' }),
+    kill: () => { killed++; return true; }, gone: () => true, sleep: async () => {} });
+  expect(done).toBe(false);
+  expect(killed).toBe(0);
 });
 
 test('commands replace a stuck runner only when they own it: never while a watcher runs, never in a wake, never on a proof alone', async () => {

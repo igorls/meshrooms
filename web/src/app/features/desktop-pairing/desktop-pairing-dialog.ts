@@ -1,6 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { Component, computed, inject, signal } from '@angular/core';
-import { DOWNLOAD_URL, desktopDownloads, desktopPlatform, type DesktopDownloads } from '@domain/browser/desktop-join';
+import { DOWNLOAD_URL, desktopPlatform, type DesktopDownload } from '@domain/browser/desktop-join';
 import { PrefsStore } from '../../state/prefs/prefs-store';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import { Button } from '../../ui/button/button';
@@ -65,17 +65,17 @@ export class DesktopPairingDialog {
   });
   /** The pairing shows unless this browser is ready and nothing went wrong; once shown it stays, through its outcome. */
   protected readonly pairing = signal(!this.ready() || !!this.reason);
-  protected readonly downloads = signal<DesktopDownloads | null>(null);
   protected readonly platform = desktopPlatform(this.doc.defaultView?.navigator);
   protected readonly otherDownloads = DOWNLOAD_URL;
 
-  /** The Windows preview is source-only, even when an older updater manifest still exists. */
-  protected readonly offers = computed(() => {
-    const dmg = this.downloads()?.mac, t = this.t();
+  /** Prebuilt desktop installers are paused for now, even when older updater manifests still exist; point to source builds. */
+  protected readonly offers = computed<readonly { readonly key: string; readonly label: string; readonly url: string; readonly installer: DesktopDownload | null }[]>(() => {
+    const t = this.t();
     const windows = { key: 'windows', label: t.downloadWindows, url: this.copy.windowsBuildUrl(), installer: null };
-    const mac = dmg ? [{ key: 'mac', label: t.downloadMac, url: dmg.url, installer: dmg }] : [];
-    return this.platform === 'mac' ? [...mac, windows] : [windows, ...mac];
+    const mac = { key: 'mac', label: t.downloadMac, url: DOWNLOAD_URL, installer: null };
+    return this.platform === 'mac' ? [mac, windows] : [windows, mac];
   });
+  protected readonly macInstaller = computed(() => this.offers().find(offer => offer.key === 'mac')?.installer ?? null);
 
   /**
    * How to check each installer offered (#404), in the offers' order and each with its own version: its published
@@ -94,10 +94,6 @@ export class DesktopPairingDialog {
         run: installerCheck(offer),
       }))
   );
-
-  constructor() {
-    void desktopDownloads(this.doc.location.origin).then(found => { this.downloads.set(found); });
-  }
 
   protected format(template: string, params: Record<string, string | number>): string {
     return this.copy.format(template, params);

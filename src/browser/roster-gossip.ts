@@ -20,7 +20,7 @@ import { HOST_LINK_MS } from './host-link';
 import { typedHostFingerprint, typedMatchesPin } from './host-fingerprint';
 import { rosterKnown, rosterUsable } from './roster-crypto';
 import { read } from './storage';
-import { isRosterClaim, judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, trimRosterHistoryPreservingHandoffs, type LocalRemoval, type RosterClaim } from './roster-trust';
+import { isEligibleHostPublisher, isRosterClaim, judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, trimRosterHistoryPreservingHandoffs, type LocalRemoval, type RosterClaim } from './roster-trust';
 import { newJoinKey } from './join-proof';
 import { deviceHasWorkspace, shareDone } from './roster-workspace';
 import { answerFields } from './answer-fields';
@@ -342,7 +342,7 @@ async function rejudgeClaims(p: BrowserPeers, roster: SignedRoster): Promise<boo
  */
 export async function noteRemoval(p: BrowserPeers, payload: Record<string, unknown>): Promise<void> {
   const roster = p['rosterAnchor'];
-  if (p['stopped'] || (roster && roster.body.host !== p['deviceId'])) return;
+  if (p['stopped'] || (roster && !isEligibleHostPublisher(roster.body, p['deviceId']))) return;
   if (!roster && p['rosterHistoryUnreadable'] && payload.memberId !== undefined) {
     throw domainError('roster-history-unreadable', "This device can't read the room's device list it keeps, so it removes no member as a whole until it can. Nothing was removed.");
   }
@@ -399,9 +399,9 @@ export async function noteRemoval(p: BrowserPeers, payload: Record<string, unkno
 /** Whether this device admitted the removed device again after it asked for its removal. */
 const readmitted = (p: BrowserPeers, r: LocalRemoval) => p['vouches'].some(v => v.decided && v.device?.id === r.id && v.at > r.at);
 
-/** Says which devices this device, as host, asked to remove the room service still lists: its rosters leave them out regardless. */
+/** Says which devices this device, as host (or failover-eligible host device), asked to remove the room service still lists: its rosters leave them out regardless. */
 export function ignoredRemovals(p: BrowserPeers, status: RoomStatus): void {
-  if (p['rosterAnchor']?.body.host !== p['deviceId']) return;
+  if (!p['rosterAnchor'] || !isEligibleHostPublisher(p['rosterAnchor'].body, p['deviceId'])) return;
   for (const r of p['localRemovals']) {
     if (status.devices?.some(d => d.id === r.id) && !readmitted(p, r)) p['trustNotice'](`removal-ignored:${r.id}`, ROSTER_NOTICES.removalIgnored(r.id));
   }
@@ -433,6 +433,13 @@ export async function adoptRoster(
   p['rosterUnlisted'] = false;
   p['rosterRelink'] = false;
   p['rosterHostChanged'] = undefined;
+  p['failoverWait'] = undefined;
+  if (p['pendingCas'] && adopted.body.version >= p['pendingCas'].body.version) {
+    p['pendingCas'] = undefined;
+    p['pendingCasStaleAt'] = 0;
+    p['unpublishedTries'] = 0;
+    if (p['fence'] && !p['stopped']) await p['put']([], [p['pendingCasKey']]).catch(() => {});
+  }
   // Once this device holds a marked roster, a re-anchor never takes a legacy one (reanchorRoster).
   if (adopted.body.hv === 1 && !p['everMarked']) {
     p['everMarked'] = true;
@@ -893,8 +900,11 @@ async function reanchor(p: BrowserPeers, roster: SignedRoster, host: string, hos
   p['rosterHistoryCache'] = [];
   p['unpublished'] = [];
   p['unpublishedTries'] = 0;
+  p['pendingCas'] = undefined;
+  p['pendingCasStaleAt'] = 0;
+  p['failoverWait'] = undefined;
   if (p['fence'] && !p['stopped']) {
-    await p['put']([[p['rosterHistoryKey'], []], [p['unpublishedKey'], []]]).catch(() => {});
+    await p['put']([[p['rosterHistoryKey'], []], [p['unpublishedKey'], []]], [p['pendingCasKey']]).catch(() => {});
   }
   if (hostChanged) {
     p['vfsInitialRosterObserved'] = false;

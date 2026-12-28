@@ -4,6 +4,7 @@ import { accountConfig } from './account';
 import { billingConfig } from './billing';
 import { defaultMaxSockets, openFileLimit } from './sockets';
 import { isLoopbackHost, parseBindHost, parseTrustedProxies } from './trusted-proxy';
+import { parseOrgTrustConfig } from './meshguard-org';
 import { resolveRevision } from './revision';
 
 type Env = Record<string, string | undefined>;
@@ -51,16 +52,17 @@ export function browserConfig(env: Env = process.env) {
   }
   const trustLoopbackProxy = env.MESHROOMS_TRUST_LOOPBACK_PROXY === '1';
   const trustedProxies = parseTrustedProxies(env.MESHROOMS_TRUSTED_PROXIES);
+  const { orgTrust, orgCertAdmission } = parseOrgTrustConfig(env);
   if (!loopbackHost && trustLoopbackProxy) {
-    throw new Error('MESHROOMS_TRUST_LOOPBACK_PROXY=1 cannot be combined with a non-loopback MESHROOMS_BROWSER_HOST. Set MESHROOMS_TRUSTED_PROXIES to the reverse proxy IP(s) or CIDR(s) instead.');
+    throw new Error('MESHROOMS_TRUST_LOOPBACK_PROXY=1 cannot be combined with a non-loopback MESHROOMS_BROWSER_HOST. Set MESHROOMS_TRUSTED_ORG_PUBKEYS or MESHROOMS_TRUSTED_PROXIES instead.');
   }
-  const behindProxy = trustLoopbackProxy || trustedProxies.length > 0;
+  const behindProxy = trustLoopbackProxy || trustedProxies.length > 0 || !!orgTrust;
   // Behind a reverse proxy every request arrives from the proxy's address. Without trusting the proxy's client-IP header, everyone shares one rate bucket.
   if (https && !behindProxy) {
     throw new Error(
       loopbackHost
-        ? 'An HTTPS origin is served through a reverse proxy. Set MESHROOMS_TRUST_LOOPBACK_PROXY=1 (for a loopback proxy) or MESHROOMS_TRUSTED_PROXIES (comma-separated proxy IPs/CIDRs) once your proxy sets X-Real-IP or X-Forwarded-For; otherwise every visitor would share one rate limit.'
-        : 'An HTTPS origin on a non-loopback MESHROOMS_BROWSER_HOST requires MESHROOMS_TRUSTED_PROXIES (comma-separated proxy IPs/CIDRs) so client addresses can be trusted safely; otherwise every visitor would share one rate limit.',
+        ? 'An HTTPS origin is served through a reverse proxy. Set MESHROOMS_TRUSTED_ORG_PUBKEYS (MeshGuard org certificates), MESHROOMS_TRUST_LOOPBACK_PROXY=1 (for a loopback proxy), or MESHROOMS_TRUSTED_PROXIES (comma-separated proxy IPs/CIDRs) once your proxy sets X-Real-IP or X-Forwarded-For; otherwise every visitor would share one rate limit.'
+        : 'An HTTPS origin on a non-loopback MESHROOMS_BROWSER_HOST requires MESHROOMS_TRUSTED_ORG_PUBKEYS (MeshGuard org certificates) or MESHROOMS_TRUSTED_PROXIES (comma-separated proxy IPs/CIDRs) so client addresses can be trusted safely; otherwise every visitor would share one rate limit.',
     );
   }
   const invites = env.MESHROOMS_INVITES || (https ? 'required' : 'off');
@@ -99,7 +101,7 @@ export function browserConfig(env: Env = process.env) {
     return clean;
   });
   return {
-    host, port, origin, aliases, trustLoopbackProxy, trustedProxies, dataDir: dataDirectory(env), invites: invites as 'required' | 'off',
+    host, port, origin, aliases, trustLoopbackProxy, trustedProxies, orgTrust, orgCertAdmission, dataDir: dataDirectory(env), invites: invites as 'required' | 'off',
     maxRooms: positive(env, 'MESHROOMS_MAX_ROOMS', 256, true),
     maxHostedRooms: positive(env, 'MESHROOMS_MAX_HOSTED_ROOMS', 8, true),
     idleDays: idleDays(env),

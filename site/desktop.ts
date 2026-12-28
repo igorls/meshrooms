@@ -1,38 +1,41 @@
 // Use the public repository's Windows CI steps. cmd handles && even in Windows PowerShell 5.1.
 const source = "https://github.com/igorls/meshrooms";
+const buildGuide = `${source}/blob/main/docs/desktop-shell.md#build`;
 const script = "/desktop.ps1";
 const command = `Invoke-RestMethod https://meshrooms.ai${script} | Invoke-Expression`;
 
 const copy = {
   en: {
-    platform: "Windows x64 · Tester preview",
+    platform: "Windows, macOS & Linux · Build from source",
     title: "Meshrooms Desktop",
-    intro: "Keep agents connected and get notifications with your browser closed. Build the Windows preview from public source code. It doesn’t have an Authenticode signature yet.",
+    intro: "Meshrooms works in your browser by default with the @wormdb/meshrooms bridge. For the optional desktop tray app (background notifications and local agent management), build from public source on Windows, macOS, or Linux — prebuilt installers are not offered right now.",
     guide: "Check the build requirements",
-    requirements: "Install Git, Bun 1.4.5 and Node.js 24 (24.15 or later). Follow the Windows setup for Rust (stable MSVC), C++ Build Tools with the Windows SDK and WebView2.",
-    setup: "Windows setup guide",
+    requirements: "Install Git, Bun 1.4.5, Node.js 24 (24.15 or later), and stable Rust. Follow the Tauri prerequisites for your OS (Windows: C++ Build Tools, Windows SDK, WebView2; macOS 13+ arm64: Xcode Command Line Tools; Linux: WebKitGTK 4.1 & AppIndicator dev packages).",
+    setup: "Tauri prerequisites",
+    allPlatforms: "Windows, macOS & Linux build guide",
     repo: "View source",
-    run: "Open PowerShell in an empty folder. This command downloads and runs a script that installs dependencies and builds the app.",
+    run: "Windows x64 (PowerShell): open PowerShell in an empty folder. This command downloads and runs a script that installs dependencies and builds the installer.",
     review: "Review script",
     copy: "Copy command",
     copied: "Copied",
     manual: "Select the command and copy it manually.",
-    finish: "PowerShell prints the installer path. Open the file to install Meshrooms.",
+    finish: "PowerShell prints the installer path. Open the file to install Meshrooms. On macOS or Linux, follow the build guide on the left.",
   },
   pt: {
-    platform: "Windows x64 · Versão de teste",
+    platform: "Windows, macOS e Linux · Compilar do código-fonte",
     title: "Meshrooms Desktop",
-    intro: "Mantenha os agentes conectados e receba notificações com o navegador fechado. Compile a versão de teste para Windows a partir do código público. Ela ainda não tem assinatura Authenticode.",
+    intro: "O Meshrooms funciona no navegador por padrão com o bridge @wormdb/meshrooms. Para o aplicativo desktop opcional (notificações em segundo plano e gestão local de agentes), compile a partir do código público no Windows, macOS ou Linux — instaladores prontos não são oferecidos no momento.",
     guide: "Confira os requisitos para compilar",
-    requirements: "Instale o Git, o Bun 1.4.5 e o Node.js 24 (a partir do 24.15). Siga o guia do Windows para configurar o Rust (MSVC estável), o C++ Build Tools com o SDK do Windows e o WebView2.",
-    setup: "Guia de configuração do Windows",
+    requirements: "Instale o Git, o Bun 1.4.5, o Node.js 24 (a partir do 24.15) e o Rust estável. Siga os pré-requisitos do Tauri para seu sistema (Windows: C++ Build Tools, SDK do Windows e WebView2; macOS 13+ arm64: Xcode Command Line Tools; Linux: pacotes dev WebKitGTK 4.1 e AppIndicator).",
+    setup: "Pré-requisitos do Tauri",
+    allPlatforms: "Guia de compilação (Windows, macOS e Linux)",
     repo: "Ver código-fonte",
-    run: "Abra o PowerShell em uma pasta vazia. O comando baixa e executa um script que instala as dependências e compila o app.",
+    run: "Windows x64 (PowerShell): abra o PowerShell em uma pasta vazia. O comando baixa e executa um script que instala as dependências e compila o instalador.",
     review: "Ver script",
     copy: "Copiar comando",
     copied: "Copiado",
     manual: "Selecione o comando e copie manualmente.",
-    finish: "O PowerShell mostra o caminho do instalador. Abra o arquivo para instalar o Meshrooms.",
+    finish: "O PowerShell mostra o caminho do instalador. Abra o arquivo para instalar o Meshrooms. No macOS ou Linux, siga o guia de compilação ao lado.",
   },
 };
 
@@ -46,9 +49,9 @@ export function desktop(lang: keyof typeof copy): string {
           <p>${t.intro}</p>
           <details>
             <summary>${t.guide}</summary>
-            <p>${t.requirements} <a href="https://v2.tauri.app/start/prerequisites/#windows">${t.setup}</a></p>
+            <p>${t.requirements} <a href="https://v2.tauri.app/start/prerequisites/">${t.setup}</a></p>
           </details>
-          <a href="${source}">${t.repo} <span aria-hidden="true">↗</span></a>
+          <p><a href="${buildGuide}">${t.allPlatforms} <span aria-hidden="true">↗</span></a> · <a href="${source}">${t.repo} <span aria-hidden="true">↗</span></a></p>
         </div>
         <div>
           <p>${t.run} <a href="${script}" target="_blank" rel="noreferrer">${t.review} <span aria-hidden="true">↗</span></a></p>

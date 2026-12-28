@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { buildBridgeProcessSpec, listenNotes, repairRunner, roomServiceReport, runnerHealth, runnerReport } from '../agent-cli';
 import { runnerMemoryCheck } from '../runner-memory';
 import {
-  PENDING_PROFILE, RUNNER_ALIVE, RUNNER_STALE_MS, RUNNER_STUCK_MS, RunnerWedged, SESSION_PROBE_MS, STALL_POLL_BACKOFF_MAX_MS, outboxProblem, runBridge, runnerStopped,
+  CONNECTING_POLL_MS, PENDING_PROFILE, RUNNER_ALIVE, RUNNER_HEARTBEAT_MS, RUNNER_STALE_MS, RUNNER_STUCK_MS, RunnerWedged, SESSION_PROBE_MS, SETTINGS_REFRESH_MS, STALL_POLL_BACKOFF_MAX_MS, outboxProblem, runBridge, runnerStopped,
   runnerStuck, runnerTrouble, serviceSilence, settleWithin, stuckFor, within,
 } from '../browser-agent';
 import { PAUSE_GAP_MS, PAUSE_WALL_BACKSTOP_MS, createPauseGrace, pauseExcess, stalledTransport } from '../pause-clock';
@@ -48,6 +48,44 @@ test('runner checks use the latest floor and load the transcript only when the r
   writeFileSync(join(agent.dir, 'messages.json'), JSON.stringify(stored));
   expect(agent.view(read).messages).toEqual(agent.view().messages);
 });
+
+test('production runner timeout defaults stay unchanged', () => {
+  expect(SETTINGS_REFRESH_MS).toBe(5_000);
+  expect(SESSION_PROBE_MS).toBe(5_000);
+  expect(CONNECTING_POLL_MS).toBe(10_000);
+  expect(RUNNER_HEARTBEAT_MS).toBe(1_000);
+});
+
+test('files saved every pass are written only when they change, and settings.json is kept fresh for doctor', async () => {
+  let title = 'First';
+  const status = () => Promise.resolve({ roomId, memberId: wren, ownerId: alex, epoch: 'one', title, members, devices: [],
+    settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true } });
+  const r = room({ status });
+  const membersFile = join(r.agent.dir, 'members.json'), settingsFile = join(r.agent.dir, 'settings.json');
+  const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+  const stop = new AbortController();
+  const refreshMs = 1_000;
+  const running = runBridge(r.agent, () => {}, { signal: stop.signal, relay: false, bridgeVersions: async () => undefined, pause: r.pause, settingsRefreshMs: refreshMs });
+  await r.until(() => { try { return read(membersFile).title === 'First' && typeof read(settingsFile).checkedAt === 'number'; } catch { return false; } });
+  // Marked on disk: a pass that rewrote either file would drop the mark.
+  writeFileSync(membersFile, JSON.stringify({ ...read(membersFile), mark: true }));
+  writeFileSync(settingsFile, JSON.stringify({ ...read(settingsFile), mark: true }));
+  const polls = r.state.polls;
+  await r.until(() => r.state.polls >= polls + 3);
+  expect(read(membersFile).mark).toBe(true);
+  expect(read(settingsFile).mark).toBe(true);
+  // A change is written at the next pass.
+  title = 'Second';
+  await r.until(() => read(membersFile).title === 'Second');
+  expect(read(membersFile).mark).toBeUndefined();
+  // settings.json, unchanged, is still written again within settingsRefreshMs, so its checkedAt stays fresh.
+  const before = read(settingsFile).checkedAt;
+  await r.until(() => read(settingsFile).mark === undefined);
+  expect(read(settingsFile).checkedAt).toBeGreaterThan(before);
+  expect(Date.now() - read(settingsFile).checkedAt).toBeLessThan(refreshMs + 2_000);
+  stop.abort();
+  await running;
+}, 30_000);
 
 test('room runners keep the baseline compiler and respect an explicit operator preference', () => {
   const { agent } = room();
@@ -106,13 +144,13 @@ test('a pass step that never finishes is cut off by its deadline, reported once,
   const r = room({ answer: async action => { if (action === 'profile') { profiles++; return new Promise(() => {}); } return {}; } });
   writeFileSync(join(r.agent.dir, PENDING_PROFILE), JSON.stringify({ model: 'test-model' }));
   const logs: string[] = [];
-  const bridge = runBridge(r.agent, line => logs.push(line), { deadlines: { profile: 300 }, pause: r.pause }).catch(error => error);
+  const bridge = runBridge(r.agent, line => logs.push(line), { deadlines: { profile: 100 }, heartbeatMs: 100, pause: r.pause }).catch(error => error);
   try {
     await r.until(() => profiles === 1);
     const hung = Date.now(), before = r.state.polls;
     // Without the deadline the pass would wait on the profile report forever, and the device would drop out of the room.
     await r.until(() => r.state.polls >= before + 5);
-    expect(logs.filter(line => line.includes('profile did not finish within 0.3 s'))).toHaveLength(1);
+    expect(logs.filter(line => line.includes('profile did not finish within 0.1 s'))).toHaveLength(1);
     expect(profiles).toBe(1);
     // Its proof says the loop still comes round and the room service answers.
     await r.until(() => r.proof().loopAt > hung && r.proof().polledAt > hung);
@@ -125,17 +163,21 @@ test('a pass step that never finishes is cut off by its deadline, reported once,
 }, 40_000);
 
 test('the runner asks every few seconds whether the live session still runs; a look that fails is logged and asked again, and the loop keeps coming round', async () => {
-  let looks = 0;
+  const lookAt: number[] = [];
   const r = room(), logs: string[] = [];
-  const bridge = runBridge(r.agent, line => logs.push(line), { pause: r.pause, sessionGone: () => { if (looks++ === 0) throw new Error('lease unreadable'); return undefined; } }).catch(error => error);
+  const probeMs = 500;
+  const bridge = runBridge(r.agent, line => logs.push(line), {
+    pause: r.pause, sessionProbeMs: probeMs, heartbeatMs: 50,
+    sessionGone: () => { lookAt.push(Date.now()); if (lookAt.length === 1) throw new Error('lease unreadable'); return undefined; },
+  }).catch(error => error);
   try {
-    await r.until(() => looks === 1);
-    const first = Date.now(), before = r.state.polls;
+    await r.until(() => lookAt.length >= 1);
+    const before = r.state.polls;
     expect(logs.filter(line => line.includes('session check: lease unreadable'))).toHaveLength(1);
-    await r.until(() => r.state.polls >= before + 5);
-    // Not on every tick: the next look comes SESSION_PROBE_MS later.
-    await r.until(() => looks === 2);
-    expect(Date.now() - first).toBeGreaterThanOrEqual(SESSION_PROBE_MS - 1_500);
+    await r.until(() => r.state.polls >= before + 3);
+    // Not on every tick: the next look comes sessionProbeMs later.
+    await r.until(() => lookAt.length >= 2);
+    expect(lookAt[1]! - lookAt[0]!).toBeGreaterThanOrEqual(probeMs - 80);
     expect(logs.filter(line => line.includes('session check'))).toHaveLength(1);
   } finally { r.state.closed = true; }
   expect(String(await bridge)).toContain('closed by its host');
@@ -191,14 +233,14 @@ test('an outbox delivery the pass stops waiting for is never run twice: each mes
     return sign(value);
   };
   const first = r.queue('First, held up while signing');
-  const bridge = runBridge(r.agent, line => logs.push(line), { deadlines: { outbox: 300, decisions: 300 }, pause: r.pause }).catch(error => error);
+  const bridge = runBridge(r.agent, line => logs.push(line), { deadlines: { outbox: 100, decisions: 100 }, pause: r.pause }).catch(error => error);
   try {
     await r.until(() => signed === 1);
     const before = r.state.polls;
     const second = r.queue('Second, queued while the first is stuck');
     await r.until(() => r.state.polls >= before + 5);
     // The pass moved on and kept polling; the stuck delivery was not started again, so nothing was signed twice.
-    expect(logs.filter(line => line.includes('outbox did not finish within 0.3 s'))).toHaveLength(1);
+    expect(logs.filter(line => line.includes('outbox did not finish within 0.1 s'))).toHaveLength(1);
     expect(signed).toBe(1);
     // Both are still in the outbox, the durable queue: nothing is lost while the delivery hangs.
     expect(r.outbox()).toHaveLength(2);
@@ -219,14 +261,14 @@ test('a step that never finishes stops the runner, so a fresh one takes over, an
   const sign = r.agent.sign.bind(r.agent);
   (r.agent as unknown as { sign: (value: unknown) => Promise<string> }).sign = value => (value as { kind?: string })?.kind === 'message' ? new Promise(() => {}) : sign(value);
   const id = r.queue('Never signed');
-  const error = await runBridge(r.agent, line => logs.push(line), { deadlines: { outbox: 100, wedged: 1_000 }, pause: r.pause }).catch(caught => caught);
+  const error = await runBridge(r.agent, line => logs.push(line), { deadlines: { outbox: 50, wedged: 200 }, heartbeatMs: 40, pause: r.pause }).catch(caught => caught);
   expect(error).toBeInstanceOf(RunnerWedged);
   expect(logs.some(line => line.includes('outbox has not finished') && line.includes('fresh runner'))).toBe(true);
   expect(r.outbox()).toHaveLength(1);
   expect(r.stored(id)).toBe(0);
-  // Its ticker is stopped: the proof no longer moves (the ticker runs every second; 1.5 s would have rewritten it).
+  // Its ticker is stopped: the proof no longer moves (the ticker ran every 40 ms; 180 ms would have rewritten it).
   const at = r.proof().at;
-  await Bun.sleep(1_500);
+  await Bun.sleep(180);
   expect(r.proof().at).toBe(at);
 }, 30_000);
 
@@ -234,7 +276,7 @@ test('a room service that fails or never answers is recorded as such, and the ru
   let failing: 'rejected' | 'error' | 'hang' | undefined = 'rejected';
   const r = room({ status: () => failing === 'rejected' ? Promise.reject(Object.assign(new Error('Too many requests.'), { status: 429 }))
     : failing === 'error' ? Promise.reject(new Error('fetch failed')) : failing === 'hang' ? new Promise(() => {}) : undefined });
-  const bridge = runBridge(r.agent, () => {}, { deadlines: { poll: 300 }, pause: r.pause }).catch(error => error);
+  const bridge = runBridge(r.agent, () => {}, { deadlines: { poll: 100 }, heartbeatMs: 40, pause: r.pause }).catch(error => error);
   try {
     // The service answered, with a rejection: its HTTP status is recorded, so this is never taken for a cut-off runner.
     await r.until(() => r.state.polls >= 3 && serviceSilence(r.proof())?.status === 429);
@@ -246,7 +288,7 @@ test('a room service that fails or never answers is recorded as such, and the ru
     expect(r.proof().failingSince).toBe(since);
     // A poll that never answers is cut off too, so the loop still comes round; the outage keeps its first moment.
     failing = 'hang';
-    await r.until(() => (serviceSilence(r.proof())?.failure ?? '').includes('did not answer within 0.3 s'));
+    await r.until(() => (serviceSilence(r.proof())?.failure ?? '').includes('did not answer within 0.1 s'));
     expect(r.proof().failingSince).toBe(since);
     expect(r.proof().polledAt).toBeUndefined();
     expect(runnerTrouble(r.agent, 0)).toBeUndefined();

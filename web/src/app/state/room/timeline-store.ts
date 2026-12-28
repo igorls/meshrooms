@@ -463,7 +463,7 @@ export class TimelineStore {
     try {
       const res = await this.plane.page(this.roomId, { older: true });
       if (res.ops.length > 0 || !sameWindow(res.window, this._window())) {
-        this.apply({ ops: res.ops, window: res.window });
+        this.apply({ rev: res.rev, ops: res.ops, window: res.window });
       }
     } finally {
       this._loadingOlder.set(false);
@@ -473,7 +473,7 @@ export class TimelineStore {
   async jumpToLatest(): Promise<void> {
     if (!this.roomId) return;
     const res = await this.plane.page(this.roomId, { newest: true });
-    this.apply({ ops: res.ops, window: res.window });
+    this.apply({ rev: res.rev, ops: res.ops, window: res.window });
   }
 
   resolveRowKey(keyOrId: string): string | null {
@@ -500,7 +500,7 @@ export class TimelineStore {
       if (res.expandedFolds) {
         this._expandedFolds.set(res.expandedFolds);
       }
-      this.apply({ ops: res.ops, window: res.window });
+      this.apply({ rev: res.rev, ops: res.ops, window: res.window });
       resolved = this.resolveRowKey(key);
     }
     if (!resolved) return false;

@@ -2,19 +2,20 @@
   display: block;
 }
 
-/* The open room, unfolded: its topics hang under its row on a thread drawn down the rail. */
+/* Keep the room name in view while its topics scroll independently of the room links. */
 .mr-topic-tree {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin-block: var(--space-1) var(--space-2);
-  margin-inline-start: var(--space-6);
-  padding-inline-start: var(--space-3);
-  border-inline-start: 1px solid color-mix(in srgb, var(--color-rail-secondary) 22%, transparent);
   animation: mr-topic-tree-in var(--dur-base) var(--ease-out) both;
 }
 
 .mr-topic-tree__head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--color-rail);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -24,6 +25,7 @@
 }
 
 .mr-topic-tree__heading {
+  min-inline-size: 0;
   margin: 0;
   color: var(--color-rail-secondary);
   font-size: var(--text-micro);
@@ -34,6 +36,7 @@
 
 .mr-topic-tree__toggle {
   display: flex;
+  max-inline-size: 100%;
   align-items: center;
   gap: var(--space-1);
   min-block-size: var(--space-7);
@@ -45,6 +48,16 @@
   text-transform: inherit;
   letter-spacing: inherit;
   cursor: pointer;
+}
+
+.mr-topic-tree__room {
+  margin-inline-start: var(--space-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--color-rail-text);
 }
 
 .mr-topic-tree__toggle:hover {

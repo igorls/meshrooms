@@ -97,14 +97,14 @@ mr-room-header.is-phone .mr-room-title__text {
 /* What needs the person floats as one pill over the foot of the conversation, just above the message box and within
    the thumb's reach, instead of holding a row of its own above the conversation. It comes after the conversation and
    before the message box, whatever its place in the document. */
-.mr-room-workspace.is-phone > .mr-room-workspace__conversation > mr-needs-you {
+.mr-room-workspace.is-phone > .mr-room-workspace__conversation mr-needs-you {
   position: relative;
   z-index: var(--z-raised);
   order: 1;
   block-size: 0;
 }
 
-.mr-room-workspace.is-phone > .mr-room-workspace__conversation > mr-composer {
+.mr-room-workspace.is-phone > .mr-room-workspace__conversation mr-composer {
   order: 2;
 }
 

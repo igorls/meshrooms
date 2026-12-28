@@ -46,7 +46,12 @@
     "label": "Appearance",
     "system": "System",
     "light": "Light",
-    "dark": "Dark"
+    "dark": "Dark",
+    "darkPalette": {
+      "label": "Dark palette",
+      "graphite": "Graphite",
+      "navy": "Navy"
+    }
   },
   "roomColor": {
     "label": "Room color",

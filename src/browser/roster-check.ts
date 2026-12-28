@@ -6,7 +6,7 @@
  */
 import { canonicalize, canonicalJson, hashRosterBody, MAX_CLAIM_TRANSFERS, type DeviceCapability, type RosterEntry, type RosterTransfer, type SignedRoster } from './relay-crypto';
 import type { MemberCertLimiter } from './roster-bounds';
-import { rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster, verifyRosterHead, verifyRosterTransfer } from './roster-crypto';
+import { authorizedHostSignKeys, canDeviceFailoverHost, rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster, verifyRosterHead, verifyRosterTransfer } from './roster-crypto';
 
 /** A device signs its own capability statement, and checks the one the room service relays for it, on first use too. */
 export { rosterSignedAt, signDeviceCapability, verifyDeviceCapability } from './roster-crypto';
@@ -28,29 +28,38 @@ export { messageAudience, rosterServeRule } from './history-roster';
 
 /**
  * Whether a device's claim to hold another roster is the host's word: its head (`s`) verifies under the host of
- * `roster`, the roster this device holds, or under a chain of host-transfer statements (`claim.t`) starting from that
- * host key for transfer versions strictly between `roster.body.version` and `claim.v`. Only a proven claim holds
- * anything (behind, fork); one that does not verify holds nothing. Each distinct claim is checked once per anchor
- * version, host key, and transfer list (`cache`).
+ * `roster` (or another non-delegated human device of `roster`'s host member eligible for same-member failover), or under
+ * a chain of host-transfer statements (`claim.t`) starting from one of those authorized host keys for transfer versions
+ * strictly between `roster.body.version` and `claim.v`. Only a proven claim holds anything (behind, fork); one that does
+ * not verify holds nothing. Each distinct claim is checked once per anchor version, authorized host key set, and
+ * transfer list (`cache`).
  */
 export async function proveClaim(roomId: string, roster: SignedRoster, claim: RosterClaim, cache: Map<string, boolean>): Promise<boolean> {
-  const hostKey = roster.body.devices.find(d => d.id === roster.body.host)?.sign;
-  if (!hostKey || claim.s.length !== 88) return false;
+  const hostKeys = authorizedHostSignKeys(roster);
+  if (!hostKeys.length || claim.s.length !== 88) return false;
   const tKey = claim.t?.length ? `|${claim.t.map(tr => `${tr.v}:${tr.h}:${tr.k}:${tr.s}`).join(',')}` : '';
-  const key = `${roomId}|${roster.body.version}|${hostKey}|${claim.v}|${claim.h}|${claim.s}${tKey}`;
+  const key = `${roomId}|${roster.body.version}|${hostKeys.join(',')}|${claim.v}|${claim.h}|${claim.s}${tKey}`;
   let proven = cache.get(key);
   if (proven === undefined) {
-    proven = await verifyRosterHead(hostKey, roomId, claim);
+    proven = false;
+    for (const hostKey of hostKeys) {
+      if (await verifyRosterHead(hostKey, roomId, claim)) { proven = true; break; }
+    }
     if (!proven && claim.t?.length && claim.v > roster.body.version) {
       const applicable = claim.t.filter(tr => tr.v > roster.body.version && tr.v < claim.v);
       if (applicable.length > 0) {
-        let currentKey = hostKey;
-        let chainOk = true;
-        for (const tr of applicable) {
-          if (!await verifyRosterTransfer(currentKey, roomId, tr)) { chainOk = false; break; }
-          currentKey = tr.k;
+        for (const startKey of hostKeys) {
+          let currentKey = startKey;
+          let chainOk = true;
+          for (const tr of applicable) {
+            if (!await verifyRosterTransfer(currentKey, roomId, tr)) { chainOk = false; break; }
+            currentKey = tr.k;
+          }
+          if (chainOk && await verifyRosterHead(currentKey, roomId, claim)) {
+            proven = true;
+            break;
+          }
         }
-        if (chainOk) proven = await verifyRosterHead(currentKey, roomId, claim);
       }
     }
     if (cache.size >= 256) cache.clear();
@@ -1496,9 +1505,11 @@ export async function judgePastHistory(input: {
   const own = await verifyRoster(input.incoming, { roomId: input.roomId, legacy: !input.everMarked });
   if (!own.ok) return { kind: 'unverified', reason: own.reason };
   const same = samePin(own.hostDeviceId, input.anchoredHost);
-  // This device hosts the room in the roster it holds: a change of host away from it is always signed by it, so a roster
-  // under another key that does not follow from its own is no change of host and no gap to hold for. Refused, nothing held.
-  if (!same && input.selfId && input.anchor.body.host === input.selfId) {
+  // This device hosts the room in the roster it holds: a cross-member change of host away from it is always signed by
+  // it, so a roster under an unrelated key that does not follow from its own is ignored (nothing held). When the served
+  // roster is signed by another non-delegated human device of this same host member that was already in `anchor`, that
+  // companion device may have legitimately failed over while this device was offline past history -> hold as hostChanged.
+  if (!same && input.selfId && input.anchor.body.host === input.selfId && !canDeviceFailoverHost(input.anchor.body, own.hostDeviceId)) {
     return { kind: 'unverified', host: true, reason: 'it is signed by another device than this one, which hosts the room, and does not follow from a roster this device signed' };
   }
   const link = input.reanchor;

@@ -214,6 +214,7 @@ export class RoomPage implements LeaveRoomCheck {
   protected readonly jumpLatestTick = signal(0);
   /** Find, asked for from the phone's room actions menu. */
   protected readonly findTick = signal(0);
+  protected readonly findOpen = signal(false);
   protected readonly jumpToKeyRequest = signal<{ readonly seq: number; readonly key: string } | null>(null);
   protected readonly mentionRequest = signal<{ readonly seq: number; readonly name: string } | null>(null);
   protected readonly droppedFiles = signal<{ readonly seq: number; readonly files: readonly File[] } | null>(null);
@@ -333,7 +334,8 @@ export class RoomPage implements LeaveRoomCheck {
     () =>
       Boolean(this.effectiveClosed()) ||
       this.roomStore.hasStatus() ||
-      Boolean(this.openFailure())
+      Boolean(this.openFailure()) ||
+      Boolean(this.roomStore.network())
   );
 
   protected readonly connectionProblem = computed(() => {

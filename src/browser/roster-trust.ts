@@ -20,10 +20,10 @@
  * both on first use.
  */
 import {
-  hasCapability, hashRosterBody, isValidRosterTransferList, type RosterEntry, type RosterTransfer, type SignedRoster,
+  hasCapability, hashRosterBody, isValidRosterTransferList, type RosterBody, type RosterEntry, type RosterTransfer, type SignedRoster,
 } from './relay-crypto';
 export { MAX_CLAIM_TRANSFERS, isRosterTransfer, isValidRosterTransferList, type RosterTransfer } from './relay-crypto';
-import type { BrowserDevice } from './protocol';
+import type { BrowserDevice, RoomStatus } from './protocol';
 
 /**
  * How old a verified roster may get before a device stops using it: the backstop for a roster the room service holds
@@ -123,6 +123,90 @@ export function trimRosterHistoryPreservingHandoffs(
  * trust notice, a bridge's status line): a roster the service has not taken yet, past a moment's outage.
  */
 export const UNPUBLISHED_NOTICE_AFTER = 3;
+/**
+ * Short debounce before a secondary host device claims `body.host` via CAS failover when the current `prev.host` device
+ * is visibly online (has an active presence session and is not being removed), avoiding pointless host ping-pong while
+ * still allowing immediate takeover whenever `prev.host` is offline or removed.
+ */
+export const HOST_FAILOVER_ONLINE_DEBOUNCE_MS = 10_000;
+/**
+ * Whether an error from `roster-publish` indicates a CAS conflict (`409 stale-roster`), meaning another authorized host
+ * device already published a newer roster and this device should catch up and rebase rather than treat it as an outage.
+ */
+export function isStaleRosterError(error: unknown): boolean {
+  const e = error as { code?: unknown; status?: unknown; message?: unknown } | null;
+  if (e?.code === 'stale-roster' || e?.status === 409) return true;
+  const message = typeof e?.message === 'string' ? e.message : '';
+  return /^A newer roster was already published\./.test(message);
+}
+
+/**
+ * Returns the `prevBody.devices` entry for `targetDeviceId` iff that device is authorized to publish roster `N+1`
+ * claiming `body.host = targetDeviceId` via same-member multi-device host failover (#363):
+ * - strictly listed in `prevBody.devices` (never `waiting`, never only delegated),
+ * - belongs to the same member as `prevBody.host`,
+ * - `role === 'human'` (strictly rejects agents),
+ * - non-delegated (`!d.cert`),
+ * - not listed in `prevBody.removed`,
+ * - carries a valid capability at or above `REQUIRED_DEVICE_CAPABILITY` whenever `prevBody.host` carries one.
+ */
+export function canDeviceFailoverHost(prevBody: RosterBody, targetDeviceId: string): RosterEntry | undefined {
+  if (targetDeviceId === prevBody.host) return undefined;
+  const prevHostEntry = prevBody.devices.find(d => d.id === prevBody.host);
+  if (!prevHostEntry || prevHostEntry.cert || prevHostEntry.role !== 'human') return undefined;
+  if (prevBody.removed.some(r => r.id === targetDeviceId)) return undefined;
+  const claimant = prevBody.devices.find(d => d.id === targetDeviceId);
+  if (!claimant || claimant.cert || claimant.role !== 'human') return undefined;
+  if (claimant.memberId !== prevHostEntry.memberId) return undefined;
+  if (prevHostEntry.cap !== undefined && !hasCapability(claimant)) return undefined;
+  return claimant;
+}
+
+/** Whether `targetDeviceId` is either the current roster host or an eligible same-member failover host in `body`. */
+export const isEligibleHostPublisher = (body: RosterBody, targetDeviceId: string): boolean =>
+  body.host === targetDeviceId || canDeviceFailoverHost(body, targetDeviceId) !== undefined;
+
+/** Whether `body` lists another eligible non-delegated human host device besides `selfDeviceId`. */
+export const hasOtherFailoverHost = (body: RosterBody, selfDeviceId: string): boolean =>
+  body.devices.some(d => d.id !== selfDeviceId && isEligibleHostPublisher(body, d.id));
+
+/**
+ * Signing public keys authorized by `roster` to sign the next roster head directly: the current host device plus any
+ * non-delegated human device of the same host member eligible for multi-device host failover.
+ */
+export function authorizedHostSignKeys(roster: SignedRoster): string[] {
+  const hostEntry = roster.body.devices.find(d => d.id === roster.body.host);
+  if (!hostEntry) return [];
+  const keys = [hostEntry.sign];
+  for (const d of roster.body.devices) {
+    if (d.id !== hostEntry.id && canDeviceFailoverHost(roster.body, d.id) && !keys.includes(d.sign)) {
+      keys.push(d.sign);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Capability gate for publishing a same-member host failover roster (`signer !== prevBody.host`) in live v2 rooms:
+ * returns true iff `options.force` is set, OR `selfId` itself and every other active admitted device in `status.devices`
+ * not excluded by `options.removedIds` advertise `hostFailover: true` (preventing legacy v2-only peers from being split).
+ */
+export function roomSupportsHostFailover(
+  status: Pick<RoomStatus, 'devices'>,
+  selfId: string,
+  options: { removedIds?: ReadonlySet<string>; force?: boolean } = {},
+): boolean {
+  if (options.force) return true;
+  const devices = status.devices;
+  if (!devices?.length) return false;
+  const selfDev = devices.find(d => d.id === selfId);
+  if (!selfDev?.hostFailover) return false;
+  for (const d of devices) {
+    if (d.id === selfId || options.removedIds?.has(d.id)) continue;
+    if (!d.hostFailover) return false;
+  }
+  return true;
+}
 
 /**
  * The roster a device says it holds, inside material it signs (its peer hello, its relay envelopes): the version, the
@@ -220,6 +304,26 @@ export class TrustedDevices {
       if (this.get(entry.id) === entry && entry.admittedAt !== undefined) times[entry.id] = entry.admittedAt;
     }
     return times;
+  }
+  /**
+   * Verified agent bindings (`memberId` and `operatorId`) signed by the host, for listed agent devices still trusted
+   * here. Certificates carry no host signature yet and are omitted.
+   */
+  deviceOperators(): Record<string, { memberId: string; operatorId: string }> | undefined {
+    if (!this.roster) return undefined;
+    const operators: Record<string, { memberId: string; operatorId: string }> = {};
+    for (const entry of this.roster.body.devices) {
+      if (
+        this.get(entry.id) === entry &&
+        entry.role === 'agent' &&
+        typeof entry.operatorId === 'string' &&
+        entry.operatorId.length > 0 &&
+        entry.operatorId !== entry.memberId
+      ) {
+        operators[entry.id] = { memberId: entry.memberId, operatorId: entry.operatorId };
+      }
+    }
+    return operators;
   }
   /** Only a capable human device the host lists may vouch for another device. A certificate alone lets its holder participate. */
   listedHuman(id: string): RosterEntry | undefined {

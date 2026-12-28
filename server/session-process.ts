@@ -11,7 +11,7 @@
  * the pick is the nearest ancestor that is neither a shell nor a wrapper and was already running SESSION_OLDER_MS before
  * the listener started. Whatever is unclear picks nothing.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { INSPECT_TIMEOUT_MS, retryTimedOut, type RunSync } from './agent-watch';
 
 /** One process as the system lists it: `started` in milliseconds on any one clock, compared only within one listing. */
@@ -24,6 +24,15 @@ export type SessionProcess = { pid: number; name: string };
  * in start with the command, within a second; a harness that just started still took longer than this to ask for a listen.
  */
 export const SESSION_OLDER_MS = 5_000;
+/** Resolves the session age floor: SESSION_OLDER_MS by default, overridable in tests via MESHROOMS_SESSION_OLDER_MS. */
+export function sessionOlderMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.MESHROOMS_SESSION_OLDER_MS;
+  if (raw !== undefined && /^\d+$/.test(raw.trim())) {
+    const parsed = Number(raw.trim());
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return SESSION_OLDER_MS;
+}
 /** A parent recorded as starting after its child is another process that got the pid since: this much is clock grain. */
 const START_GRAIN_MS = 1_000;
 /** How far up the walk goes. The measured chains are four or five long. */
@@ -94,7 +103,21 @@ export function pickSessionProcess(rows: readonly StartedProcess[], self: number
 }
 
 /** The session's process for this listener, or undefined when none can be told. One look at the system's processes. */
-export function findSessionProcess(self = process.pid, list: () => StartedProcess[] | undefined = startedProcesses): SessionProcess | undefined {
+export function findSessionProcess(self = process.pid, list: () => StartedProcess[] | undefined = startedProcesses, olderMs = sessionOlderMs()): SessionProcess | undefined {
   const rows = list();
-  return rows ? pickSessionProcess(rows, self) : undefined;
+  return rows ? pickSessionProcess(rows, self, olderMs) : undefined;
+}
+
+/**
+ * startedProcesses without holding the event loop, for the daemon, which looks up a served listener's session beside
+ * every room it hosts (on Windows it asks its process table instead: ProcessTable.startedRows).
+ */
+export function startedProcessesLater(platform: NodeJS.Platform = process.platform): Promise<StartedProcess[] | undefined> {
+  const [command, args, parse] = platform === 'win32'
+    ? ['powershell', ['-NoProfile', '-Command', WINDOWS_STARTS], parseWindowsStarts] as const
+    : ['ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'lstart=', '-o', 'comm='], parsePsStarts] as const;
+  return new Promise(resolve => {
+    execFile(command, [...args], { encoding: 'utf8', windowsHide: true, timeout: INSPECT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, ...(platform === 'win32' ? {} : { env: { ...process.env, LC_ALL: 'C' } }) },
+      (error, stdout) => resolve(error ? undefined : parse(stdout)));
+  });
 }

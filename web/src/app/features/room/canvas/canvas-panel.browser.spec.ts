@@ -346,13 +346,14 @@ describe('CanvasPanel real-browser interaction, lifecycle, and accessibility', (
     expect(el.querySelector('mr-canvas-card-picker')?.contains(document.activeElement)).toBe(true);
     await userEvent.keyboard('{Escape}');
     await settle(fixture);
-    expect(el.querySelector('mr-canvas-card-picker')).toBeNull();
+    // The picker is a popover: it stays on the page until its way out has played.
+    await expect.poll(() => el.querySelector('mr-canvas-card-picker')).toBeNull();
 
     await userEvent.click(el.querySelector<HTMLButtonElement>('button[aria-label="Add from room"]')!);
     await settle(fixture);
     await userEvent.keyboard('road{Escape}{Escape}');
     await settle(fixture);
-    expect(el.querySelector('mr-canvas-card-picker')).toBeNull();
+    await expect.poll(() => el.querySelector('mr-canvas-card-picker')).toBeNull();
 
     // Outline: Tab leaves tree immediately, Move mode responds to arrows, Go-to focuses stage, deleting last row keeps focus inside panel.
     store.setViewMode('outline');

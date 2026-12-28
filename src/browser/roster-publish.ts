@@ -12,7 +12,10 @@ import {
   type DeviceCapability, type MemberAdk, type RemovedRosterEntry, type RosterBody, type RosterEntry, type SignFn, type SignedRoster,
 } from './relay-crypto';
 import { isValidMemberAdkShape, rosterKnown, signDelegatedEntry, signDeviceCapability, splitByCapability, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from './roster-crypto';
-import { bindingHolds, isMemberBinding, MAX_LOCAL_ROSTER_HISTORY, ROSTER_MAX_AHEAD_MS, type LocalRemoval, type MemberBinding, type TrustedDevices } from './roster-trust';
+import {
+  bindingHolds, canDeviceFailoverHost, hasOtherFailoverHost, HOST_FAILOVER_ONLINE_DEBOUNCE_MS, isEligibleHostPublisher, isMemberBinding, isStaleRosterError,
+  MAX_LOCAL_ROSTER_HISTORY, roomSupportsHostFailover, ROSTER_MAX_AHEAD_MS, type LocalRemoval, type MemberBinding, type TrustedDevices,
+} from './roster-trust';
 import { freshAdmissionTime, hostClockWarning, nextMemberJoins, rosterSignedAt, stampAdmissions } from './roster-stamp';
 import { DEVICE_SHARE, shareMembers, withWorkspace, deviceHasWorkspace } from './roster-workspace';
 import { pruneRemovedEntries, type MemberCertLimiter } from './roster-bounds';
@@ -181,9 +184,20 @@ export async function nextHostRoster(input: {
   prunedRemoved?: Set<string>;
   /** Signing function for the next roster (defaults to this browser device's `storage.sign`). */
   signFn?: SignFn;
-}): Promise<{ roster?: SignedRoster; check?: RosterCheck }> {
+  /**
+   * When true, compare the would-be roster contents against `current` even when `current.body.host !== deviceId`
+   * (same-member multi-device failover), so nothing is signed when nothing changed and `current` is fresh.
+   */
+  allowFailover?: boolean;
+  /**
+   * Optional hook invoked right before signing when a change/refresh IS due: returning true defers signing (used by
+   * online-host failover debounce so a secondary host device avoids pointless ping-pong while `prev.host` is online).
+   */
+  shouldDefer?: () => boolean;
+}): Promise<{ roster?: SignedRoster; check?: RosterCheck; deferred?: true }> {
   const { roomId, deviceId, now, status } = input;
   const currentRoster = input.current;
+  const compareCurrent = !!currentRoster && (currentRoster.body.host === deviceId || !!input.allowFailover);
   // Nothing to do when the room's devices and removals are as the host last compared them, and the roster is not due.
   const devicesSig = (status.devices || []).map(d => {
     const m = status.members?.find(member => member.id === d.memberId);
@@ -204,7 +218,7 @@ export async function nextHostRoster(input: {
     // A share is pending while the member is in the room without the workspace (one who departed has none to share); one
     // asked for by device, once the roster lists the device (until then its listing brings the next roster anyway).
     && ![...shareMembers(share, currentRoster.body.devices)].some(id => currentRoster.body.memberJoins?.some(j => j.id === id && !j.left && !j.workspace));
-  if (currentRoster && currentRoster.body.host === deviceId && historySame && last && last.rosterSig === currentRoster.signature
+  if (compareCurrent && historySame && last && last.rosterSig === currentRoster.signature
     && last.devicesSig === devicesSig && last.removedSig === removedSig && last.vouchesSig === vouchesSig && last.trustSig === trustSig
     && last.onlyMembership === onlyMembership && last.sameDevices && !stale) return {};
   const entries: RosterEntry[] = [];
@@ -275,8 +289,9 @@ export async function nextHostRoster(input: {
   const stamped = stampAdmissions(entries, { current: currentRoster, now, serviceTime: e => memberJoinedAt(status, e.memberId), kept: input.kept ?? [] });
   // The member record never drops anyone: once it is full, a new member stays out (nextMemberJoins). A member left with
   // no device departs in this roster, and a device listed under its id later starts a new membership.
+  const ownerMemberId = stamped.find(e => e.id === deviceId)?.memberId ?? status.ownerId;
   const recorded = stamped.some(e => e.admittedAt !== undefined)
-    ? nextMemberJoins(currentRoster, stamped, status.ownerId, { at: freshAdmissionTime(currentRoster, now) }) : undefined;
+    ? nextMemberJoins(currentRoster, stamped, ownerMemberId, { at: freshAdmissionTime(currentRoster, now) }) : undefined;
   if (recorded) recorded.memberJoins = withWorkspace(currentRoster, recorded.memberJoins, wantHistory, shareMembers(share, recorded.entries));
   if (recorded?.refused.length) console.warn(`The roster records ${MAX_ROSTER_MEMBERS} members, its most: not listing new member(s) ${recorded.refused.map(id => id.slice(0, 8)).join(', ')}.`);
   entries.splice(0, entries.length, ...(recorded?.entries ?? stamped));
@@ -375,7 +390,7 @@ export async function nextHostRoster(input: {
 
   let sameDevices = false;
   let check: RosterCheck | undefined;
-  if (currentRoster && currentRoster.body.host === deviceId) {
+  if (compareCurrent) {
     if (last
       && last.rosterSig === currentRoster.signature
       && last.devicesSig === devicesSig
@@ -400,6 +415,7 @@ export async function nextHostRoster(input: {
     }
   }
   if (sameDevices && historySame && !stale) return check ? { check } : {};
+  if (input.shouldDefer?.()) return { ...(check ? { check } : {}), deferred: true };
 
   const body: RosterBody = {
     v: 1,
@@ -668,11 +684,64 @@ async function adoptOwn(p: BrowserPeers, status: RoomStatus, roster: SignedRoste
 }
 
 /**
+ * Persists a multi-device CAS roster candidate (`roster-pending-cas:`) WITHOUT adopting it locally yet: this device
+ * never signs a second conflicting roster under the same version if delivery fails or reloads, and never forks locally
+ * if another eligible host device wins CAS (`409 stale-roster`).
+ */
+async function keepPendingCas(p: BrowserPeers, candidate: SignedRoster | undefined): Promise<void> {
+  await p['put'](candidate ? [[p['pendingCasKey'], candidate]] : [], candidate ? [] : [p['pendingCasKey']]);
+  p['pendingCas'] = candidate;
+  if (!candidate) {
+    p['pendingCasStaleAt'] = 0;
+    p['unpublishedTries'] = 0;
+  }
+}
+
+async function clearPendingCas(p: BrowserPeers): Promise<void> {
+  if (!p['pendingCas']) return;
+  await keepPendingCas(p, undefined).catch(() => {
+    p['pendingCas'] = undefined;
+    p['pendingCasStaleAt'] = 0;
+    p['unpublishedTries'] = 0;
+  });
+}
+
+/**
+ * Delivers one multi-device CAS candidate to the coordinator: adopts it ONLY once the coordinator confirms it holds
+ * that roster (`holds`), treats `409 stale-roster` as a benign CAS loss (waits for the winning roster on status so no
+ * local fork occurs), and counts any other refusal toward `unpublishedTries` while retaining the exact candidate.
+ * Returns `true` iff the coordinator confirmed and this device adopted the candidate.
+ */
+async function deliverPendingCas(p: BrowserPeers, status: RoomStatus, candidate: SignedRoster, now: number): Promise<boolean> {
+  let answer: RoomStatus | undefined;
+  try {
+    answer = answerFields('roster-publish', { roster: candidate }, await p['api'].command('roster-publish', p['roomId'], { roster: candidate })) as RoomStatus;
+  } catch (error) {
+    if (isStaleRosterError(error)) {
+      p['pendingCasStaleAt'] = now;
+      p['failoverWait'] = undefined;
+      return false;
+    }
+    p['unpublishedTries']++;
+    return false;
+  }
+  if (!await holds(p, answer?.roster, candidate)) {
+    p['unpublishedTries']++;
+    return false;
+  }
+  p['failoverWait'] = undefined;
+  await clearPendingCas(p);
+  await p['verifyIncomingRoster']({ ...status, roster: answer?.roster ?? candidate });
+  return true;
+}
+
+/**
  * The host's roster pass, for BrowserPeers.maybePublishRoster, whose guards decide whether this device may sign (`sign`:
- * it hosts the roster it holds, `current`, or may start a first one). Adopts any roster it signed and has not adopted
- * yet (one kept before a reload), signs the next one when the room changed or the last one is due for renewal
- * (nextHostRoster), and delivers what the room service does not have yet. While a roster waits for delivery, nothing is
- * signed only to renew one (a renewal only refreshes its date), and once MAX_LOCAL_ROSTER_HISTORY wait, nothing at all.
+ * it hosts the roster it holds, `current`, may fail over as another non-delegated human device of the host member, or
+ * may start a first one). Adopts any roster it signed and has not adopted yet (one kept before a reload), signs the next
+ * one when the room changed or the last one is due for renewal (nextHostRoster), and delivers what the room service does
+ * not have yet. In rooms with multiple failover-capable host devices, publishes via CAS-first (`pendingCas`) so a
+ * concurrent `409 stale-roster` race converges cleanly without local forks or host ping-pong.
  */
 export async function publishHostRoster(p: BrowserPeers, status: RoomStatus, now: number, current: SignedRoster | undefined, refreshMs: number, sign = true): Promise<void> {
   // The chain runs from the newest roster verified (rosterAnchor), one with devices waiting for a capability included.
@@ -681,12 +750,86 @@ export async function publishHostRoster(p: BrowserPeers, status: RoomStatus, now
     if (!held || step.body.version === held.body.version + 1) await p['verifyIncomingRoster']({ ...status, roster: step });
   }
   current = p['rosterAnchor'] ?? current;
+
+  // Reconcile any persisted multi-device CAS candidate against the current anchor and served roster first.
+  if (p['pendingCas']) {
+    const pending = p['pendingCas'];
+    if (current && pending.body.version <= current.body.version) {
+      await clearPendingCas(p);
+    } else if (current && pending.body.version === current.body.version + 1 && pending.body.prev !== await hashRosterBody(current.body)) {
+      await clearPendingCas(p);
+    } else if (status.roster && await holds(p, status.roster, pending)) {
+      p['failoverWait'] = undefined;
+      await clearPendingCas(p);
+      await p['verifyIncomingRoster'](status);
+      current = p['rosterAnchor'] ?? current;
+    }
+  }
+
   const queued = p['unpublished'];
+  if (queued.length) {
+    // Drain any pre-existing single-host unpublished queue before starting a multi-device CAS candidate.
+    if (sign && (!current || current.body.host === p['deviceId']) && !p['unpublishedLost'] && !p['removalsUnreadable'] && queued.length < MAX_LOCAL_ROSTER_HISTORY) {
+      const next = await nextHostRoster({
+        roomId: p['roomId'], deviceId: p['deviceId'], now, status, current, kept: p['rosterHistoryCache'], refreshMs: Infinity, onlyMembership: true,
+        lastCheck: p['lastRosterCheck'],
+        trust: () => p['trust'],
+        vouches: () => p['vouches'],
+        vouchHolds: (v, dev, s) => p['vouchHolds'](v, dev, s),
+        savePinnedVouches: () => p['savePinnedVouches'](),
+        localRemovals: p['localRemovals'],
+        trustedBefore: p['trustedBefore'],
+        encBindingCache: p['encBindingCache'],
+        stats: p['rosterCheckStats'],
+        ownCapability: () => {
+          const self = status.devices!.find(d => d.id === p['deviceId'])!;
+          return ownCapability(p, self.enc!, self.encVersion!);
+        },
+        capCache: p['capCache'],
+        ...wanted(p, current),
+        ...removalPruningHooks(p, current),
+      });
+      if (next.check) p['lastRosterCheck'] = next.check;
+      if (next.roster) {
+        p['lastRosterPublishAt'] = now;
+        await adoptOwn(p, status, next.roster);
+      }
+    }
+    p['lastRosterPublishAt'] = now;
+    await deliverUnpublished(p, status.roster);
+    return;
+  }
+
+  if (p['pendingCas']) {
+    // After a 409 stale-roster, wait briefly for status to deliver the winning roster rather than hammering publish.
+    if (p['pendingCasStaleAt'] > 0 && now - p['pendingCasStaleAt'] < HOST_FAILOVER_ONLINE_DEBOUNCE_MS) return;
+    p['lastRosterPublishAt'] = now;
+    await deliverPendingCas(p, status, p['pendingCas'], now);
+    return;
+  }
+
+  const removedIds = p['removedHere'](current).ids;
+  const failoverReady = !!current && roomSupportsHostFailover(status, p['deviceId'], { removedIds });
+  const failoverBase = current && current.body.host !== p['deviceId'] ? current : undefined;
+  const isFailoverClaim = !!failoverBase;
+  const eligible = !current || isEligibleHostPublisher(current.body, p['deviceId']);
+  const multiDeviceCas = !!current && failoverReady && (isFailoverClaim || hasOtherFailoverHost(current.body, p['deviceId']));
+
   // Nothing is signed while the removals this host recorded cannot be read (removalsUnreadable): a roster could list a
   // device it removed again.
-  if (sign && (!current || current.body.host === p['deviceId']) && !p['unpublishedLost'] && !p['removalsUnreadable'] && queued.length < MAX_LOCAL_ROSTER_HISTORY) {
+  if (sign && eligible && (!failoverBase || (Boolean(canDeviceFailoverHost(failoverBase.body, p['deviceId'])) && failoverReady))
+    && !p['unpublishedLost'] && !(multiDeviceCas && p['pendingCasLost']) && !p['removalsUnreadable']) {
+    const prevHostDev = failoverBase ? status.devices?.find(d => d.id === failoverBase.body.host) : undefined;
+    const prevHostGone = !!failoverBase && (
+      !prevHostDev
+      || p['localRemovals'].some(r => r.id === failoverBase.body.host)
+      || status.formerDevices?.some(f => f.id === failoverBase.body.host)
+    );
+    const prevHostOnline = !!failoverBase && !prevHostGone && !!prevHostDev?.session;
+    const localAsk = wanted(p, current);
+    const hasLocalHostAsk = localAsk.history !== undefined || (localAsk.share !== undefined && localAsk.share.size > 0);
     const next = await nextHostRoster({
-      roomId: p['roomId'], deviceId: p['deviceId'], now, status, current, kept: p['rosterHistoryCache'], refreshMs: queued.length ? Infinity : refreshMs, onlyMembership: queued.length > 0,
+      roomId: p['roomId'], deviceId: p['deviceId'], now, status, current, kept: p['rosterHistoryCache'], refreshMs, onlyMembership: false,
       lastCheck: p['lastRosterCheck'],
       trust: () => p['trust'],
       vouches: () => p['vouches'],
@@ -703,13 +846,36 @@ export async function publishHostRoster(p: BrowserPeers, status: RoomStatus, now
         return ownCapability(p, self.enc!, self.encVersion!);
       },
       capCache: p['capCache'],
+      allowFailover: isFailoverClaim,
+      ...(failoverBase ? {
+        shouldDefer: () => {
+          if (!prevHostOnline || hasLocalHostAsk) {
+            p['failoverWait'] = undefined;
+            return false;
+          }
+          const wait = p['failoverWait'];
+          if (!wait || wait.version !== failoverBase.body.version) {
+            p['failoverWait'] = { version: failoverBase.body.version, since: now };
+            return true;
+          }
+          return now - wait.since < HOST_FAILOVER_ONLINE_DEBOUNCE_MS;
+        },
+      } : {}),
       // History for newcomers and workspace shares as this device, the host, was asked to set them, stamped with the
       // roster they follow (BrowserPeers.historyWanted, workspaceShares; roster-gossip.ts carryAsked carries them on).
-      ...wanted(p, current),
+      ...localAsk,
       ...removalPruningHooks(p, current),
     });
     if (next.check) p['lastRosterCheck'] = next.check;
+    if (!next.roster && !next.deferred) p['failoverWait'] = undefined;
     if (next.roster) {
+      if (multiDeviceCas) {
+        if (p['stopped'] || p['rosterAnchor'] !== current || next.roster.body.version <= p['highestRosterVersion']) return;
+        p['lastRosterPublishAt'] = now;
+        await keepPendingCas(p, next.roster);
+        await deliverPendingCas(p, status, next.roster, now);
+        return;
+      }
       p['lastRosterPublishAt'] = now;
       await adoptOwn(p, status, next.roster);
     }
@@ -771,10 +937,44 @@ export async function publishHostTransfer(p: BrowserPeers, newHostDeviceId: stri
   if (!current.body.devices.some(d => d.id === newHostDeviceId)) {
     throw domainError('host-transfer-target-missing', 'New host device must be present in the verified roster.');
   }
-  if (p['unpublishedLost'] || p['unpublished'].length >= MAX_LOCAL_ROSTER_HISTORY) {
+  if (
+    p['unpublishedLost']
+    || p['unpublished'].length >= MAX_LOCAL_ROSTER_HISTORY
+    || p['pendingCas']
+    || p['pendingCasLost']
+    || p['removalsUnreadable']
+    || p['rosterBehind']
+    || p['rosterFork']
+    || p['rosterAhead']
+    || p['rosterPastHistory']()
+  ) {
     throw domainError('host-transfer-unsent', 'The room service has not taken the rosters this device signed; try again once it has.');
   }
+  const removedIds = p['removedHere'](current).ids;
+  const multiDeviceCas = !p['unpublished'].length
+    && hasOtherFailoverHost(current.body, p['deviceId'])
+    && roomSupportsHostFailover(status, p['deviceId'], { removedIds });
   const roster = await hostTransferRoster(p['roomId'], current, newHostDeviceId, p['now']());
+  if (multiDeviceCas) {
+    if (
+      p['stopped']
+      || p['rosterAnchor'] !== current
+      || p['pendingCas']
+      || p['rosterBehind']
+      || p['rosterFork']
+      || p['rosterAhead']
+      || p['rosterPastHistory']()
+    ) {
+      throw domainError('host-transfer-unsent', 'The room roster changed before the host transfer could be published; refresh and try again.');
+    }
+    p['lastRosterPublishAt'] = p['now']();
+    await keepPendingCas(p, roster);
+    const confirmed = await deliverPendingCas(p, status, roster, p['now']());
+    if (!confirmed) {
+      throw domainError('host-transfer-unsent', 'The room service could not confirm the host transfer; refresh and try again.');
+    }
+    return roster;
+  }
   if (!await adoptOwn(p, status, roster)) throw domainError('host-transfer-unsent', 'This device already signed a roster under that version; try again once the room service takes it.');
   await deliverUnpublished(p, undefined);
   return roster;
@@ -801,14 +1001,18 @@ export async function publishOwnKey(p: BrowserPeers, status: RoomStatus): Promis
   if (!selfDev) return;
   const keyCurrent = selfDev.enc === id.encPublicKey && selfDev.encVersion === id.encVersion && !!selfDev.encSig;
   // The capability statement goes with the key it is bound to (relay-crypto.ts, DeviceCapability); one the service
-  // relays for this key at this release's level is enough. A service that does not keep it is asked once a minute.
+  // relays for this key at this release's level is enough. Also advertise `hostFailover: true` once per key so rooms
+  // can engage multi-device host failover without splitting legacy v2 peers (and without looping against old servers).
   const capKey = `${id.encPublicKey}|${id.encVersion}`;
   if (keyCurrent && selfDev.cap && selfDev.cap.level >= DEVICE_CAPABILITY_LEVEL
-    && await verifyDeviceCapability(id.publicKey, { room: p['roomId'], deviceId: p['deviceId'], enc: id.encPublicKey, encVersion: id.encVersion }, selfDev.cap)) return;
+    && await verifyDeviceCapability(id.publicKey, { room: p['roomId'], deviceId: p['deviceId'], enc: id.encPublicKey, encVersion: id.encVersion }, selfDev.cap)) {
+    if (selfDev.hostFailover === true || p['hostFailoverAskedFor'] === capKey) return;
+  }
   if (keyCurrent && p['capAskedFor'] === capKey && now - p['lastEncPublishAt'] < 60_000) return;
   p['lastEncPublishAt'] = now;
   const binding = await signDeviceEncKey(p['roomId']);
   const cap = await ownCapability(p, binding.enc, binding.encVersion);
+  await p['api'].command('profile', p['roomId'], { ...binding, cap, hostFailover: true });
   p['capAskedFor'] = `${binding.enc}|${binding.encVersion}`;
-  await p['api'].command('profile', p['roomId'], { ...binding, cap });
+  p['hostFailoverAskedFor'] = `${binding.enc}|${binding.encVersion}`;
 }
