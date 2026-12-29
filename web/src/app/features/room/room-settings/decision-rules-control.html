@@ -1,0 +1,29 @@
+@let d = t().roomSettings.rules.decisions;
+
+<div class="mr-decision-rules" role="group" [attr.aria-label]="d.label">
+  <span class="mr-decision-rules__label">{{ d.label }}</span>
+  <div class="mr-decision-rules__row">
+    <span class="mr-decision-rules__name">{{ d.votesLabel }}</span>
+    <mr-select
+      [value]="votes()"
+      [options]="votesOptions()"
+      [ariaLabel]="d.votesLabel"
+      [disabled]="disabled()"
+      size="compact"
+      (valueChange)="choose($event ?? 0, closeAfter())"
+    />
+  </div>
+  <div class="mr-decision-rules__row">
+    <span class="mr-decision-rules__name">{{ d.closeAfterLabel }}</span>
+    <mr-select
+      [value]="closeAfter()"
+      [options]="closeAfterOptions()"
+      [ariaLabel]="d.closeAfterLabel"
+      [disabled]="disabled()"
+      size="compact"
+      (valueChange)="choose(votes(), $event ?? 0)"
+    />
+  </div>
+  <p class="mr-decision-rules__note">{{ votes() ? d.votesNote : d.majorityNote }}</p>
+  <p class="mr-decision-rules__note">{{ d.closeAfterNote }}</p>
+</div>

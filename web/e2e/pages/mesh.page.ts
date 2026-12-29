@@ -39,8 +39,8 @@ export class MeshDialogPageObject {
     await this.detail().getByRole('button', { name: /Mention|Mencionar/ }).click();
   }
 
-  async openRoomDetails(): Promise<void> {
-    await this.detail().getByRole('button', { name: /Room details|Detalhes da sala/ }).click();
+  async openMembers(): Promise<void> {
+    await this.detail().getByRole('button', { name: /^(?:Members|Membros)$/ }).click();
   }
 
   async close(): Promise<void> {

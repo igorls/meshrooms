@@ -22,6 +22,7 @@ import { MessageRow } from './message-row';
 import { ResponseStackRow } from './response-stack';
 import { ThreadPill } from './thread-pill';
 import { OutcomeCard } from './outcome-card';
+import { HistoryNoteRow } from './history-note';
 import { RenameLineRow } from './rename-line';
 import { RoomRenameLine } from './room-rename-line';
 import { tooltipOf } from '../../../ui/tooltip/tooltip.harness';
@@ -993,6 +994,52 @@ describe('Room conversation', () => {
     });
     await fixture.whenStable();
     expect(fixture.nativeElement.textContent).toContain('You renamed Codex to Reviewer');
+  });
+
+  it('says with whom earlier messages were shared, to everyone, and where the viewer’s own stand', async () => {
+    const line = TestBed.createComponent(RoomRenameLine);
+    const row = { kind: 'history-line' as const, key: 'rename:h', history: 'shared' as const, sharedName: 'Bia', sharedIsSelf: false, at: 1_700_000_000_000, estimate: 40 };
+    const said = async (change: object) => {
+      line.componentRef.setInput('row', { ...row, ...change });
+      await line.whenStable();
+      return (line.nativeElement as HTMLElement).querySelector('.mr-room-rename-line__text')?.textContent?.trim();
+    };
+    expect(await said({})).toBe('Earlier messages were shared with Bia');
+    expect(await said({ sharedIsSelf: true })).toBe('Earlier messages were shared with you');
+    expect(await said({ sharedName: null })).toBe('Earlier messages were shared with a former member');
+    expect(await said({ history: 'opened', sharedName: null })).toBe('New people can now see earlier messages when the host admits them');
+
+    const note = TestBed.createComponent(HistoryNoteRow);
+    for (const [noteKind, text] of [
+      ['unshared', 'wasn’t shared with you'],
+      ['getting', 'Getting earlier messages…'],
+      ['waiting', 'when someone who has them is online'],
+    ] as const) {
+      note.componentRef.setInput('row', { kind: 'history-note', key: 'history-note:earlier', noteKind, estimate: 36 });
+      await note.whenStable();
+      const el = (note.nativeElement as HTMLElement).querySelector('p')!;
+      expect(el.textContent).toContain(text);
+      expect([el.getAttribute('role'), el.classList.contains('is-alert')]).toEqual(['status', false]);
+    }
+  });
+
+  it('says who made whom the host, to each of them and to everyone else', async () => {
+    const line = TestBed.createComponent(RoomRenameLine);
+    const row = { kind: 'host-line' as const, key: 'rename:host:3', hostName: 'Bia', hostIsSelf: false, by: { name: 'Ada', isSelf: false }, at: 1_700_000_000_000, estimate: 40 };
+    const said = async (change: object) => {
+      line.componentRef.setInput('row', { ...row, ...change });
+      await line.whenStable();
+      return (line.nativeElement as HTMLElement).querySelector('.mr-room-rename-line__text')?.textContent?.trim();
+    };
+    expect(await said({})).toBe('Ada made Bia the host');
+    expect(await said({ hostIsSelf: true })).toBe('Ada made you the host');
+    expect(await said({ by: { name: 'Ada', isSelf: true } })).toBe('You made Bia the host');
+    expect(await said({ by: { name: null, isSelf: false } })).toBe('Former member made Bia the host');
+    expect(await said({ hostName: null })).toBe('Ada made a former member the host');
+    // Who handed it over is not known to this device.
+    expect(await said({ by: null })).toBe('Bia is now the host');
+    expect(await said({ by: null, hostIsSelf: true })).toBe('You’re now the host');
+    expect(await said({ by: null, hostName: null })).toBe('Former member is now the host');
   });
 
   it('renders a room rename as a divider naming who renamed it, from what to what', async () => {

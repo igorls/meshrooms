@@ -24,15 +24,13 @@ const ROOM = '11111111-1111-4111-8111-111111111112';
   imports: [SidePane],
   template: `
     <main>
-      <button id="details-opener" type="button" (click)="open()">Details</button>
-      <mr-side-pane [coveringOverride]="true" [needsYouOverride]="2" />
+      <button id="work-opener" type="button">Work</button>
+      <mr-side-pane [roomId]="roomId" />
     </main>
   `,
 })
 class SidePaneBrowserHost {
-  open(): void {
-    // Triggered in spec.
-  }
+  readonly roomId = ROOM;
 }
 
 describe('SidePane (browser mode)', () => {
@@ -46,7 +44,7 @@ describe('SidePane (browser mode)', () => {
       label: 'Test plane',
       start: () => Promise.resolve({ deviceId: 'dev-1', recent: [], name: 'Ada' }),
       health: () => Promise.resolve({}),
-      roomInfo: () => Promise.resolve({ title: 'Side Pane Room', historyForNewcomers: true }),
+      roomInfo: () => Promise.resolve({ title: 'Side Pane Room', newcomers: 'since' as const }),
       roomOrigin: () => 'http://localhost',
       open: () => Promise.resolve(),
       close: () => Promise.resolve(),
@@ -64,7 +62,7 @@ describe('SidePane (browser mode)', () => {
     };
   }
 
-  it('passes axe in light and dark modes, switches via ArrowRight with 440ms glider, renders pt-BR, and returns focus on Escape', async () => {
+  it('passes axe in light and dark, on the first page and on one task, renders pt-BR, and returns focus on Escape', async () => {
     TestBed.configureTestingModule({
       imports: [SidePaneBrowserHost],
       providers: [
@@ -116,51 +114,50 @@ describe('SidePane (browser mode)', () => {
     await fixture.whenStable();
 
     const hostEl = fixture.nativeElement as HTMLElement;
-    const opener = hostEl.querySelector('#details-opener') as HTMLButtonElement;
+    const opener = hostEl.querySelector('#work-opener') as HTMLButtonElement;
     opener.focus();
+    TestBed.inject(BoardStore).apply(1, {
+      tasks: [
+        {
+          id: 't-1',
+          title: 'Fix the upload crash',
+          notes: '',
+          status: 'doing',
+          assigneeId: 'm-1',
+          createdBy: 'm-1',
+          updatedBy: 'm-1',
+          updatedAt: new Date().toISOString(),
+          revision: 1,
+        },
+      ],
+      ops: [],
+    });
 
-    sidePanel.openWork(undefined, 'details-opener');
-    fixture.detectChanges();
+    sidePanel.openHome('work-opener');
     await fixture.whenStable();
 
-    const aside = hostEl.querySelector('#browser-room-details') as HTMLElement;
+    const aside = hostEl.querySelector('#browser-work') as HTMLElement;
     expect(aside.hidden).toBe(false);
-    expect(aside.textContent).toContain('Conversation (2 waiting)');
+    const serious = async () =>
+      (await axe.run(hostEl)).violations.filter(v => v.impact === 'serious' || v.impact === 'critical').map(v => v.id);
+    for (const theme of ['light', 'dark']) {
+      document.documentElement.setAttribute('data-theme', theme);
+      sidePanel.openHome();
+      await fixture.whenStable();
+      await Promise.allSettled(document.getAnimations().map(a => a.finished));
+      expect(await serious(), `${theme} home`).toEqual([]);
+      aside.querySelector<HTMLButtonElement>('[data-work-doing]')!.click();
+      await fixture.whenStable();
+      await Promise.allSettled(document.getAnimations().map(a => a.finished));
+      expect(aside.querySelector('mr-this-work')).not.toBeNull();
+      expect(await serious(), `${theme} task`).toEqual([]);
+    }
 
-    const glider = aside.querySelector('.mr-glider') as HTMLElement;
-    const gliderStyle = getComputedStyle(glider);
-    expect(gliderStyle.transitionDuration).toContain('0.44s');
-
-    // Light axe clean
-    const lightAxe = await axe.run(hostEl);
-    expect(lightAxe.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
-
-    // Keyboard ArrowRight switches pane tab to Room details
-    const workTab = aside.querySelector('mr-pane-switch button[role="tab"]') as HTMLButtonElement;
-    workTab.focus();
-    workTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    fixture.detectChanges();
-    await fixture.whenStable();
-
-    expect(sidePanel.kind()).toBe('details');
-    expect(aside.textContent).not.toContain('+ Invite');
-    expect((aside.querySelector('#pane-panel-work') as HTMLElement).hidden).toBe(true);
-
-    // Dark mode + axe clean
-    document.documentElement.setAttribute('data-theme', 'dark');
-    await Promise.all(document.getAnimations().map(a => a.finished));
-    fixture.detectChanges();
-    await fixture.whenStable();
-
-    const darkAxe = await axe.run(hostEl);
-    expect(darkAxe.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
-
-    // pt-BR switch
     await i18n.setLang('pt-BR');
-    fixture.detectChanges();
+    sidePanel.openHome();
     await fixture.whenStable();
-    expect(aside.textContent).toContain('Este trabalho');
-    expect(aside.textContent).toContain('Detalhes da sala');
+    expect(aside.textContent).toContain('Atividade');
+    expect(aside.textContent).toContain('Decisões');
 
     // Escape closes and returns focus to opener
     aside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

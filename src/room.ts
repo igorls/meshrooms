@@ -50,6 +50,11 @@ export type Message = {
   deviceId?: string;
   /** True when another device already published an earlier message with the same `id` (ID collision copy). */
   collidingCopy?: true;
+  /**
+   * Sent before this agent joined, and handed to it later because the host shared the room's earlier history with it
+   * (src/browser/roster-newcomers.ts): there to be read, and never a reason to wake it (collab.ts, wakes).
+   */
+  beforeJoined?: true;
   /** `<deviceId>:<id>`, set when more than one message in the room has this `id`: it names this one alone. */
   messageKey?: string;
 };

@@ -1456,8 +1456,12 @@ export class TuiController {
     const roomId = this.state.activeRoomId;
     if (!roomId) return;
     try {
-      await this.client.decideJoinRequest(roomId, requestId, decision);
-      this.showToast(decision === "admit" ? "Admitted member" : "Declined join request", "success");
+      const everything = activeRoomCache(this.state)?.waiting.find((r) => r.id === requestId)?.everything === true;
+      await this.client.decideJoinRequest(roomId, requestId, decision, everything);
+      this.showToast(
+        decision === "decline" ? "Declined join request" : everything ? "Admitted, with the earlier messages" : "Admitted member",
+        "success",
+      );
       const rooms = await this.client.rooms();
       applyRoomsSnapshot(this.state, rooms);
       await this.loadRoomView(roomId);

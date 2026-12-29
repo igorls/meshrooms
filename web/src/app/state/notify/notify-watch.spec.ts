@@ -171,6 +171,20 @@ describe('NotifyWatch: what this browser tells the person outside the page', () 
     expect(notes[1].options).toMatchObject({ body: '2 things need you in Design Room.', tag: `room:${ROOM_B}` });
   });
 
+  it('says nothing about earlier messages shared with someone who joined later, and tells what comes after', async () => {
+    const { rooms } = setup();
+    rooms.applyCounts({ [ROOM_B]: { unread: 0, mentions: 0 } });
+    rooms.applyDigests({ [ROOM_B]: digest() });
+    await quiet(0);
+    const old: DigestItem = { kind: 'decision', key: 'k1', question: 'Which region?', at: Date.now() - 3_600_000, closesAt: null, earlier: true };
+    rooms.applyDigests({ [ROOM_B]: digest(old) });
+    await quiet(0);
+    rooms.applyCounts({ [ROOM_B]: { unread: 1, mentions: 1 } });
+    rooms.applyDigests({ [ROOM_B]: digest(old, mention('m2', 'welcome')) });
+    await settle(1);
+    expect(notes[0].options?.body).toBe('Alex mentioned you: welcome');
+  });
+
   it('says nothing while the person is looking, and takes a room\'s notification down once they read it', async () => {
     const { rooms } = setup();
     rooms.applyCounts({ [ROOM_B]: { unread: 0, mentions: 0 } });

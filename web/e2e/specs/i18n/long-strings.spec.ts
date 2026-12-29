@@ -12,7 +12,8 @@ import { InviteDialogPageObject } from '../../pages/invite.page';
 import { LobbyPage } from '../../pages/lobby.page';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
 import { PhonePairingPageObject } from '../../pages/phone.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { FilesPage } from '../../pages/files.page';
+import { ROOM_SETTINGS_TABS, RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { ShellPage } from '../../pages/shell.page';
@@ -62,7 +63,7 @@ async function assertControlsNotClipped(page: Page, scopeName: string): Promise<
       if (
         openDialogs.length > 0 &&
         r.bottom > vh + 2 &&
-        !el.closest('.mr-dialog-body, .mr-person-invite__body, .mr-agent-invite__body, .mr-phone-pairing__body')
+        !el.closest('.mr-room-settings__body, .mr-dialog-body, .mr-person-invite__body, .mr-agent-invite__body, .mr-phone-pairing__body')
       ) {
         issues.push(`dialog-offscreen-y (${Math.round(r.bottom)} > ${vh}): ${label}`);
       }
@@ -117,7 +118,8 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         const composer = new ComposerPage(page);
         const pane = new SidePanePage(page);
         const work = new ThisWorkPage(page);
-        const details = new RoomDetailsPage(page);
+        const settings = new RoomSettingsPageObject(page);
+        const files = new FilesPage(page);
         const decisions = new DecisionsPage(page);
         const board = new BoardPage(page);
         const invite = new InviteDialogPageObject(page);
@@ -201,9 +203,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         // Connect agent -> AgentStrip + MeshDialog
         const scripted = agents.create();
         await scripted.connect(match![0]);
-        const meshReady = page
-          .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
-          .first();
+        const meshReady = room.agentHere();
         await expect
           .poll(
             async () => {
@@ -231,7 +231,7 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await assertControlsNotClipped(page, 'MeshDialog detail');
         await mesh.close();
 
-        // 6. SidePane: Task Board -> This Work -> Room Details (Members/Shared/Rules/You) -> Decisions
+        // 6. The Work panel: Tasks, the first page, one task, Files; then Room settings, then Decisions
         await room.openTasks();
         await expect(board.root()).toBeVisible();
         await board.newTaskInput().fill(LONG_TASK_TITLE);
@@ -239,33 +239,29 @@ mrTest.describe('M6 i18n expanded en-XA & long-strings layout hardening @F1 @F2 
         await expect(board.taskCard(LONG_TASK_TITLE)).toBeVisible();
         await expectNoHorizontalOverflow(page);
         await assertControlsNotClipped(page, 'TaskBoard');
-        if (isMobile) {
-          await room.closePanel();
-        }
+        await board.advanceButton(LONG_TASK_TITLE).click();
 
-        await room.openThisWork();
-        await expect(pane.workPanel()).toBeVisible();
-        await expect(work.workRow(LONG_TASK_TITLE)).toBeVisible();
+        await room.openWork();
+        await expect(pane.workingRow(LONG_TASK_TITLE)).toBeVisible();
         await expectNoHorizontalOverflow(page);
-        await assertControlsNotClipped(page, 'SidePane ThisWork');
-        await work.workRow(LONG_TASK_TITLE).click();
+        await assertControlsNotClipped(page, 'Work first page');
+        await pane.workingRow(LONG_TASK_TITLE).click();
         await expect(work.taskDetail()).toBeVisible();
         await expectNoHorizontalOverflow(page);
-        await assertControlsNotClipped(page, 'SidePane TaskDetail');
+        await assertControlsNotClipped(page, 'Work TaskDetail');
 
-        if (isMobile) {
-          await room.viewTab('details').click();
-        } else {
-          await pane.paneSwitch().getByRole('tab').nth(1).click();
-        }
-        await expect(details.root()).toBeVisible();
-        const detailTabs = details.tabList().getByRole('tab');
-        for (let i = 0; i < 4; i++) {
-          await detailTabs.nth(i).click();
+        await room.openFiles();
+        await expect(files.shared()).toBeVisible();
+        await expectNoHorizontalOverflow(page);
+        await assertControlsNotClipped(page, 'Files');
+
+        await room.openSettings();
+        for (const tab of ROOM_SETTINGS_TABS) {
+          await settings.show(tab);
           await expectNoHorizontalOverflow(page);
-          await assertControlsNotClipped(page, `RoomDetails tab ${i}`);
+          await assertControlsNotClipped(page, `RoomSettings ${tab}`);
         }
-        await room.closePanel();
+        await settings.close();
 
         await room.openDecisions();
         await expect(decisions.panel()).toBeVisible();

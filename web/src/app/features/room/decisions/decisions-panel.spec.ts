@@ -119,7 +119,7 @@ describe('DecisionsPanel & DecisionCard', () => {
       label: 'Test plane',
       start: () => Promise.resolve({ deviceId: 'd-1', recent: [], name: 'Ada' }),
       health: () => Promise.resolve({}),
-      roomInfo: () => Promise.resolve({ title: 'Decisions Room', historyForNewcomers: true }),
+      roomInfo: () => Promise.resolve({ title: 'Decisions Room', newcomers: 'since' as const }),
       roomOrigin: () => 'http://localhost',
       open: () => Promise.resolve(),
       close: () => Promise.resolve(),

@@ -63,10 +63,12 @@ export class InviteDialog {
     () => this.data.store?.handoffs() ?? this.data.handoffs ?? []
   );
 
-  /** The host, with history for newcomers off, chooses whether the agent gets the room's documents and canvas. */
+  /** The host chooses whether the agent gets the room's documents and canvas, where not everyone does. */
   protected readonly offerShare = computed(() => this.data.host && !!this.data.store?.canOfferWorkspace());
+  /** Likewise its earlier messages, tasks and decisions. */
+  protected readonly offerHistory = computed(() => this.data.host && !!this.data.store?.canOfferHistory());
 
-  /** The agent being replaced, when the dialog was opened from Room details → Replace agent. */
+  /** The agent being replaced, when the dialog was opened from Room settings, Members → Replace agent. */
   protected readonly replace = computed(() => {
     const target = this.data.replace;
     if (!target) return undefined;

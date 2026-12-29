@@ -81,7 +81,8 @@ export class LocalSource implements RoomSource {
     create: async input => (await this.call<{ agent: LocalAgent }>('/api/local/agents', { method: 'POST', json: input })).agent,
     remove: async id => { await this.call(`/api/local/agents/${id}`, { method: 'DELETE' }); },
     // The person device makes the agent link and the daemon redeems it: a round trip or two to the room service.
-    putIntoRoom: (roomId, identity, shareWorkspace) => this.call(`/api/local/rooms/${roomId}/agents`, { method: 'POST', json: { identity, ...(shareWorkspace ? { shareWorkspace: true } : {}) }, timeout: 60_000 }),
+    putIntoRoom: (roomId, identity, share = {}) => this.call(`/api/local/rooms/${roomId}/agents`, { method: 'POST', timeout: 60_000,
+      json: { identity, ...(share.workspace ? { shareWorkspace: true } : {}), ...(share.history ? { shareHistory: true } : {}) } }),
     bind: async (roomId, member, session) => {
       try { return await this.call<{ state: 'bound' | 'starting' }>(`/api/local/rooms/${roomId}/agents/${member}/bind`, { method: 'POST', json: { session }, timeout: 60_000 }); }
       catch (error) { if ((error as { approval?: string }).approval === 'pending') return { approval: 'pending' as const }; throw error; }

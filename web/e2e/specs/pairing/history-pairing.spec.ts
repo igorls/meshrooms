@@ -2,7 +2,7 @@ import { expectAccessible } from '../../fixtures/a11y';
 import { attachGuards } from '../../fixtures/guards';
 import { expect, test } from '../../fixtures/test';
 import { PhonePairingPageObject } from '../../pages/phone.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { LobbyPage } from '../../pages/lobby.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
@@ -15,15 +15,13 @@ test.describe('History pairing code flow @F31 @mobile', () => {
     const guards = await attachGuards(page, coordinator.origin);
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
-    const details = new RoomDetailsPage(page);
     const pairing = new PhonePairingPageObject(page);
 
     try {
       await home.goto(coordinator.origin);
       await home.createRoom('Alice', 'History Pairing Suite');
 
-      await room.openDetails();
-      await details.tab('You').click();
+      await room.openSettings('you');
       const history = pairing.historyPairingRoot();
       await history.locator('summary').click();
 
@@ -54,11 +52,11 @@ test.describe('History pairing code flow @F31 @mobile', () => {
     const roomId = await hostHome.createRoom('Host', 'Approval Pairing');
     const hostRoom = new RoomPageObject(host.page);
     await expect(hostRoom.title()).toHaveText('Approval Pairing');
-    await hostRoom.openDetails();
-    await new RoomDetailsPage(host.page).tab('Rules').click();
+    await hostRoom.openSettings('rules');
     const approve = host.page.locator('label', { hasText: 'Approve new devices' });
     await approve.locator('strong').click();
     await expect(approve.locator('input')).toBeChecked();
+    await new RoomSettingsPageObject(host.page).close();
 
     const memberLobby = new LobbyPage(member.page);
     await member.page.goto(`${coordinator.origin}/r/${roomId}`);
@@ -67,15 +65,14 @@ test.describe('History pairing code flow @F31 @mobile', () => {
     const memberRoom = new RoomPageObject(member.page);
     await expect(memberRoom.title()).toHaveText('Approval Pairing', { timeout: 20_000 });
 
-    // Sam's tablet asks with a device code; Sam types it in the room's You tab.
+    // Sam's tablet asks with a device code; Sam types it in Room settings, under You in this room.
     const tabletLobby = new LobbyPage(tablet.page);
     await tablet.page.goto(`${coordinator.origin}/r/${roomId}`);
     await tabletLobby.existingIdentityButton().click();
     await expect(tabletLobby.companionCode()).toBeVisible({ timeout: 15_000 });
     const code = ((await tabletLobby.companionCode().textContent()) ?? '').replace(/\s+/g, '');
 
-    await memberRoom.openDetails();
-    await new RoomDetailsPage(member.page).tab('You').click();
+    await memberRoom.openSettings('you');
     const history = new PhonePairingPageObject(member.page).historyPairingRoot();
     await history.locator('summary').click();
     await history.locator('input').fill(code);

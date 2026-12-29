@@ -50,7 +50,7 @@
   "lobby": {
     "joinTitleFallback": "Join room",
     "confirmOtherDeviceHeading": "Confirm on your other device",
-    "confirmOtherDeviceBody": "In this room on your trusted device, open <b>Room details</b>, then <b>Add another device</b>, and enter this code.",
+    "confirmOtherDeviceBody": "In this room on your trusted device, open <b>Room settings</b>, then <b>You in this room</b> and <b>Add another device</b>, and enter this code.",
     "waitingApprovalHeading": "Waiting for approval",
     "waitingHostHeading": "Waiting for the host to return",
     "waitingBodyOnline": "You’ll enter the conversation when the host admits you.",
@@ -84,13 +84,14 @@
     "useExistingIdentity": "Use my existing identity",
     "localDeviceNote": "This computer holds your key for this room.",
     "browserDeviceNote": "No installation or agent needed. This browser remembers your identity.",
-    "historyOnNote": "History for newcomers is on: new members receive earlier messages, tasks and decisions shared with the room.",
-    "historyOffNote": "Messages deliver directly between online devices; newcomers don’t receive earlier chat history, or earlier tasks and decisions until someone changes them (your own linked devices still receive your earlier messages).",
+    "historyAllNote": "You can also get this room’s earlier messages, tasks and decisions when the host admits you.",
+    "historySinceNote": "You’ll also see messages, tasks and decisions sent since the host turned that on, but nothing from before.",
+    "historyAfterNote": "You’ll see what’s sent after you join, unless the host shares the earlier messages when admitting you. Your own linked devices still get your earlier messages.",
     "openInApp": "Open in the desktop app",
     "openInAppNote": "Join from the desktop app on this computer instead. It asks before it joins.",
     "haveDesktopAppPair": "Have the desktop app? <slot name=\"link\" /> to pair it with this browser first.",
     "useDesktopAppLink": "Use the desktop app",
-    "haveDesktopAppFirst": "Have the desktop app? Join here first, then pair it from <b>Room details</b>, <b>Use the desktop app</b>."
+    "haveDesktopAppFirst": "Have the desktop app? Join here first, then pair it from <b>Room settings</b>, under <b>You in this room</b>."
   },
   "header": {
     "backToRooms": "Your rooms",
@@ -104,17 +105,21 @@
     },
     "inThisRoom": "in this room",
     "workingCount": "{n} working",
-    "historyNewcomersOn": "History for newcomers on",
-    "historyOnShort": "History on",
+    "newcomersOpen": "New members can read what’s sent here",
+    "newcomersOpenShort": "Open to new members",
     "decisions": "Decisions",
     "tasks": "Tasks",
-    "documents": "Documents",
+    "files": "Files",
     "canvas": "Canvas",
-    "thisWork": "This work",
-    "roomDetails": "Room details",
+    "work": "Activity",
+    "workNeedsYou": {
+      "one": "{n} thing needs you",
+      "other": "{n} things need you"
+    },
+    "members": "Members",
+    "roomSettings": "Room settings",
     "viewChat": "Chat",
     "views": "Room views",
-    "panels": "Room panels",
     "openInApp": "Open in desktop app",
     "desktopApp": "Desktop app",
     "addToApp": "Add to desktop app",
@@ -128,21 +133,14 @@
     "roomActions": "Room actions",
     "connectPhone": "Connect your phone",
     "mesh": "Mesh",
-    "roomOptions": "Room options",
     "roomName": "Room name",
-    "renameRoom": "Rename",
-    "renameRoomAria": "Rename {title}",
     "renameRoomHint": "Up to {max} characters. Everyone in the room sees the new name.",
-    "renameRoomHostOnly": "Only the host can rename this room.",
+    "renameRoomHostOnly": "Only the host and room admins can rename this room.",
     "renameRoomSave": "Save",
     "renameRoomSaving": "Saving…",
     "renameRoomEmpty": "Enter a name.",
     "renameRoomTooLong": "Use {max} characters or fewer.",
-    "renameRoomFailed": "The room wasn’t renamed. Try again.",
-    "openMembers": "Members",
-    "openShared": "Shared files",
-    "openRules": "Room rules",
-    "openYou": "Your settings"
+    "renameRoomFailed": "The room wasn’t renamed. Try again."
   },
   "requests": {
     "sectionLabel": "Join requests",
@@ -166,14 +164,16 @@
     "declineAndBlock": "Decline & block",
     "admit": "Admit",
     "enterDeviceCode": "Enter device code",
-    "shareWorkspace": "Share this room’s documents and canvas with this member, all of them, earlier ones included"
+    "shareWorkspace": "Share this room’s documents and canvas with this member, all of them, earlier ones included",
+    "shareHistory": "Share earlier messages, tasks and decisions with this member. You can only do this now.",
+    "shareHistoryAgent": "Share earlier messages, tasks and decisions with this agent. They go to its AI provider, and reading them uses tokens. You can only do this now."
   },
   "notices": {
     "roomExpiry": "This room will be removed on {date} if nobody opens it.",
     "deviceWaitingForHost": "This device is linked. It can read and send once the room’s host lists it. If this does not change, ask the host to choose “{action}” for you in the members list.",
     "deviceListStale": "This device hasn’t had a renewed device list from the room’s host for over a week, so it sends nothing and takes nothing new from other devices. Messages wait here and go out once a newer list arrives. Check your connection; if this goes on, the host’s device may be offline.",
     "deviceListBehind": "Another device in this room has a newer device list than this one, and the room service hasn’t delivered it here. Until it does, this device sends nothing and takes nothing new from other devices; messages wait here, and it keeps trying.",
-    "askDropped": "Your last change to history for newcomers or to who has the workspace was not saved: another device became the room’s host first. Change this on the host’s main device.",
+    "askDropped": "Your last change to what new members can see, or to what you share with someone, was not saved: another device became the room’s host first. Change this on the host’s main device.",
     "deviceListUnsent": "The room service isn’t accepting this room’s device list from this device, the room’s host, so the other members haven’t received the latest change. This device keeps sending it.",
     "deviceListUnsentFull": "The room service hasn’t accepted this room’s device list from this device, the room’s host, for many changes in a row, so the other members haven’t received them. This device keeps sending them, and makes no more changes to the list until the service accepts them.",
     "deviceListLost": "This device can no longer verify the room’s device list, so it sends nothing and takes nothing from other devices. To rejoin, open a fresh invite link from the host.",
@@ -225,18 +225,23 @@
       "one": "{n} day",
       "other": "{n} days"
     },
-    "reachReview": "Show in Room details",
+    "reachReview": "Show in Room settings",
     "reachDismiss": "Not now",
     "welcomeLabel": "Welcome",
     "welcomeTitle": "Welcome to your room",
-    "welcomeBody": "We picked these names so you could start right away. Change them here, or later in Room details.",
+    "welcomeBody": "We picked these names so you could start right away. Change them here, or later in Room settings.",
     "welcomeRoom": "Room",
     "welcomeYou": "You",
     "welcomeRenameRoom": "Rename the room",
     "welcomeRenameYou": "Change your name",
     "welcomeSave": "Save",
     "welcomeInvite": "Invite people",
-    "welcomeDone": "Done"
+    "welcomeDone": "Done",
+    "becameHostTitle": "You’re now the host of this room",
+    "becameHostBody": "{name} made you the host.",
+    "becameHostCan": "You can let people in, remove them and change the room’s rules.",
+    "becameHostRules": "See the rules",
+    "becameHostDone": "Got it"
   },
   "newHost": {
     "open": "Confirm new host",
@@ -334,7 +339,7 @@
     "threadNeedsHuman": "Needs your input",
     "threadOutcome": "Outcome",
     "threadMissingRoot": "Thread {label}",
-    "threadContextOpenTitle": "Open in This work",
+    "threadContextOpenTitle": "Open in Activity",
     "outcomeCardAriaLabel": "Outcome for {work} by {author}",
     "outcomeViewThread": {
       "one": "View thread ({n})",
@@ -367,6 +372,18 @@
     "claimNote": "{agent} is answering. The other agents leave this one to them.",
     "threadPauseNote": "Agents paused in this thread after {limit} agent messages. A reply from a person lets them continue.",
     "historyGap": "Some earlier messages aren’t available on this device.",
+    "historyUnshared": "Anything sent before this wasn’t shared with you when you joined.",
+    "historyGetting": "Getting earlier messages…",
+    "historyWaiting": "Earlier messages were shared with you. They’ll arrive when someone who has them is online.",
+    "historySharedSelf": "Earlier messages were shared with you",
+    "historySharedOther": "Earlier messages were shared with {name}",
+    "historySharedFormer": "Earlier messages were shared with a former member",
+    "historyOpened": "New people can now see earlier messages when the host admits them",
+    "hostMadeSelf": "{actor} made you the host",
+    "hostMadeBySelf": "You made {name} the host",
+    "hostMadeOther": "{actor} made {name} the host",
+    "hostIsSelf": "You’re now the host",
+    "hostIsOther": "{name} is now the host",
     "historyEquivocation": "Warning: this device signed conflicting messages under the same ID or sequence number.",
     "historyCollision": "Warning: another device also signed a message with this ID.",
     "dayToday": "Today",
@@ -491,7 +508,7 @@
       "other": "{n} votes from people arrived after it closed and aren’t counted."
     },
     "decisionTurnIntoTask": "Turn into a task",
-    "decisionShowInWork": "Open in This work",
+    "decisionShowInWork": "Open in Activity",
     "decisionStateOpen": "Open",
     "decisionStateClosed": "Closed",
     "decisionStateWithdrawn": "Withdrawn",
@@ -511,11 +528,12 @@
       "one": "{voters} of {n} person voted",
       "other": "{voters} of {n} people voted"
     },
+    "decisionSummaryNeeded": {
+      "one": "{voters} of {n} vote needed",
+      "other": "{voters} of {n} votes needed"
+    },
+    "decisionSummaryTied": "Tied, waiting for another vote",
     "decisionFallbackOption": "an option",
-    "attachmentFit": "Fit to screen",
-    "attachmentWidth": "Fit width",
-    "attachmentActual": "Actual size",
-    "attachmentDownload": "Download",
     "attachmentReceiving": "Receiving · {pct}%",
     "attachmentReceivingBytes": "Receiving · {pct}% · {received} / {total}",
     "attachmentFetching": "Fetching…",
@@ -537,6 +555,19 @@
     "previewNote": "HTML file from {sender}. It runs apart from this room's data. Once shown, it can send out what you type or click in it, and that you opened it.",
     "previewShow": "Preview",
     "previewFrameTitle": "{name}, preview of a file from {sender}"
+  },
+  "imageViewer": {
+    "reply": "Reply",
+    "showInChat": "Show in chat",
+    "download": "Download",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "fit": "Fit to screen",
+    "closeUp": "Look closer",
+    "images": "Images",
+    "earlier": "Previous message with images",
+    "later": "Next message with images",
+    "broken": "This image can’t be shown here. You can still download it."
   },
   "composer": {
     "inputLabel": "Message {title}",
@@ -608,6 +639,14 @@
     "askAgents": "Ask agents",
     "closesLabel": "Closes",
     "deadlineNone": "when a majority decides",
+    "deadlineRoomVotes": {
+      "one": "after {n} vote (room rule)",
+      "other": "after {n} votes (room rule)"
+    },
+    "deadlineRoom1h": "in an hour (room rule)",
+    "deadlineRoom1d": "in a day (room rule)",
+    "deadlineRoom3d": "in 3 days (room rule)",
+    "deadlineRoom7d": "in 7 days (room rule)",
     "deadline15m": "in 15 minutes",
     "deadline1h": "in an hour",
     "deadline1d": "in a day",
@@ -749,18 +788,5 @@
       "one": "{n} day",
       "other": "{n} days"
     }
-  },
-  "overview": {
-    "title": "Room overview",
-    "close": "Close overview",
-    "agents": "Agents",
-    "board": "Open task board",
-    "browse": "Open documents",
-    "idle": "Idle",
-    "working": "Working",
-    "online": "Online",
-    "offline": "Offline",
-    "quiet": "Not listening",
-    "relay": "Relay"
   }
 }

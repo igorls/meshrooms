@@ -18,7 +18,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { BrowserAgent, NotOnRoster, PERSON_STATUS_FILE, ROSTER_HISTORY_UNREADABLE_MESSAGE, RUNNER_ALIVE, admissionsPaused, ownRosterMember, readJsonStrict, readLocalRemovals, recordLocalAgent, relinkState, replaceFile, roomClosed } from './browser-agent';
+import { BrowserAgent, NotOnRoster, PERSON_STATUS_FILE, ROSTER_HISTORY_UNREADABLE_MESSAGE, RUNNER_ALIVE, admissionsPaused, ownRosterMember, readJsonStrict, readLocalRemovals, recordLocalAgent, relinkState, replaceFile, roomClosed, type AdmissionTicks } from './browser-agent';
 import { ROSTER_STALE_MS } from '../src/browser/roster-trust';
 import { mentionable, mentionsMember } from '../src/browser/unread';
 import { WATCH_STATE, WATCH_TIMING, agentHomesFile, knownAgentHomes, readSessionLedger, sessionKey, sessionLedgerFile, wakeDir, withAgentHomesLock } from './agent-watch';
@@ -454,7 +454,7 @@ export async function heldReason(person: BrowserAgent, now = Date.now(), knownDe
  * redeems it in the identity's folder at once (connectAgent). The agent then is a member the person operates, and the
  * daemon starts its runner. One already in the room (or waiting for the host) is not added again.
  */
-export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pick<AgentDeps, 'connect' | 'preflight'>, home = personHome(), now: () => number = Date.now, shareWorkspace = false) {
+export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pick<AgentDeps, 'connect' | 'preflight'>, home = personHome(), now: () => number = Date.now, share: AdmissionTicks = {}) {
   const { id } = identityOf(home, identityId);
   return withIdentity(id, async () => {
     const identity = stillThere(home, id), { room, agent: person } = personIn(home, roomId);
@@ -495,9 +495,10 @@ export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pic
     let operatorId: string | undefined;
     try { operatorId = ownRosterMember(person.dir, self, person.rosterHistory({ strict: true }).at(-1)); }
     catch (error) { throw httpError(409, error instanceof NotOnRoster ? error.message : ROSTER_HISTORY_UNREADABLE_MESSAGE); }
-    // Sharing the room's workspace with the agent (src/browser/roster-workspace.ts) counts on the roster host's device only:
-    // the host its verified roster names (verifiedHostOf), never the room service's owner.
-    const sharing = shareWorkspace && hostPin === self;
+    // Sharing the room's workspace (src/browser/roster-workspace.ts) or earlier history (src/browser/roster-newcomers.ts)
+    // with the agent counts on the roster host's device only: the host its verified roster names (verifiedHostOf), never
+    // the room service's owner.
+    const ticks = hostPin === self ? share : {};
     putLimit.take(roomId, 'agents added to this room');
     markIdentityRoom(home, identity.id, roomId);
     let token: string;
@@ -529,7 +530,7 @@ export async function putIntoRoom(identityId: unknown, roomId: string, deps: Pic
     let paused = true;
     try { paused = admissionsPaused(person.rosterHistory({ strict: true }).at(-1)); } catch { /* Unreadable: nothing recorded. */ }
     if (typeof key.id === 'string' && typeof key.publicKey === 'string' && typeof operatorId === 'string' && !paused) {
-      try { recordLocalAgent(person.dir, { id: key.id, publicKey: key.publicKey }, { operatorId }, Date.now(), sharing); } catch { /* The host can still confirm it. */ }
+      try { recordLocalAgent(person.dir, { id: key.id, publicKey: key.publicKey }, { operatorId }, Date.now(), ticks); } catch { /* The host can still confirm it. */ }
     }
     logAgents(home, { event: 'put-in-room', identity: identity.id, room: roomId, state: joined.state });
     return { identityId: identity.id, roomId, state: joined.state === 'connected' ? 'connected' as const : 'waiting' as const, runner: joined.bridge?.runner ?? null };

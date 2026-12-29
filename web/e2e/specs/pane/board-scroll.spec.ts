@@ -2,7 +2,7 @@ import { expect, test } from '../../fixtures/test';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { BoardPage } from '../../pages/board.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { FilesPage } from '../../pages/files.page';
 
 // A long task list scrolls with the wheel or a finger in every layout of the board: beside the conversation, covering
 // it as four columns (a laptop-sized window, here a short one), and on a phone. A wheel never scrolls a box whose
@@ -81,16 +81,15 @@ test.describe('Task board scrolling @F24 @mobile', () => {
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
     const board = new BoardPage(page);
-    const details = new RoomDetailsPage(page);
+    const files = new FilesPage(page);
 
     await home.goto(coordinator.origin);
     await home.createRoom('Ada', 'Issue Chip Board');
 
-    await room.openDetails();
-    await details.tab('Shared').click();
-    await details.repoInput().fill('acme/app');
-    await details.pinRepoButton().click();
-    await expect(details.root()).toContainText('acme/app');
+    await room.openFiles();
+    await files.repoInput().fill('acme/app');
+    await files.pinRepoButton().click();
+    await expect(files.root()).toContainText('acme/app');
 
     await room.openTasks();
     const count = 15;

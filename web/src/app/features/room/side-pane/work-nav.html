@@ -1,0 +1,60 @@
+<button
+  mrButton
+  variant="icon"
+  size="compact"
+  type="button"
+  class="mr-work-nav__back"
+  data-work-back
+  [attr.aria-label]="backLabel()"
+  (click)="sidePanel.back()"
+>
+  <svg mrIcon name="chevron-left" [size]="18" class="mr-work-nav__arrow" />
+</button>
+<button
+  mrMenuTrigger
+  #trigger="mrMenuTrigger"
+  [menu]="menuPanel()?.ariaMenu"
+  type="button"
+  class="mr-work-nav__title mr-focus-ring"
+  data-work-sections
+  aria-haspopup="menu"
+  [attr.aria-expanded]="trigger.expanded()"
+>
+  <span class="mr-truncate">{{ title() }}</span>
+  <span class="sr-only">, {{ t().work.sections }}</span>
+  <svg mrIcon name="chevron-down" [size]="16" class="mr-chevron mr-work-nav__chevron" />
+</button>
+
+<ng-template
+  mrPopover
+  placement="below-start"
+  [origin]="trigger.origin"
+  [open]="trigger.expanded()"
+  (dismissed)="trigger.close()"
+>
+  <!-- Escape closes this list, not the panel under it: the focus is on the list's items. -->
+  <!-- eslint-disable-next-line @angular-eslint/template/interactive-supports-focus -->
+  <div
+    mrMenu
+    class="mr-work-nav__menu"
+    [attr.aria-label]="t().work.sections"
+    (picked)="trigger.close(); onPicked($event)"
+    (keydown.escape)="$event.stopPropagation()"
+  >
+    @for (section of sections.items(); track section.id) {
+      <button
+        mrMenuItem
+        type="button"
+        [value]="section.id"
+        [attr.data-work-section]="section.id"
+        [attr.aria-current]="sidePanel.kind() === section.id ? 'true' : null"
+      >
+        <svg mrIcon [name]="section.icon" [size]="16" />
+        <span>{{ section.label }}</span>
+        @if (countOf(section.id); as open) {
+          <span class="mr-work-nav__count mr-tabular">{{ open }}</span>
+        }
+      </button>
+    }
+  </div>
+</ng-template>

@@ -1,106 +1,205 @@
-<header class="mr-dialog-header mr-image-viewer__bar">
-  <div class="mr-image-viewer__title-wrap">
-    <h2 class="mr-dialog-title mr-truncate" id="mr-image-viewer-title">{{ current()?.name }}</h2>
-    <p class="mr-image-viewer__meta mr-muted mr-tabular">{{ metaLine() }}</p>
-  </div>
-  <div class="mr-image-viewer__actions">
-    @if (nextView()) {
-      <button
-        mrButton
-        variant="secondary"
-        size="compact"
-        type="button"
-        class="mr-image-viewer__zoom-btn"
-        (click)="toggleView()"
-      >
-        <svg mrIcon [name]="nextView() === 'fit' ? 'zoom-out' : 'zoom-in'" [size]="16" />
-        <span class="mr-image-viewer__action-label">{{ toggleLabel() }}</span>
-      </button>
-    }
-    @if (showMessageLabel(); as label) {
-      <button
-        mrButton
-        variant="secondary"
-        size="compact"
-        type="button"
-        class="mr-image-viewer__show-message"
-        (click)="showMessage()"
-      >
-        <svg mrIcon name="chat" [size]="16" />
-        <span class="mr-image-viewer__action-label">{{ label }}</span>
-      </button>
-    }
-    @if (current(); as item) {
-      <a
-        mrButton
-        variant="secondary"
-        size="compact"
-        class="mr-image-viewer__download"
-        [href]="item.url"
-        [attr.download]="item.name"
-      >
-        <svg mrIcon name="download" [size]="16" />
-        <span class="mr-image-viewer__action-label">{{ downloadLabel() }}</span>
-      </a>
-    }
-    <button
-      #closeBtn
-      mrButton
-      variant="close"
-      type="button"
-      [attr.aria-label]="closeLabel()"
-      (click)="close()"
-    >
-      <svg mrIcon name="close" [size]="18" />
-    </button>
-  </div>
-</header>
-
-<div class="mr-dialog-body mr-image-viewer__body">
-  <div class="mr-image-viewer__frame">
-    <div
-      #stageEl
-      class="mr-image-viewer__stage"
-      tabindex="0"
-      role="region"
-      [attr.aria-label]="stageAriaLabel()"
-      (touchstart)="onTouchStart($event)"
-      (touchend)="onTouchEnd($event)"
-    >
-      @for (s of shown(); track s.key) {
-        <img
-          [src]="s.item.url"
-          [alt]="s.item.name"
-          [class]="imgClass()"
-          tabindex="-1"
-          (load)="onImageLoad($event)"
-          (click)="toggleView()"
-          (keydown.enter)="toggleView()"
-        />
-      }
-    </div>
-    @if (many()) {
-      <button
-        type="button"
-        class="mr-image-viewer__step mr-image-viewer__step--prev"
-        [attr.aria-label]="previousLabel()"
-        [mrTooltip]="previousLabel()"
-        mrTooltipAria="none"
-        (click)="step(-1)"
-      >
-        <svg mrIcon name="chevron-left" [size]="20" class="mr-image-viewer__step-icon" />
-      </button>
-      <button
-        type="button"
-        class="mr-image-viewer__step mr-image-viewer__step--next"
-        [attr.aria-label]="nextLabel()"
-        [mrTooltip]="nextLabel()"
-        mrTooltipAria="none"
-        (click)="step(1)"
-      >
-        <svg mrIcon name="chevron-right" [size]="20" class="mr-image-viewer__step-icon" />
-      </button>
-      <p class="mr-image-viewer__count mr-tabular" aria-live="polite">{{ position() }}</p>
+<div #stageEl class="mr-image-viewer__stage" [class.is-zoomed]="zoomed()" [class.is-broken]="broken()">
+  <div
+    #trackEl
+    class="mr-image-viewer__track"
+    [class.is-sliding]="trackGliding()"
+    [mrViewerShift]="trackShift()"
+  >
+    @for (slide of slides(); track slide.key) {
+      <div class="mr-image-viewer__slide" [mrViewerShift]="slideShift(slide)" [attr.aria-hidden]="slide.offset === 0 ? null : 'true'">
+        @if (isBroken(slide.key)) {
+          <p class="mr-image-viewer__broken">
+            <svg mrIcon name="image" [size]="28" />
+            <span>{{ labels.broken }}</span>
+          </p>
+        } @else {
+          <div class="mr-image-viewer__arrival" [attr.data-from]="slide.offset === 0 ? arriving() : null">
+            <img
+              class="mr-image-viewer__img"
+              [class.is-shown]="ready() && sizeOfSlide(slide)"
+              [class.is-current]="slide.offset === 0"
+              [class.is-growing]="slide.offset === 0 && flying() === 'in'"
+              [class.is-shrinking]="slide.offset === 0 && flying() === 'out'"
+              [src]="slide.item.url"
+              [alt]="slide.item.name"
+              [mrViewerPlace]="placeOf(slide)"
+              decoding="sync"
+              draggable="false"
+              (load)="onLoad(slide, $event)"
+              (error)="onError(slide.key)"
+              (animationend)="onLanded($event)"
+            />
+          </div>
+        }
+      </div>
     }
   </div>
 </div>
+
+<header #barEl class="mr-image-viewer__bar">
+  <div class="mr-image-viewer__about">
+    <h2 class="mr-image-viewer__title mr-truncate" id="mr-image-viewer-title" dir="auto">{{ current()?.name }}</h2>
+    <p class="mr-image-viewer__meta mr-truncate mr-tabular">{{ metaLine() }}</p>
+  </div>
+
+  @if (!broken()) {
+    <div class="mr-image-viewer__zoom">
+      <button
+        type="button"
+        class="mr-image-viewer__btn mr-image-viewer__zoom-out"
+        [attr.aria-label]="labels.zoomOut"
+        [attr.aria-disabled]="zoomed() ? null : 'true'"
+        [mrTooltip]="labels.zoomOut"
+        mrTooltipPlacement="bottom"
+        mrTooltipKeys="−"
+        mrTooltipAria="none"
+        (click)="zoomStep(-1)"
+      >
+        <svg mrIcon name="zoom-out" [size]="18" />
+      </button>
+      <button
+        type="button"
+        class="mr-image-viewer__btn mr-image-viewer__percent mr-tabular"
+        [attr.aria-label]="toggleLabel() + ', ' + percent()"
+        [mrTooltip]="toggleLabel()"
+        mrTooltipPlacement="bottom"
+        mrTooltipAria="none"
+        (click)="toggleZoom()"
+      >
+        {{ percent() }}
+      </button>
+      <button
+        type="button"
+        class="mr-image-viewer__btn mr-image-viewer__zoom-in"
+        [attr.aria-label]="labels.zoomIn"
+        [attr.aria-disabled]="atMost() ? 'true' : null"
+        [mrTooltip]="labels.zoomIn"
+        mrTooltipPlacement="bottom"
+        mrTooltipKeys="+"
+        mrTooltipAria="none"
+        (click)="zoomStep(1)"
+      >
+        <svg mrIcon name="zoom-in" [size]="18" />
+      </button>
+    </div>
+  }
+
+  <div class="mr-image-viewer__actions">
+    @if (canReply()) {
+      <button type="button" class="mr-image-viewer__btn mr-image-viewer__reply" (click)="choose('reply')">
+        <svg mrIcon name="reply" [size]="18" />
+        <span class="mr-image-viewer__label">{{ labels.reply }}</span>
+      </button>
+    }
+    @if (current()?.messageId) {
+      <button type="button" class="mr-image-viewer__btn mr-image-viewer__show" (click)="choose('show')">
+        <svg mrIcon name="chat" [size]="18" />
+        <span class="mr-image-viewer__label">{{ labels.showInChat }}</span>
+      </button>
+    }
+    @if (!broken()) {
+      <button type="button" class="mr-image-viewer__btn mr-image-viewer__toggle" (click)="toggleZoom()">
+        <svg mrIcon [name]="zoomed() ? 'zoom-out' : 'zoom-in'" [size]="18" />
+        <span class="mr-image-viewer__label">{{ zoomed() ? labels.fit : labels.zoomIn }}</span>
+      </button>
+    }
+    @if (current(); as item) {
+      <a class="mr-image-viewer__btn mr-image-viewer__download" [href]="item.url" [attr.download]="item.name">
+        <svg mrIcon name="download" [size]="18" />
+        <span class="mr-image-viewer__label">{{ labels.download }}</span>
+      </a>
+    }
+  </div>
+
+  <button
+    #closeBtn
+    type="button"
+    class="mr-image-viewer__btn mr-image-viewer__close"
+    [attr.aria-label]="closeLabel()"
+    (click)="close()"
+  >
+    <svg mrIcon name="close" [size]="20" />
+  </button>
+</header>
+
+@if (many()) {
+  <button
+    type="button"
+    class="mr-image-viewer__btn mr-image-viewer__step mr-image-viewer__step--prev"
+    [attr.aria-label]="previousLabel()"
+    [attr.aria-disabled]="hasPrevious() ? null : 'true'"
+    [mrTooltip]="previousLabel()"
+    mrTooltipKeys="←"
+    mrTooltipAria="none"
+    (click)="step(-1)"
+  >
+    <svg mrIcon name="chevron-left" [size]="24" />
+  </button>
+  <button
+    type="button"
+    class="mr-image-viewer__btn mr-image-viewer__step mr-image-viewer__step--next"
+    [attr.aria-label]="nextLabel()"
+    [attr.aria-disabled]="hasNext() ? null : 'true'"
+    [mrTooltip]="nextLabel()"
+    mrTooltipKeys="→"
+    mrTooltipAria="none"
+    (click)="step(1)"
+  >
+    <svg mrIcon name="chevron-right" [size]="24" />
+  </button>
+}
+
+<footer #footEl class="mr-image-viewer__foot">
+  @if (many()) {
+    <div class="mr-image-viewer__set">
+      <div class="mr-image-viewer__strip" role="group" [attr.aria-label]="labels.images">
+        @for (thumb of strip(); track thumb.item.key) {
+          <button
+            type="button"
+            class="mr-image-viewer__thumb"
+            [attr.aria-label]="thumb.item.name"
+            [attr.aria-current]="thumb.current ? 'true' : null"
+            (click)="pick(thumb.index)"
+          >
+            @if (isBroken(thumb.key)) {
+              <svg mrIcon name="image" [size]="18" />
+            } @else {
+              <img [src]="thumb.item.url" alt="" decoding="async" draggable="false" (error)="onError(thumb.key)" />
+            }
+          </button>
+        }
+      </div>
+      <p class="mr-image-viewer__count mr-tabular">{{ position() }}</p>
+    </div>
+  }
+  @if (manySets()) {
+    <div class="mr-image-viewer__messages">
+      <button
+        type="button"
+        class="mr-image-viewer__btn mr-image-viewer__earlier"
+        [attr.aria-label]="labels.earlier"
+        [attr.aria-disabled]="hasEarlier() ? null : 'true'"
+        [mrTooltip]="labels.earlier"
+        mrTooltipKeys="↑"
+        mrTooltipAria="none"
+        (click)="stepSet(-1)"
+      >
+        <svg mrIcon name="chevron-up" [size]="20" />
+      </button>
+      <button
+        type="button"
+        class="mr-image-viewer__btn mr-image-viewer__later"
+        [attr.aria-label]="labels.later"
+        [attr.aria-disabled]="hasLater() ? null : 'true'"
+        [mrTooltip]="labels.later"
+        mrTooltipKeys="↓"
+        mrTooltipAria="none"
+        (click)="stepSet(1)"
+      >
+        <svg mrIcon name="chevron-down" [size]="20" />
+      </button>
+    </div>
+  }
+</footer>
+
+<p class="sr-only" aria-live="polite">{{ announcement() }}</p>

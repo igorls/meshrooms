@@ -1,6 +1,6 @@
 @if (agents().length > 0 || hasAgentMessages() || mapLabel()) {
   <section #strip class="mr-agent-strip" [attr.aria-label]="t().sectionLabel">
-    @if (!rosterOnly() && workingCards().length > 0) {
+    @if (workingCards().length > 0) {
       <div #lane class="mr-agent-strip__lane" (wheel)="onLaneWheel($event)">
         @for (card of workingCards(); track card.id) {
           <mr-agent-card
@@ -33,7 +33,7 @@
                     <span mrStatusDot class="mr-agent-strip__dot" [state]="a.status ?? 'offline'" [quiet]="!!a.quiet"></span>
                   </span>
                 }
-                @if (c.more > 0 && !rosterOnly()) {
+                @if (c.more > 0) {
                   <span class="mr-agent-strip__more mr-tabular">+{{ c.more }}</span>
                 }
               </span>
@@ -52,7 +52,7 @@
           [mrTooltip]="showSummary() ? (stackFaceTitles()[0] ?? summary().label) : summary().label"
           (click)="openMesh.emit()"
         >
-          @if (!rosterOnly() && showSummary()) {
+          @if (showSummary()) {
             <span class="mr-agent-strip__summary mr-tabular" aria-hidden="true">{{ summary().text }}</span>
           }
         </button>

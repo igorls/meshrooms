@@ -4,10 +4,10 @@ import { attachGuards } from '../../fixtures/guards';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { SidePanePage } from '../../pages/side-pane.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { BoardPage } from '../../pages/board.page';
 
 test.describe('M3 side panel restore & ?work= deep link @F22 @F23 @F24 @mobile', () => {
-  test('restores saved #165/#181 state at 1440px, skips restore at 900px, and honors ?work= without overwriting storage (D16)', async ({
+  test('restores the saved Work panel at 1440px, skips restore at 900px, and honors ?work= without overwriting storage (D16)', async ({
     page,
     coordinator,
   }, testInfo) => {
@@ -15,7 +15,7 @@ test.describe('M3 side panel restore & ?work= deep link @F22 @F23 @F24 @mobile',
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
     const pane = new SidePanePage(page);
-    const details = new RoomDetailsPage(page);
+    const board = new BoardPage(page);
 
     await home.goto(coordinator.origin);
     const roomId = await home.createRoom('Ada', 'Restore Suite');
@@ -23,48 +23,54 @@ test.describe('M3 side panel restore & ?work= deep link @F22 @F23 @F24 @mobile',
 
     if (testInfo.project.name.includes('mobile')) {
       // Narrow viewport: side panel does not auto-open on restore even if saved in storage
-      await page.evaluate(() => localStorage.setItem('meshrooms:side-panel', 'details:you'));
+      await page.evaluate(() => localStorage.setItem('meshrooms:side-panel', 'tasks'));
       await page.reload();
-      await expect(pane.root()).toBeHidden();
+      await expect(room.title()).toHaveText('Restore Suite');
+      await expect(room.sidePanel()).toHaveCount(0);
       await guards.assertClean();
       return;
     }
 
-    // Open Room details -> You -> verify storage persisted and survives reload at 1440px
-    await room.detailsToggle().click();
-    await expect(pane.root()).toBeVisible();
-    await details.tab('You').click();
-    await expect(details.tab('You')).toHaveAttribute('aria-selected', 'true');
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('meshrooms:side-panel'))).toBe('details:you');
+    const saved = () => page.evaluate(() => localStorage.getItem('meshrooms:side-panel'));
 
+    // Nothing saved yet: a wide window opens the room with the Work panel on its first page
+    await expect(pane.home()).toBeVisible();
+
+    // A section survives a reload at 1440px
+    await room.openTasks();
+    await expect(board.root()).toBeVisible();
+    await expect.poll(saved).toBe('tasks');
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.reload();
-    await expect(pane.root()).toBeVisible();
-    await expect(details.tab('You')).toHaveAttribute('aria-selected', 'true');
+    await expect(board.root()).toBeVisible();
 
     // At 900px (<= 1150px), reload does not auto-open the side panel
     await page.setViewportSize({ width: 900, height: 900 });
     await page.reload();
-    await expect(pane.root()).toBeHidden();
-    expect(await page.evaluate(() => localStorage.getItem('meshrooms:side-panel'))).toBe('details:you');
+    await expect(room.title()).toHaveText('Restore Suite');
+    await expect(room.sidePanel()).toHaveCount(0);
+    expect(await saved()).toBe('tasks');
 
-    // Unknown value (future canvas build rollback safety) restores nothing and does not overwrite
+    // Closed stays closed
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.evaluate(() => localStorage.setItem('meshrooms:side-panel', 'canvas:0000-uuid'));
     await page.reload();
-    await expect(pane.root()).toBeHidden();
-    expect(await page.evaluate(() => localStorage.getItem('meshrooms:side-panel'))).toBe(
-      'canvas:0000-uuid'
-    );
+    await room.closePanel();
+    await expect.poll(saved).toBe('closed');
+    await page.reload();
+    await expect(room.workToggle()).toHaveAttribute('aria-expanded', 'false');
+    await expect(room.sidePanel()).toHaveCount(0);
 
-    // D16: ?work= deep link opens work pane without overwriting meshrooms:side-panel
+    // What earlier versions kept (Room details is a dialog now) opens the first page and is not overwritten
     await page.evaluate(() => localStorage.setItem('meshrooms:side-panel', 'details:rules'));
+    await page.reload();
+    await expect(pane.home()).toBeVisible();
+    expect(await saved()).toBe('details:rules');
+
+    // D16: ?work= deep link opens that task in the panel without overwriting meshrooms:side-panel
     await page.goto(`${coordinator.origin}/r/${roomId}?work=task:demo-42`);
     await expect(pane.root()).toBeVisible();
-    await expect(pane.workPanel()).toBeVisible();
-    expect(await page.evaluate(() => localStorage.getItem('meshrooms:side-panel'))).toBe(
-      'details:rules'
-    );
+    await expect(page.locator('mr-this-work')).toBeVisible();
+    expect(await saved()).toBe('details:rules');
 
     await expectAccessible(page);
     await guards.assertClean();

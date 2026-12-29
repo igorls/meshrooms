@@ -9,6 +9,8 @@
 import type { DigestItem } from "../../src/browser/attention";
 import { foldBoard } from "../../src/browser/board";
 import { foldDecisions, type Decision } from "../../src/browser/decisions";
+import { newcomersOf } from "../../src/browser/protocol";
+import { decisionRulesOf } from "../../src/browser/decision-rules";
 import type { Task } from "../../src/collab";
 import type {
   AttachmentInfo,
@@ -366,9 +368,16 @@ function extractMembersFromStatus(
 
 function extractWaiting(status: RoomStatusPayload | null, selfMemberId: string | null): WaitingRequest[] {
   if (!status || !selfMemberId || status.ownerId !== selfMemberId) return [];
+  // As the page's ticks come: with everything open to new members, a person this device admits gets it, an agent never.
+  const everything = newcomersOf(status.settings) === "all" && !!status.deviceId && status.trust?.host === status.deviceId;
   return (status.requests ?? [])
     .filter((r) => r.state === "pending")
-    .map((r) => ({ id: r.id, name: r.name, ...(r.kind ? { kind: r.kind } : {}) }));
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      ...(r.kind ? { kind: r.kind } : {}),
+      ...(everything && r.kind === "person" ? { everything: true as const } : {}),
+    }));
 }
 
 export function applyRoomView(
@@ -413,6 +422,7 @@ export function applyRoomView(
           role: m.role,
           ...(m.operatorId ? { operatorId: m.operatorId } : {}),
         })),
+        rules: decisionRulesOf(view.status?.settings),
       })
     : (prev?.decisions ?? []);
   const memberNotes = new Map<string, { readonly note?: string; readonly harness?: string; readonly model?: string }>();

@@ -15,6 +15,7 @@
  */
 
 import { verify } from '../protocol';
+import { canDeviceAdminRoster } from '../roster-trust';
 import { deviceHasWorkspace, workspaceOpen } from '../roster-workspace';
 import {
   base64ToBytes,
@@ -612,6 +613,8 @@ export async function verifyKeyEpochHeader(
     pinnedHost?: string;
     trustedPriorHosts?: VfsTrustedPriorHosts;
     currentHostFromVersion?: number;
+    trustedPriorAdmins?: VfsTrustedPriorHosts;
+    currentAdminFromVersion?: Readonly<Record<string, number>>;
     allowPriorHost?: boolean;
   },
 ): Promise<{ headerHash: string; signerPublicKey: string; priorHost: boolean }> {
@@ -642,12 +645,20 @@ export async function verifyKeyEpochHeader(
   let priorHost = false;
   const currentHostFrom = inferCurrentHostFromVersion(options.currentHostFromVersion, options.trustedPriorHosts);
   const isCurrentHostActiveTenure = b.hostDeviceId === options.roster.body.host && b.rosterVersion >= currentHostFrom;
+  const activeAdminEntry = b.epoch >= 2 ? canDeviceAdminRoster(options.roster.body, b.hostDeviceId) : undefined;
+  const activeAdminFrom = options.currentAdminFromVersion?.[b.hostDeviceId] ?? 1;
+  const isCurrentAdminActiveTenure = !!activeAdminEntry && b.rosterVersion >= activeAdminFrom;
   if (isCurrentHostActiveTenure) {
     const hostEntry = options.roster.body.devices.find(d => d.id === options.roster.body.host);
     if (!hostEntry) {
       throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Current roster host is missing from roster devices.');
     }
     signerPublicKey = hostEntry.sign;
+    if (pin !== undefined && !pinMatchesHostChain(pin)) {
+      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Epoch header host does not match pinned room host.');
+    }
+  } else if (isCurrentAdminActiveTenure) {
+    signerPublicKey = activeAdminEntry!.sign;
     if (pin !== undefined && !pinMatchesHostChain(pin)) {
       throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Epoch header host does not match pinned room host.');
     }
@@ -660,7 +671,14 @@ export async function verifyKeyEpochHeader(
       b.rosterVersion,
       options.roster.body.version,
       options.trustedPriorHosts,
-    );
+    ) ?? (b.epoch >= 2
+      ? resolvePriorHostPublicKey(
+          b.hostDeviceId,
+          b.rosterVersion,
+          options.roster.body.version,
+          options.trustedPriorAdmins,
+        )
+      : undefined);
     if (!signerPublicKey) {
       throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Only the verified room host may sign VFS key epoch headers.');
     }
@@ -1350,10 +1368,12 @@ export class VfsKeyring {
     }
     const staged = options?.stagedAfter !== undefined;
     const prev = options?.stagedAfter ?? this.requireActiveEpoch();
-    if (roster.body.host !== this.selfDeviceId) {
+    const isHost = roster.body.host === this.selfDeviceId;
+    const isAdmin = canDeviceAdminRoster(roster.body, this.selfDeviceId) !== undefined;
+    if (!isHost && !isAdmin) {
       throw new VfsError(
         'VFS_EPOCH_UNAUTHORIZED',
-        'Only the room host may rotate VFS room key epochs.',
+        'Only the room host or an eligible room admin may rotate VFS room key epochs.',
         { status: 403 },
       );
     }
@@ -1366,7 +1386,7 @@ export class VfsKeyring {
     }
     const removedIds = new Set(roster.body.removed.map(r => r.id));
     if (removedIds.has(this.selfDeviceId)) {
-      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Removed host device cannot rotate VFS key epochs.', { status: 403 });
+      throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'Removed device cannot rotate VFS key epochs.', { status: 403 });
     }
     const normalizedCutoffs = normalizeRevocationCutoffs(options?.revocationCutoffs);
     const normalizedCanvasCutoffs = normalizeRevocationCutoffs(options?.canvasRevocationCutoffs);
@@ -1374,17 +1394,17 @@ export class VfsKeyring {
     const minted = await this.mintEpoch(prev.epoch + 1, prev.headerHash, roster, at, normalizedCutoffs, normalizedCanvasCutoffs, !staged);
     if (!staged) {
       prev.revokedAt = at;
-      this.pinnedHost = this.selfDeviceId;
+      this.pinnedHost = roster.body.host;
     }
     return minted;
   }
 
   /**
-   * Round 12: publishes epochs this host minted staged (`rotateEpoch({ stagedAfter })`, `bootstrapEpoch1({ staged })`),
+   * Round 12: publishes epochs this host or admin minted staged (`rotateEpoch({ stagedAfter })`, `bootstrapEpoch1({ staged })`),
    * in ascending order, as the unstaged calls would have: each becomes the active epoch and closes the one before it.
    * Synchronous, so no reader sees a part of it.
    */
-  commitMinted(records: readonly VfsEpochRecord[]): void {
+  commitMinted(records: readonly VfsEpochRecord[], hostDeviceId?: string): void {
     for (const rec of records) {
       const prev = this.epochs.get(rec.epoch - 1);
       if (prev) prev.revokedAt = rec.createdAt;
@@ -1392,7 +1412,7 @@ export class VfsKeyring {
       if (rec.epoch > this.currentEpoch) this.currentEpoch = rec.epoch;
       this.highestRosterVersion = Math.max(this.highestRosterVersion, rec.rosterVersion);
     }
-    if (records.length > 0) this.pinnedHost = this.selfDeviceId;
+    if (records.length > 0) this.pinnedHost = hostDeviceId ?? this.pinnedHost ?? this.selfDeviceId;
   }
 
   private async mintEpoch(
@@ -1559,8 +1579,10 @@ export class VfsKeyring {
     roster: SignedRoster;
     trustedPriorHosts?: VfsTrustedPriorHosts;
     currentHostFromVersion?: number;
+    trustedPriorAdmins?: VfsTrustedPriorHosts;
+    currentAdminFromVersion?: Readonly<Record<string, number>>;
   }): Promise<VfsEpochRecord> {
-    const { header, wrapChunks, roster, trustedPriorHosts, currentHostFromVersion } = options;
+    const { header, wrapChunks, roster, trustedPriorHosts, currentHostFromVersion, trustedPriorAdmins, currentAdminFromVersion } = options;
     // Round 12: an epoch below the active one that this keyring never held (its broadcast was lost) is filled in, as a
     // grant fills one in: chained to the held epochs on both sides, its key checked against the host's commit, signed
     // by the host or a trusted prior host, and the active epoch, roster version and host pin left as they are. Only a
@@ -1574,7 +1596,9 @@ export class VfsKeyring {
       pinnedHost: this.pinnedHost,
       trustedPriorHosts,
       currentHostFromVersion,
-      allowPriorHost: historical && !!trustedPriorHosts,
+      trustedPriorAdmins,
+      currentAdminFromVersion,
+      allowPriorHost: historical && (!!trustedPriorHosts || !!trustedPriorAdmins),
     });
     const typedHeader = header as VfsKeyEpochHeader;
     const b = typedHeader.body;
@@ -1647,7 +1671,7 @@ export class VfsKeyring {
     if (backfill) return record;
     this.currentEpoch = b.epoch;
     this.highestRosterVersion = Math.max(this.highestRosterVersion, b.rosterVersion);
-    this.pinnedHost = b.hostDeviceId;
+    this.pinnedHost = roster.body.host;
     return record;
   }
 
@@ -1873,8 +1897,10 @@ export class VfsKeyring {
     roster: SignedRoster;
     trustedPriorHosts?: VfsTrustedPriorHosts;
     currentHostFromVersion?: number;
+    trustedPriorAdmins?: VfsTrustedPriorHosts;
+    currentAdminFromVersion?: Readonly<Record<string, number>>;
   }): Promise<VfsEpochRecord[]> {
-    const { grant, roster, trustedPriorHosts, currentHostFromVersion } = options;
+    const { grant, roster, trustedPriorHosts, currentHostFromVersion, trustedPriorAdmins, currentAdminFromVersion } = options;
     if (!isValidKeyGrantPacketShape(grant)) {
       throw new VfsError('VFS_INVALID_ENVELOPE', 'Malformed VfsKeyGrantPacket.');
     }
@@ -1932,7 +1958,9 @@ export class VfsKeyring {
         pinnedHost: this.pinnedHost,
         trustedPriorHosts,
         currentHostFromVersion,
-        allowPriorHost: !!trustedPriorHosts,
+        trustedPriorAdmins,
+        currentAdminFromVersion,
+        allowPriorHost: !!trustedPriorHosts || !!trustedPriorAdmins,
       });
       priorHostByEpoch.set(epoch, priorHost);
 
@@ -2060,7 +2088,11 @@ export class VfsKeyring {
       this.epochs.set(rec.epoch, rec);
       if (rec.epoch > this.currentEpoch) this.currentEpoch = rec.epoch;
       if (rec.rosterVersion > this.highestRosterVersion) this.highestRosterVersion = rec.rosterVersion;
-      if (rec.header.body.hostDeviceId === roster.body.host || grantedByCurrentHost) {
+      if (
+        rec.header.body.hostDeviceId === roster.body.host
+        || (rec.epoch >= 2 && canDeviceAdminRoster(roster.body, rec.header.body.hostDeviceId) !== undefined)
+        || grantedByCurrentHost
+      ) {
         this.pinnedHost = roster.body.host;
       }
     }

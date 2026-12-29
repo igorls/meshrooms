@@ -1,0 +1,166 @@
+:host {
+  display: block;
+}
+
+.mr-shared-files__sections {
+  display: grid;
+  gap: var(--space-7);
+}
+
+.mr-shared-files__section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.mr-shared-files__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--text-meta);
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.mr-shared-files__empty,
+.mr-shared-files__desc {
+  margin: 0;
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.mr-shared-files__file-list,
+.mr-shared-files__repo-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mr-shared-files__more {
+  justify-self: start;
+}
+
+.mr-shared-files__file {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.mr-shared-files__thumb,
+.mr-shared-files__badge {
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: var(--radius-control);
+  object-fit: cover;
+}
+
+.mr-shared-files__badge {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: var(--text-micro);
+  font-weight: 700;
+}
+
+.mr-shared-files__file-meta {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.mr-shared-files__file-meta > strong,
+.mr-shared-files__file-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-shared-files__file-meta > strong {
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.mr-shared-files__file-meta > span {
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+}
+
+.mr-shared-files__repo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.mr-shared-files__repo-link {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--color-accent-ink);
+}
+
+.mr-shared-files__mentioned {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mr-shared-files__mentioned-label {
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.mr-shared-files__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mr-shared-files__repo-form {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.mr-shared-files__repo-input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+/* The phone layout: a file is a row for a thumb. Its picture and name are larger, and the whole row takes the press
+   that Show takes (the button's own target is stretched over it). */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-shared-files__file {
+    position: relative;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    gap: var(--space-5);
+    min-block-size: 56px;
+  }
+
+  .mr-shared-files__thumb,
+  .mr-shared-files__badge {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+
+  .mr-shared-files__file-meta > strong {
+    font-size: var(--text-ui);
+  }
+
+  .mr-shared-files__file > button {
+    position: static;
+  }
+
+  .mr-shared-files__file > button::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+}

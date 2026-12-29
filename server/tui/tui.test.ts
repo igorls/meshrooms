@@ -177,8 +177,11 @@ function createHarness(options: {
   sendFails?: boolean;
   delayView?: Promise<void>;
   onViewRequest?: () => void;
+  adjust?: (fixtures: ReturnType<typeof makeFixtures>) => void;
 } = {}) {
-  const { rooms, views } = makeFixtures();
+  const fixtures = makeFixtures();
+  options.adjust?.(fixtures);
+  const { rooms, views } = fixtures;
   const requests: MockRequest[] = [];
   const openedUrls: string[] = [];
 
@@ -409,6 +412,33 @@ describe("Meshrooms Phase 1 TUI", () => {
     await h.feedBytes("\x04");
     expect(h.didExit()).toBe(true);
     expect(h.out.chunks.join("")).toContain("\x1b[?1049l");
+  });
+
+  test("with everything open to new members, the roster's host admits a person with the earlier messages, and an agent without", async () => {
+    const waitingFor = (kind: "person" | "agent", host = "dev-1") => createHarness({
+      cols: 112,
+      rows: 28,
+      adjust: ({ views }) => {
+        const status = views[ROOM_A]!.status!;
+        views[ROOM_A] = {
+          ...views[ROOM_A]!,
+          status: { ...status, deviceId: "dev-1", trust: { host }, settings: { newcomers: "all" },
+            requests: [{ id: REQ_JOIN, name: "Alex", kind, state: "pending" }] } as unknown as typeof status,
+        };
+      },
+    });
+    const admitted = async (h: ReturnType<typeof waitingFor>) => {
+      await h.controller.start({ poll: false });
+      const banner = h.out.text().includes("gets earlier messages");
+      await h.feedBytes("a");
+      const sent = h.requests.find((r) => r.method === "POST" && r.path === `/api/local/rooms/${ROOM_A}/command`);
+      return { banner, payload: (sent?.body as { payload: unknown }).payload };
+    };
+    const plain = { requestId: REQ_JOIN, decision: "admit" };
+    expect(await admitted(waitingFor("person"))).toEqual({ banner: true, payload: { ...plain, shareHistory: true, shareWorkspace: true } });
+    expect(await admitted(waitingFor("agent"))).toEqual({ banner: false, payload: plain });
+    // Another of the host's devices cannot sign the share, so it does not offer it.
+    expect(await admitted(waitingFor("person", "dev-9"))).toEqual({ banner: false, payload: plain });
   });
 
   test("LocalApiClient authenticates cleanly against real localApiHandler using control token", async () => {

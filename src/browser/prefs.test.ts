@@ -42,14 +42,27 @@ describe('prefs storage keys and helpers', () => {
     expect(readDisplayName(undefined)).toBe('');
   });
 
+  test('opens the Work panel on its first page where nothing was saved, or an earlier version saved a panel that is gone', () => {
+    const store = memoryStorage();
+    expect(readSidePanel(true, store)).toEqual({ panel: 'home' });
+    for (const raw of ['none', 'work', 'details', 'details:rules', 'future:xyz']) {
+      store.setItem(SIDE_PANEL_KEY, raw);
+      expect(readSidePanel(true, store)).toEqual({ panel: 'home' });
+    }
+  });
+
   test('round-trips every preference safely', () => {
     const store = memoryStorage();
     saveAnnouncedRequests(['a', 'b'], store);
     expect([...readAnnouncedRequests(store)]).toEqual(['a', 'b']);
 
-    saveSidePanel('details:shared', store);
-    expect(readSidePanel(true, store)).toEqual({ panel: 'details', tab: 'shared' });
+    saveSidePanel('tasks', store);
+    expect(readSidePanel(true, store)).toEqual({ panel: 'tasks' });
     expect(readSidePanel(false, store)).toEqual({});
+    saveSidePanel('canvas:c-1', store);
+    expect(readSidePanel(true, store)).toEqual({ panel: 'canvas', canvasId: 'c-1' });
+    saveSidePanel('closed', store);
+    expect(readSidePanel(true, store)).toEqual({ panel: 'closed' });
 
     saveTimelineZoom('full', store);
     expect(readTimelineZoom(store)).toBe('full');

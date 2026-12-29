@@ -246,6 +246,8 @@ export class NotifyWatch {
       const level = this.settings.levelOf(roomId);
       const fresh = items.filter(item => {
         if (before.has(digestMark(item))) return false;
+        // From before the person joined, handed to them later: listed in the room's bell, and no news.
+        if (item.earlier) return false;
         const kind = kindOf(item);
         if ((kind === 'mention' || kind === 'reply') && level === 'off') return false;
         return this.settings.allows(kind);

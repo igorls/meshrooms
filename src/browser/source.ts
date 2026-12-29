@@ -49,7 +49,7 @@ import type { AttentionDigest } from './attention';
 import type { DigestPublisher } from './attention-digest';
 import { BACKGROUND_POLL_MS, BackgroundRooms, withDigests, announceRooms, announceVisibility, claimRoom, forgetRoom, holdConnection, onRoomsChanged, recordOpened, type RecentRoom } from './background';
 import { clearWaiting, onCountsChanged, publishCount, publishedCounts, readPosition, saveReadPosition, type ReadPosition, type UnreadCount } from './unread';
-import { ROOM_CLOSED, type Command, type JoinRequest, type RoomStatus, type TakeNewHostResult } from './protocol';
+import { newcomersOf, ROOM_CLOSED, type Command, type JoinRequest, type NewcomerMode, type RoomStatus, type TakeNewHostResult } from './protocol';
 import { forgetRemovedDesktopApp } from './desktop-sync';
 import { VfsError } from './vfs/constants';
 import { createdRoomKey, isMemberBinding, type MemberBinding } from './roster-trust';
@@ -227,7 +227,8 @@ export interface LocalAgents {
   create(input: { name: string; harness: HarnessId; model?: string }): Promise<LocalAgent>;
   remove(identityId: string): Promise<void>;
   /** Puts an identity into a room: it joins at once, or waits for the host (a guest's agent, when the room asks). */
-  putIntoRoom(roomId: string, identityId: string, shareWorkspace?: boolean): Promise<{ state: 'connected' | 'waiting' }>;
+  /** `share`: what the host ticked to share with the agent, the room's documents and canvas, and its earlier history. */
+  putIntoRoom(roomId: string, identityId: string, share?: { workspace?: boolean; history?: boolean }): Promise<{ state: 'connected' | 'waiting' }>;
   /**
    * 'new': a new session, bound at once or started in the background (`starting`, then GET /agents says how it went).
    * A listed session's id: never bound from the page, only filed for the person to approve in the app (`pending`).
@@ -236,7 +237,7 @@ export interface LocalAgents {
   unbind(roomId: string, member: string): Promise<{ wakes: string }>;
 }
 /** The room service actions the screens send, besides what a RoomSession does. */
-export type RoomAction = Extract<Command['action'], 'create' | 'request' | 'cancel' | 'status' | 'decide' | 'link' | 'remove' | 'agent-invite' | 'settings' | 'profile' | 'rename' | 'repositories' | 'role-opt-in' | 'role-lease' | 'transfer-host' | 'close' | 'pair-offer' | 'pair-redeem' | 'pair-cancel'> | 'share-workspace'
+export type RoomAction = Extract<Command['action'], 'create' | 'request' | 'cancel' | 'status' | 'decide' | 'link' | 'remove' | 'agent-invite' | 'settings' | 'profile' | 'rename' | 'repositories' | 'role-opt-in' | 'role-lease' | 'transfer-host' | 'set-admins' | 'close' | 'pair-offer' | 'pair-redeem' | 'pair-cancel'> | 'share-workspace'
   /** Not sent to the room service: the host confirms devices its roster does not list yet (BrowserPeers.confirmDevices). */
   | 'trust-confirm';
 export type MessageNotificationLevel = 'mentions' | 'all' | 'off';
@@ -313,7 +314,7 @@ export interface RoomSource {
   /** Signing in with the BentoKit Account: only the hosted site has it, and only when health reports `accountSignIn`. */
   readonly account?: AccountSource;
   /** A room's title (and newcomer-history disclosure), or why it is gone. */
-  room(roomId: string): Promise<{ title: string; historyForNewcomers?: boolean } | { closed: string }>;
+  room(roomId: string): Promise<{ title: string; newcomers?: NewcomerMode } | { closed: string }>;
   /** Opens a room: the events follow until `dispose`. `done` settles when the room stops (closed, lost or disposed). */
   /**
    * `hostPin`: the room host's key pin the room's link carried (`#h=`), which the room's roster must match. `freshPin`:
@@ -633,7 +634,7 @@ export class BrowserSource implements RoomSource {
   }
   async room(roomId: string) {
     const response = await fetch(`/api/lobby/rooms/${roomId}`, { signal: AbortSignal.timeout(10_000) });
-    const info = await response.json().catch(() => ({})) as { title?: unknown; historyForNewcomers?: unknown; error?: string; code?: unknown };
+    const info = await response.json().catch(() => ({})) as { title?: unknown; historyForNewcomers?: unknown; newcomers?: unknown; error?: string; code?: unknown };
     if (response.status === 410 && info.code === ROOM_CLOSED) return { closed: info.error as string };
     if (!response.ok) {
       const fallback = response.status === 429
@@ -651,7 +652,7 @@ export class BrowserSource implements RoomSource {
       throw Object.assign(new Error(info.error || fallback), { status: response.status, code });
     }
     if (typeof info.title !== 'string') throw domainError('room-unavailable', 'Room unavailable.');
-    return { title: info.title, ...(typeof info.historyForNewcomers === 'boolean' ? { historyForNewcomers: info.historyForNewcomers } : {}) };
+    return { title: info.title, ...(typeof info.historyForNewcomers === 'boolean' ? { newcomers: newcomersOf(info) } : {}) };
   }
   /** Each open room's loop, woken when the person acts in that room. */
   private readonly refreshes = new Map<string, () => void>();
@@ -773,7 +774,7 @@ export class BrowserSource implements RoomSource {
         level: DEVICE_CAPABILITY_LEVEL,
         at: Date.now(),
       });
-      await this.api.command('profile', roomId, { ...binding, cap });
+      await this.api.command('profile', roomId, { ...binding, cap, hostFailover: true, roomAdmins: true });
       return {};
     }
     if (action === 'trust-confirm') {
@@ -806,23 +807,50 @@ export class BrowserSource implements RoomSource {
       refreshRoom();
       return {};
     }
+    // Transferring host ownership: commits the signed `tv: 1` handoff roster and `room.ownerId` atomically via
+    // `transfer-host`, strictly CAS-first (BrowserPeers.transferHost). Never during the upgrade wait (admissionsPaused).
+    if (action === 'transfer-host') {
+      if (!peers?.transferHost) throw domainError('room-not-claimed', 'Open the room on this device before transferring host.');
+      if (peers.admissionsPaused?.()) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
+      if (typeof payload.memberId !== 'string' || !payload.memberId) throw domainError('host-transfer-target-missing', 'Choose a person currently in this room.');
+      await peers.transferHost(payload.memberId);
+      refreshRoom();
+      return {};
+    }
+    // Host-only atomic update of room admins: commits host-signed `body.admins` and `room.admins` atomically via
+    // `set-admins`, strictly CAS-first (BrowserPeers.setAdmins). Never during the upgrade wait (admissionsPaused).
+    if (action === 'set-admins') {
+      if (!peers?.setAdmins) throw domainError('room-not-claimed', 'Open the room on this device before managing room admins.');
+      if (peers.admissionsPaused?.()) throw domainError('admission-roster-upgrading', 'The room’s device list is being upgraded. Try again in a moment.');
+      if (!Array.isArray(payload.adminIds) || !payload.adminIds.every((v): v is string => typeof v === 'string' && v.length > 0)) {
+        throw domainError('set-admins-invalid-target', 'Choose valid room members to be room admins.');
+      }
+      await peers.setAdmins(payload.adminIds);
+      refreshRoom();
+      return {};
+    }
     const admitted = admits ? peers?.requestDevice?.(payload.requestId) : undefined;
     // Local to this device, never sent: the key the person confirmed by words (phone pairing) or was shown with a join
     // request, a room link's secret, the key the desktop app's proof binds its key with (pairing.ts pairBindKey), and
-    // whether the host shares the room's workspace with whom it admits (shareWorkspace, roster-workspace.ts).
-    const { expectKey, joinKey, bindKey, shareWorkspace, ...sent } = payload;
-    // History for newcomers is the host-signed roster's (state-boundary.ts): the roster host signs it first, and a device
-    // that is not the host refuses before the room service hears of it. The service keeps its copy, which nothing trusts.
-    if (action === 'settings' && typeof payload.historyForNewcomers === 'boolean') {
-      if (!peers?.setHistoryForNewcomers) throw domainError('not-roster-host', 'Not the roster host.');
-      await peers.setHistoryForNewcomers(payload.historyForNewcomers);
+    // whether the host shares the room's workspace (shareWorkspace, roster-workspace.ts) and its earlier history
+    // (shareHistory, roster-newcomers.ts) with whom it admits.
+    const { expectKey, joinKey, bindKey, shareWorkspace, shareHistory, ...sent } = payload;
+    // What new members can see is the host-signed roster's (roster-newcomers.ts): the roster host signs it first, and a
+    // device that is not the host refuses before the room service hears of it. The service keeps its copy, which nothing
+    // trusts, for the screens shown before admission; one that knows only on and off is told whether they see any of it.
+    if (action === 'settings' && (payload.newcomers !== undefined || payload.historyForNewcomers !== undefined)) {
+      if (!peers?.setNewcomers) throw domainError('not-roster-host', 'Not the roster host.');
+      const mode = newcomersOf(payload);
+      await peers.setNewcomers(mode);
+      sent.newcomers = mode;
+      sent.historyForNewcomers = mode !== 'after';
     }
     // An agent connect link carries a secret of its own (`k=`) that the agent proves its key with; the link's vouch keeps it.
     const agentLinkKey = action === 'agent-invite' && payload.cancel !== true ? peers?.newAgentLinkKey?.() : undefined;
     // Device codes, companion statements, a request's link proof and what this device vouches for are made and checked
     // only here (command-flow.ts, loaded on first use).
     const flow: CommandFlow | undefined = action === 'link' || action === 'request' || action === 'agent-invite' || admitted
-      ? { action, roomId, payload, sent, peers, admitted, expectKey, bindKey, joinKey, agentLinkKey, workspace: shareWorkspace === true, sign,
+      ? { action, roomId, payload, sent, peers, admitted, expectKey, bindKey, joinKey, agentLinkKey, workspace: shareWorkspace === true, history: shareHistory === true, sign,
         command: (a, p) => this.api.command(a as Command['action'], roomId, p), refresh: refreshRoom } : undefined;
     const flows = flow && await commandFlow();
     await flows?.beforeCommand(flow!);

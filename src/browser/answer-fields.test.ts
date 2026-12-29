@@ -84,12 +84,13 @@ test('through the source, no command but a checked link vouches for a device an 
   const roomId = crypto.randomUUID();
   (source as unknown as { openPeers: Map<string, unknown> }).openPeers.set(roomId, {
     vouch: async (v: unknown) => { vouches.push(v); }, ownMember: () => 'm-host', requestDevice: () => undefined, newAgentLinkKey: () => 'K'.repeat(43),
+    transferHost: async () => {},
   });
   const commands: [RoomAction, Record<string, unknown>][] = [
     ['link', { pairing: 'L'.repeat(43), phone: true, preview: true }], ['link', { pairing: 'L'.repeat(43), phone: true, revoke: true }],
     ['request', { name: 'Sam', kind: 'person' }], ['cancel', { requestId: 'r1' }], ['decide', { requestId: 'r1', admit: true }],
     ['remove', { memberId: 'm' }], ['settings', {}], ['profile', {}], ['rename', { title: 'x' }], ['role-opt-in', {}], ['role-lease', {}],
-    ['transfer-host', {}], ['pair-offer', {}], ['pair-redeem', {}], ['pair-cancel', {}], ['status', { session: crypto.randomUUID() }],
+    ['transfer-host', { memberId: 'm-target' }], ['pair-offer', {}], ['pair-redeem', {}], ['pair-cancel', {}], ['status', { session: crypto.randomUUID() }],
     ['agent-invite', { name: 'Bot' }],
   ];
   for (const [action, payload] of commands) {
@@ -107,5 +108,7 @@ test('the room engine reads of a roster chain only its steps and whether it is c
   expect(answerFields('roster-chain', { since: 1 }, { steps, complete: true, ...planted })).toEqual({ steps, complete: true });
   const roster = { body: { version: 3 }, signature: 's' };
   expect(answerFields('roster-publish', { roster }, { roster, ...planted })).toEqual({ roster });
+  expect(answerFields('transfer-host', { memberId: 'm', roster }, { roster, ...planted })).toEqual({ roster });
+  expect(answerFields('transfer-host', { memberId: 'm' }, { roster, ...planted })).toEqual({});
   expect(answerFields('roster-delegate', {}, { roster, ...planted })).toEqual({});
 });

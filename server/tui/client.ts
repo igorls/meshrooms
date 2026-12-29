@@ -24,6 +24,8 @@ export interface WaitingRequest {
   readonly id: string;
   readonly name: string;
   readonly kind?: string;
+  /** Admitting them here also gives them the room's earlier messages, as the room's setting says. */
+  readonly everything?: true;
 }
 
 export interface RoomSummary {
@@ -89,6 +91,11 @@ export interface ReactionChip {
 export interface RoomStatusPayload {
   readonly ownerId?: string;
   readonly memberId?: string;
+  readonly deviceId?: string;
+  /** What new members can see of the room's past (src/browser/roster-newcomers.ts). */
+  readonly settings?: { readonly newcomers?: unknown; readonly historyForNewcomers?: unknown; readonly decisionRules?: unknown };
+  /** The device that signs who is in the room, and so what is shared with whom it admits. */
+  readonly trust?: { readonly host?: string };
   readonly requests?: readonly {
     readonly id: string;
     readonly name: string;
@@ -306,9 +313,13 @@ export class LocalApiClient {
     });
   }
 
-  decideJoinRequest(roomId: string, requestId: string, decision: "admit" | "decline"): Promise<unknown> {
+  /** `everything`: the person admitted also gets the room's earlier messages, tasks, decisions, documents and canvas. */
+  decideJoinRequest(roomId: string, requestId: string, decision: "admit" | "decline", everything = false): Promise<unknown> {
     return this.requestJson("POST", `/api/local/rooms/${roomId}/command`, {
-      body: { action: "decide", payload: { requestId, decision } },
+      body: {
+        action: "decide",
+        payload: { requestId, decision, ...(everything && decision === "admit" ? { shareHistory: true, shareWorkspace: true } : {}) },
+      },
     });
   }
 

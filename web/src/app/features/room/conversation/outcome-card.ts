@@ -28,6 +28,7 @@ import { reactionLandings } from '../../../ui/reaction-chip/reaction-landings';
 import { TimeAgo } from '../../../ui/time-ago/time-ago';
 import { reactionsOwed } from './reaction-owed';
 import { RoomAvatarUrls } from './room-avatar-urls';
+import { RoomImages } from '../room-images';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 /** Something an outcome produced, linked from its text: a pull request, an issue, a commit, or another page. */
@@ -147,6 +148,7 @@ interface OutcomeReactionView {
 export class OutcomeCard {
   private readonly copy = inject(Copy);
   private readonly avatarUrls = inject(RoomAvatarUrls, { optional: true });
+  private readonly roomImages = inject(RoomImages, { optional: true });
   private readonly threadStore = inject(ThreadStore, { optional: true });
 
   protected readonly text = this.copy.select('room');
@@ -357,6 +359,12 @@ export class OutcomeCard {
     const row = this.row();
     const others = landed.filter(o => !o.self).map(o => o.memberId);
     this.reactionSeen.mark(this.roomId(), row.id, row.at, emoji, others);
+  }
+
+  protected onOpenImage(image: AttachmentView): void {
+    const { id, at, ownDevice } = this.row();
+    const author = ownDevice ? this.text().rows.youSubject : this.authorLabel();
+    this.roomImages?.openMessage({ id, at, author }, image.ref.id, this.attachmentItems());
   }
 
   protected onFetchAttachment(item: AttachmentView): void {

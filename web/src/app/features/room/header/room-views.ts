@@ -1,18 +1,17 @@
 import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input } from '@angular/core';
-import { SidePanelStore, type SidePanelKind } from '../../../state/prefs/side-panel-store';
+import { SidePanelStore, type WorkSection } from '../../../state/prefs/side-panel-store';
 
 /** One of the room's views on a phone: the conversation, or a panel that covers it. */
-export type RoomViewId = Exclude<SidePanelKind, 'none'> | 'chat';
+export type RoomViewId = 'chat' | 'home' | WorkSection;
 
 /** The names of the views, as the room header's copy has them. */
 export interface RoomViewLabels {
   readonly viewChat: string;
-  readonly thisWork: string;
-  readonly tasks: string;
+  readonly work: string;
   readonly decisions: string;
-  readonly documents: string;
+  readonly tasks: string;
+  readonly files: string;
   readonly canvas: string;
-  readonly roomDetails: string;
   readonly views: string;
 }
 
@@ -23,10 +22,10 @@ interface RoomViewTab {
 }
 
 /**
- * The phone's row of room views, under the room header: Chat, This work, Tasks, Decisions, Documents, Canvas, Room
- * details, in the order of the wide header's switcher. On a phone a panel covers the conversation, so the panels and
- * the conversation are views of one place, picked from one row (and by swiping sideways across the room), instead of
- * a list behind the header's menu. It loads only where the phone layout shows it, so it reads and sets the open panel
+ * The phone's row of room views, under the room header: Chat, then the Work panel's first page and its sections, in the
+ * panel's own order. On a phone a panel covers the conversation, so the panel's parts and the conversation are views of
+ * one place, picked from one row (and by swiping sideways across the room), instead of a list behind the header's menu.
+ * It loads only where the phone layout shows it, so it reads and sets the open panel
  * itself.
  */
 @Component({
@@ -41,26 +40,26 @@ export class RoomViews {
   readonly labels = input.required<RoomViewLabels>();
   readonly openTasks = input<number>(0);
   readonly openDecisions = input<number>(0);
-  /** Whether the room's shared documents and Canvas are offered here. */
-  readonly documents = input<boolean>(false);
+  /** Whether the room's shared Canvas is offered here. */
   readonly canvas = input<boolean>(false);
 
   protected readonly active = computed<RoomViewId>(() => {
     const kind = this.sidePanel.kind();
-    return kind === 'none' ? 'chat' : kind;
+    if (kind === 'none') return 'chat';
+    // One task, decision or message is still in Work.
+    return kind === 'work' ? 'home' : kind;
   });
 
   protected readonly views = computed<readonly RoomViewTab[]>(() => {
     const t = this.labels();
     const tabs: RoomViewTab[] = [
       { id: 'chat', label: t.viewChat, count: 0 },
-      { id: 'work', label: t.thisWork, count: 0 },
-      { id: 'tasks', label: t.tasks, count: this.openTasks() },
+      { id: 'home', label: t.work, count: 0 },
       { id: 'decisions', label: t.decisions, count: this.openDecisions() },
+      { id: 'tasks', label: t.tasks, count: this.openTasks() },
+      { id: 'documents', label: t.files, count: 0 },
     ];
-    if (this.documents()) tabs.push({ id: 'documents', label: t.documents, count: 0 });
     if (this.canvas()) tabs.push({ id: 'canvas', label: t.canvas, count: 0 });
-    tabs.push({ id: 'details', label: t.roomDetails, count: 0 });
     return tabs;
   });
 
@@ -84,15 +83,11 @@ export class RoomViews {
 
   /** Shows a view: the conversation closes whichever panel covers it. */
   show(view: RoomViewId): void {
-    if (view === this.active()) return;
     const panel = this.sidePanel;
+    // Pressing Work again leaves the task or decision shown for Work's first page.
+    if (view === this.active() && panel.kind() !== 'work') return;
     if (view === 'chat') panel.close();
-    else if (view === 'work') panel.openWork(undefined, view);
-    else if (view === 'tasks') panel.openTasks(view);
-    else if (view === 'decisions') panel.openDecisions(view);
-    else if (view === 'documents') panel.openDocuments(view);
-    else if (view === 'canvas') panel.openCanvas(undefined, view);
-    else panel.openDetails('members', view);
+    else panel.open(view, view);
   }
 
   /** The view beside the one shown, for a sideways swipe across the room; stops at either end of the row. */

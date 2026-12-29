@@ -879,6 +879,30 @@ test('a device that left from itself can be revoked afterwards, by the host or i
   } finally { lobby.close(); }
 });
 
+test('the host sets when decisions close, and the deadline starts when it is turned on', async () => {
+  let now = Date.now();
+  const lobby = new BrowserLobby(':memory:', { origin, now: () => now });
+  try {
+    const host = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    const rules = async () => (await host.status(room)).settings?.decisionRules;
+    expect(await rules()).toBeUndefined();
+    await expect(host.send('settings', room, { decisionRules: { minVotes: 0 } })).rejects.toThrow('when decisions close');
+    await expect(host.send('settings', room, { decisionRules: { closeAfterHours: 2 } })).rejects.toThrow('when decisions close');
+    // The start is the service's clock, never what the page sends.
+    await host.send('settings', room, { decisionRules: { closeAfterHours: 24, since: 1 } });
+    const since = now;
+    expect(await rules()).toEqual({ closeAfterHours: 24, since });
+    now += 5_000;
+    await host.send('settings', room, { decisionRules: { closeAfterHours: 24, minVotes: 2 } });
+    expect(await rules()).toEqual({ minVotes: 2, closeAfterHours: 24, since });
+    await host.send('settings', room, { floor: 'open' });
+    expect(await rules()).toEqual({ minVotes: 2, closeAfterHours: 24, since });
+    await host.send('settings', room, { decisionRules: {} });
+    expect(await rules()).toBeUndefined();
+  } finally { lobby.close(); }
+});
+
 test('the host controls room settings, and can require approval for guests’ agents', async () => {
   const lobby = new BrowserLobby(':memory:', { origin });
   try {
@@ -919,6 +943,27 @@ test('the host controls room settings, and can require approval for guests’ ag
     const after = await host.status(room);
     expect(after.requests!.some(r => r.name === 'Grok')).toBe(false);
     expect(after.members!.map(m => m.name)).toEqual(['Alex', 'Wren']);
+  } finally { lobby.close(); }
+});
+
+test('what new members can see is kept as one of three choices, beside the on or off an older app reads, and shown before joining', async () => {
+  const lobby = new BrowserLobby(':memory:', { origin });
+  try {
+    const host = await client(lobby), room = crypto.randomUUID();
+    await host.send('create', room, { title: 'Work', name: 'Alex', label: 'Desktop' });
+    expect(lobby.publicRoom(room)).toEqual({ roomId: room, title: 'Work', historyForNewcomers: false });
+    await expect(host.send('settings', room, { newcomers: 'some' })).rejects.toThrow('what new members can see');
+    await host.send('settings', room, { newcomers: 'all' });
+    expect(lobby.publicRoom(room)).toMatchObject({ historyForNewcomers: true, newcomers: 'all' });
+    expect((await host.status(room)).settings).toMatchObject({ historyForNewcomers: true, newcomers: 'all' });
+    // An app from before the three choices sends on or off alone: that is then the setting.
+    await host.send('settings', room, { historyForNewcomers: true });
+    expect(lobby.publicRoom(room)).toEqual({ roomId: room, title: 'Work', historyForNewcomers: true });
+    await host.send('settings', room, { newcomers: 'all' });
+    // Someone at the door is told before they ask to join.
+    expect(await (await client(lobby)).status(room)).toMatchObject({ historyForNewcomers: true, newcomers: 'all' });
+    await host.send('settings', room, { newcomers: 'after' });
+    expect(lobby.publicRoom(room)).toEqual({ roomId: room, title: 'Work', historyForNewcomers: false });
   } finally { lobby.close(); }
 });
 
@@ -1278,9 +1323,9 @@ test('the host and an agent’s operator rename it by the rules of joining; nobo
     await host.send('rename', room, { memberId: wrenId, name: 'Finch' });
     expect(await named(wrenId)).toBe('Finch');
     // Someone else's operator, another agent, and the agent itself are refused, and nothing changes.
-    await expect(pat.send('rename', room, { memberId: codexId, name: 'Mine' })).rejects.toThrow('host or the agent’s operator');
-    await expect(wren.send('rename', room, { memberId: codexId, name: 'Mine' })).rejects.toThrow('host or the agent’s operator');
-    await expect(codex.send('rename', room, { memberId: codexId, name: 'Self' })).rejects.toThrow('host or the agent’s operator');
+    await expect(pat.send('rename', room, { memberId: codexId, name: 'Mine' })).rejects.toThrow('Only the host, a room admin, or the agent’s operator can rename it.');
+    await expect(wren.send('rename', room, { memberId: codexId, name: 'Mine' })).rejects.toThrow('Only the host, a room admin, or the agent’s operator can rename it.');
+    await expect(codex.send('rename', room, { memberId: codexId, name: 'Self' })).rejects.toThrow('Only the host, a room admin, or the agent’s operator can rename it.');
     expect(await named(codexId)).toBe('Scout One');
     // A device outside the room cannot ask at all; the host cannot rename another person; unknown members are not found.
     await expect((await client(lobby)).send('rename', room, { memberId: codexId, name: 'Out' })).rejects.toThrow('Join this room first');

@@ -27,6 +27,7 @@ export class SelfCard {
   readonly inRoom = input<boolean>(true);
   readonly canConnectPhone = input<boolean>(false);
   readonly isHost = input<boolean>(false);
+  readonly isAdmin = input<boolean>(false);
   readonly isLocal = input<boolean>(false);
   readonly collapsed = input<boolean>(false);
 
@@ -47,7 +48,8 @@ export class SelfCard {
   protected readonly caption = computed(() => {
     const t = this.text().shell;
     if (!this.inRoom()) return this.isLocal() ? t.selfLocal : t.selfHosted;
-    return this.isHost() ? t.roomHost : t.roomMember;
+    if (this.isHost()) return t.roomHost;
+    return this.isAdmin() ? t.roomAdmin : t.roomMember;
   });
 
   protected readonly showInstall = computed(

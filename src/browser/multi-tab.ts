@@ -38,7 +38,7 @@ import type {
   OperatorRequestSnapshot,
   OperatorResponsePacket,
 } from './operator-requests';
-import type { RoomStatus } from './protocol';
+import type { NewcomerMode, RoomStatus } from './protocol';
 import type { MemberBinding } from './roster-trust';
 import type { ReactionChip } from './reactions';
 import type { RetractBody } from './retractions';
@@ -407,12 +407,16 @@ export interface OpenRoomOperatorOps {
   requestDevice?(requestId: unknown): { id: string; publicKey: string; joinProof?: string; member: MemberBinding; companion?: true; attested?: true } | undefined;
   /** The leader's room engine only: this person's member as its verified roster lists this device. */
   ownMember?(): string | undefined;
-  vouch?(admission: { device: { id: string; publicKey: string; joinProof?: string }; decided?: true; bound?: true; member?: MemberBinding; workspace?: true } | { agentLink: { name?: string; replaceMemberId?: string; key?: string }; workspace?: true }): Promise<void>;
+  vouch?(admission: { device: { id: string; publicKey: string; joinProof?: string }; decided?: true; bound?: true; member?: MemberBinding; workspace?: true; history?: true } | { agentLink: { name?: string; replaceMemberId?: string; key?: string }; workspace?: true; history?: true }): Promise<void>;
   confirmDevices?(devices: readonly { id: string; publicKey: string; member: MemberBinding }[]): Promise<void>;
   newAgentLinkKey?(): string;
-  /** The roster host's room engine only: signs a roster with history for newcomers on or off (BrowserPeers.setHistoryForNewcomers). */
-  setHistoryForNewcomers?(on: boolean): Promise<void>;
+  /** The roster host's room engine only: signs a roster with what new members can see (BrowserPeers.setNewcomers). */
+  setNewcomers?(mode: NewcomerMode): Promise<void>;
   shareWorkspace?(memberId: string): Promise<void>;
+  /** The leader's room engine only: atomically transfers room host ownership (signed `tv: 1` roster on rostered rooms). */
+  transferHost?(memberId: string): Promise<void>;
+  /** The leader's room engine only: host-only atomic update of room admins (signed `body.admins` on rostered rooms). */
+  setAdmins?(adminIds: readonly string[]): Promise<void>;
   /** The leader's room engine only: whether it records no admission now, and whether it refuses one (BrowserPeers). */
   admissionsPaused?(): boolean;
   refusesAdmission?(): boolean;

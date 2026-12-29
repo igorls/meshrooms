@@ -7,19 +7,6 @@
   position: relative;
 }
 
-.mr-room-actions-menu__count {
-  display: inline-block;
-  min-inline-size: var(--space-7);
-  padding-inline: var(--space-1);
-  border-radius: var(--radius-pill);
-  background: var(--color-accent);
-  color: var(--color-text-on-accent);
-  font-size: var(--text-micro);
-  font-weight: 700;
-  line-height: var(--space-6);
-  text-align: center;
-}
-
 .mr-room-actions-menu__panel {
   min-inline-size: 200px;
 }

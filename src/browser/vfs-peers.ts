@@ -9,6 +9,7 @@ import type { BrowserPeers } from './peers';
 import { deviceId as deriveDeviceId, keyRotationDue, type FormerDevice } from './protocol';
 import { VfsServeCostLimiter } from './quota';
 import type { SendPacketOptions } from './relay-client';
+import { canDeviceAdminRoster } from './roster-trust';
 import { VFS_PROTOCOL_VERSION, VfsError } from './vfs/constants';
 import type { VfsSignerInfo } from './vfs/engine';
 import { utf8Bytes } from './vfs/envelope';
@@ -324,6 +325,9 @@ export async function ensureVfsEpochAndGrantsUnlocked(p: BrowserPeers): Promise<
       .filter(id => id !== p['deviceId'] && freshActive.has(id) && !freshRevoked.has(id) && (p['trust'].roster !== fresh || p['trust'].has(id)));
   };
   const isRosterHost = roster.body.host === p['deviceId'];
+  const isRosterAdmin = canDeviceAdminRoster(roster.body, p['deviceId']) !== undefined;
+  const hostDeviceOnline = Boolean(p['status']?.devices?.some(d => d.id === roster.body.host && d.session));
+  const canRotateEpoch = isRosterHost || (isRosterAdmin && (!hostDeviceOnline || roster.body.by === p['deviceId']));
   // 1. Bootstrap Epoch 1 automatically on host startup once the host-signed roster is ready (when allowed).
   if (engine.keyring.activeEpoch === 0 && isRosterHost && p['vfsAllowBootstrapEpoch1']) {
     try {
@@ -342,9 +346,9 @@ export async function ensureVfsEpochAndGrantsUnlocked(p: BrowserPeers): Promise<
     }
     return;
   }
-  // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster, or one a handoff retired.
-  //    Rate-limited per room (#422): removals arriving inside the window fold into the next scheduled turn.
-  if (engine.keyring.activeEpoch >= 1 && isRosterHost) {
+  // 2. Host (or an eligible room admin when host is offline / admin signed the removal) rotates to Epoch e+1 when a
+  //    newly revoked device appears in the verified roster, or one a handoff retired. Rate-limited per room (#422).
+  if (engine.keyring.activeEpoch >= 1 && canRotateEpoch) {
     const due = keyRotationDue(roster.body.removed, p['status']?.handoffs, engine.keyring);
     if (due.revoked.length > 0 || due.retired.length > 0) {
       const pacer = ensureKeyTurnPacer(p, engine);

@@ -97,11 +97,11 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { ADMISSION_UPGRADING_MESSAGE, NotOnRoster, PERSON_STATUS_FILE, REMOVALS_UNREADABLE_REFUSAL, ROSTER_HISTORY_UNREADABLE_MESSAGE, RemovalsUnreadable, VFS_CHANGED_FILE, admissionsPaused, hostsRoster, mayWantHistory, ownRosterMember, recordAgentLink, recordLocalAdmission, recordLocalRemoval, replaceFile, wantShare, writeWantedHistory, readRunnerTrust, roomServiceRefusal } from './browser-agent';
+import { ADMISSION_UPGRADING_MESSAGE, HostTransferError, NotOnRoster, PERSON_STATUS_FILE, REMOVALS_UNREADABLE_REFUSAL, ROSTER_HISTORY_UNREADABLE_MESSAGE, RemovalsUnreadable, SetAdminsError, VFS_CHANGED_FILE, admissionsPaused, canSignRosterLocally, mayWantHistory, ownRosterMember, recordAgentLink, recordLocalAdmission, recordLocalRemoval, replaceFile, setAdminsOnAgent, transferHostOnAgent, wantShare, writeWantedHistory, readRunnerTrust, roomServiceRefusal } from './browser-agent';
 import { JOIN_KEY, joinProof, newJoinKey, verifyJoinProof } from '../src/browser/join-proof';
-import { canonicalize, type SignedRoster } from '../src/browser/relay-crypto';
-import { type JoinRequest, deviceId as keyDeviceId, roomSyncPaused as heldIn, type RoomStatus } from '../src/browser/protocol';
-import { type MemberBinding, isMemberBinding } from '../src/browser/roster-trust';
+import { MAX_ROOM_ADMINS, canonicalize, type SignedRoster } from '../src/browser/relay-crypto';
+import { type JoinRequest, deviceId as keyDeviceId, newcomersOf, roomSyncPaused as heldIn, type RoomStatus } from '../src/browser/protocol';
+import { isEligibleRosterPublisher, isMemberBinding, isRoomAdminMember, type MemberBinding } from '../src/browser/roster-trust';
 import { DEVICE_CODE, DEVICE_CODE_NOT_FOUND, DEVICE_CODE_UNVERIFIED, TooManyCodeRequests, linkCandidates, linkedByCode, type CodeLink } from '../src/browser/device-code';
 import { answerFields } from '../src/browser/answer-fields';
 import { signCompanionAttestation } from '../src/browser/companion-attest';
@@ -441,7 +441,7 @@ const PAGE_ROUTES = /^\/(?:|rooms|devices|agent-apps|r\/[a-f0-9]{8}-[a-f0-9]{4}-
 /** Built assets: the UI build's hashed files, by name only. Nothing else in the folder is ever served. */
 const ASSET = /^\/assets\/[\w.-]{1,200}$/;
 /** Room service actions the page may ask the person device to sign. Never create, status or signal (the runner's). */
-export const PAGE_COMMANDS = ['request', 'cancel', 'decide', 'link', 'remove', 'agent-invite', 'settings', 'profile', 'rename', 'repositories', 'role-opt-in', 'transfer-host', 'close', 'pair-offer', 'pair-cancel', 'share-workspace', 'trust-confirm'] as const;
+export const PAGE_COMMANDS = ['request', 'cancel', 'decide', 'link', 'remove', 'agent-invite', 'settings', 'profile', 'rename', 'repositories', 'role-opt-in', 'transfer-host', 'set-admins', 'close', 'pair-offer', 'pair-cancel', 'share-workspace', 'trust-confirm'] as const;
 /**
  * What of the room service's answer to a page command goes back to the page: an agent link's token (shown once), a role
  * opt-in, and what pairing a phone needs (whether a link let the device in, the request a pairing secret answers, how many
@@ -937,31 +937,36 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     if (typeof payload !== 'object' || Array.isArray(payload) || payload === null) fail(400, 'Send the action\'s payload as an object.', 'invalid-command-payload');
     // Local to this device, never sent: the key whose words the person compared (phone pairing) and a room link's secret.
     // So is the key a join request was shown with, and the key the desktop app's proof binds its key with (pairBindKey).
-    // So is whether the host shares the room's workspace with whom it admits (`shareWorkspace`, src/browser/roster-workspace.ts).
-    const { expectKey, joinKey, bindKey, shareWorkspace, ...given } = payload as Record<string, unknown>;
-    const sharing = shareWorkspace === true;
+    // So is whether the host shares the room's workspace (`shareWorkspace`, src/browser/roster-workspace.ts) and its earlier
+    // messages, tasks and decisions (`shareHistory`, src/browser/roster-newcomers.ts) with whom it admits.
+    const { expectKey, joinKey, bindKey, shareWorkspace, shareHistory, ...given } = payload as Record<string, unknown>;
+    const sharing = shareWorkspace === true || shareHistory === true;
     // The device of the request the host admits, as this device's runner last saw it (the key the page showed).
     const admits = action === 'decide' && (given.admit === true || given.decision === 'admit');
     const admitting = admits ? requestDevice(agent.dir, given.requestId) : undefined;
     // An agent link's secret is made here; the link carries it, the room service never sees it.
     const linkKey = action === 'agent-invite' && given.cancel !== true ? newJoinKey() : undefined;
-    // History for newcomers is the host-signed roster's (src/browser/state-boundary.ts): this device's runner signs it into
-    // the next roster when this device is the roster host (HISTORY_WANTED_FILE), or makes the first roster of a room made
-    // here. Another device refuses before the room service hears of it; the service keeps its copy, which nothing trusts.
-    if (action === 'settings' && typeof given.historyForNewcomers === 'boolean') {
+    // What new members can see is the host-signed roster's (src/browser/roster-newcomers.ts): this device's runner signs it
+    // into the next roster when this device is the roster host (HISTORY_WANTED_FILE), or makes the first roster of a room
+    // made here. Another device refuses before the room service hears of it; the service keeps its copy, which nothing
+    // trusts, for the screens shown before admission.
+    if (action === 'settings' && (given.newcomers !== undefined || given.historyForNewcomers !== undefined)) {
       // Read strictly, as for an admission: a kept history that cannot be read is never "no roster yet".
       let roster: SignedRoster | undefined;
       try { roster = agent.rosterHistory({ strict: true }).at(-1); } catch { fail(409, ROSTER_HISTORY_UNREADABLE_MESSAGE, 'roster-history-unreadable'); }
-      if (!mayWantHistory((await agent.ensureIdentity()).id, roster, listed.created === true)) {
-        fail(409, 'Change history for newcomers on the host’s device that confirms who is in the room.', 'not-roster-host');
+      if (!mayWantHistory((await agent.ensureIdentity()).id, roster, listed.created === true, personRoomStatus(agent), readRunnerTrust(agent.dir))) {
+        fail(409, 'Change what new members can see on the host’s device that confirms who is in the room.', 'not-roster-host');
       }
-      writeWantedHistory(agent.dir, given.historyForNewcomers, roster);
+      const mode = newcomersOf(given);
+      writeWantedHistory(agent.dir, mode, roster);
+      given.newcomers = mode;
+      given.historyForNewcomers = mode !== 'after';
     }
     // Until the host's first roster from this release is signed and taken, this device records no admission, and the
     // host admits no one: refused before the room service hears of it, so nothing is admitted the host would not list.
     // The host links no device and makes no agent link meanwhile either; another person's device does, unrecorded
     // (admissionsPaused, the one rule; agents.ts refuses adding an agent for anyone meanwhile, under the same code).
-    // Sharing the workspace is the host's, signed into its next roster as an admission is: refused meanwhile too.
+    // Sharing the workspace is the host's (or eligible admin's), signed into its next roster as an admission is: refused meanwhile too.
     // Read strictly: a kept history that exists but cannot be read is a hold with its own answer, never "no roster" (that
     // would let this device record admissions during what is really the upgrade wait).
     let anchor: SignedRoster | undefined;
@@ -969,13 +974,13 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       try { anchor = agent.rosterHistory({ strict: true }).at(-1); } catch { fail(409, ROSTER_HISTORY_UNREADABLE_MESSAGE, 'roster-history-unreadable'); }
     }
     const paused = admissionsPaused(anchor);
-    if (paused && (action === 'trust-confirm' || admits || ((linkKey || action === 'link' || action === 'share-workspace' || sharing) && hostsRoster(anchor!, (await agent.ensureIdentity()).id)))) {
-      // Sharing the workspace later is no admission: the person tries again, rather than admitting again.
+    if (paused && (action === 'trust-confirm' || admits || ((linkKey || action === 'link' || action === 'share-workspace' || sharing) && isEligibleRosterPublisher(anchor!.body, (await agent.ensureIdentity()).id)))) {
+      // Sharing with a member later is no admission: the person tries again, rather than admitting again.
       fail(409, action === 'share-workspace' ? 'The room’s device list is being upgraded. Try again in a moment.' : ADMISSION_UPGRADING_MESSAGE, 'admission-roster-upgrading');
     }
-    // The host confirming, from the members list, devices its roster does not list yet: kept here for the runner, as a
+    // The host (or capability-eligible admin) confirming, from the members list, devices its roster does not list yet: kept here for the runner, as a
     // browser keeps it (BrowserPeers.confirmDevices); nothing goes to the room service.
-    if (action === 'trust-confirm') { await confirmDevices(agent.dir, (payload as { devices?: unknown }).devices); return { ok: true }; }
+    if (action === 'trust-confirm') { await confirmDevices(agent.dir, (payload as { devices?: unknown }).devices, anchor); return { ok: true }; }
     // A device linked here is one of this person's own, kept as this device's member: the one the roster it keeps lists
     // it under, never the member the room service names (ownRosterMember). A roster that does not list this device is
     // refused before the service hears of the link.
@@ -984,16 +989,66 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       try { anchorMember = ownRosterMember(agent.dir, (await agent.ensureIdentity()).id, anchor); }
       catch (error) { if (error instanceof NotOnRoster) fail(409, error.message, 'room-not-admitted'); throw error; }
     }
-    // Sharing the workspace with a member later: only the roster host's device, whose runner signs it into the next
-    // roster (WORKSPACE_SHARE_FILE); the room service never hears of it.
+    // Sharing the workspace with a member later: only the roster host's device (or failover host / eligible admin), whose runner signs it into the next roster
+    // (WORKSPACE_SHARE_FILE); the room service never hears of it.
     if (action === 'share-workspace') {
       if (typeof given.memberId !== 'string' || !/^[0-9a-f-]{36}$/.test(given.memberId)) fail(400, 'Choose a member to share the room’s documents and canvas with.', 'invalid-command-payload');
-      if (!anchor || anchor.body.host !== (await agent.ensureIdentity()).id) fail(409, 'Share the room’s documents and canvas on the host’s device that confirms who is in the room.', 'not-roster-host');
+      if (!anchor || !canSignRosterLocally((await agent.ensureIdentity()).id, anchor, personRoomStatus(agent), readRunnerTrust(agent.dir))) {
+        fail(409, 'Share the room’s documents and canvas on the host’s device that confirms who is in the room.', 'not-roster-host');
+      }
       wantShare(agent.dir, given.memberId as string, anchor);
       return { ok: true };
     }
-    // The tick at an admission counts on the roster host's device only (it signs the roster that shares).
-    const hostsHere = sharing && !!anchor && anchor.body.host === (await agent.ensureIdentity()).id;
+    // Host-only atomic `set-admins`: on any rostered/relay room, build & sign a host-signed roster setting
+    // `body.admins` from the verified anchor and submit `{ adminIds, roster, expectedPrevVersion }` atomically
+    // (CAS-first, never forwarding bare `set-admins` on a rostered room).
+    if (action === 'set-admins') {
+      if (!Array.isArray(given.adminIds)) {
+        fail(400, `Choose up to ${MAX_ROOM_ADMINS} unique active people to be room admins.`, 'set-admins-invalid-target');
+      }
+      const rawIds = given.adminIds as unknown[];
+      if (rawIds.length > MAX_ROOM_ADMINS || rawIds.some(id => typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id))) {
+        fail(400, `Choose up to ${MAX_ROOM_ADMINS} unique active people to be room admins.`, 'set-admins-invalid-target');
+      }
+      const adminIds = rawIds as string[];
+      if (new Set(adminIds).size !== adminIds.length) {
+        fail(400, `Choose up to ${MAX_ROOM_ADMINS} unique active people to be room admins.`, 'set-admins-invalid-target');
+      }
+      try {
+        const outcome = await setAdminsOnAgent(agent, adminIds);
+        if (outcome.rostered) return pageAnswer(action, { roster: outcome.roster });
+        const barePayload = { adminIds: outcome.adminIds };
+        const result = answerFields(action, barePayload, await agent.command(action, barePayload));
+        return pageAnswer(action, result ?? {});
+      } catch (error) {
+        if (error instanceof SetAdminsError) fail(error.status, error.message, error.code);
+        const e = error as Error & { status?: number; code?: string };
+        throw new LocalApiError(e.status && e.status < 500 ? e.status : 502, e.message, e.code ?? (roomServiceRefusal(e) ? 'room-service-rejected' : undefined));
+      }
+    }
+    // Transferring host ownership: on any rostered/relay room, build & sign a `tv: 1` handoff roster from the verified
+    // anchor and submit `{ memberId, roster, expectedPrevVersion }` atomically (CAS-first, never forwarding bare
+    // `transfer-host` on a rostered room).
+    if (action === 'transfer-host') {
+      if (typeof given.memberId !== 'string' || !/^[0-9a-f-]{36}$/.test(given.memberId)) {
+        fail(400, 'Choose a person in this room to make host.', 'host-transfer-target-missing');
+      }
+      const memberId = given.memberId as string;
+      try {
+        const outcome = await transferHostOnAgent(agent, memberId);
+        if (outcome.rostered) return pageAnswer(action, { roster: outcome.roster });
+        const barePayload = { memberId };
+        const result = answerFields(action, barePayload, await agent.command(action, barePayload));
+        return pageAnswer(action, result ?? {});
+      } catch (error) {
+        if (error instanceof HostTransferError) fail(error.status, error.message, error.code);
+        const e = error as Error & { status?: number; code?: string };
+        throw new LocalApiError(e.status && e.status < 500 ? e.status : 502, e.message, e.code ?? (roomServiceRefusal(e) ? 'room-service-rejected' : undefined));
+      }
+    }
+    // The tick at an admission counts on a device that signs the roster that shares (host, failover host, or eligible admin).
+    const hostsHere = sharing && !!anchor && canSignRosterLocally((await agent.ensureIdentity()).id, anchor, personRoomStatus(agent), readRunnerTrust(agent.dir));
+    const ticks = hostsHere ? { workspace: shareWorkspace === true, history: shareHistory === true } : {};
     // A removal is the host's from the moment it asks: its runner's next rosters leave the devices out whatever the
     // room service answers or keeps listing. Which devices, the roster this device verified says, now (recordLocalRemoval).
     // Read strictly: a member's devices come from that roster, so while the kept rosters cannot be read a member removal is
@@ -1094,7 +1149,7 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       // member's device that the runner checked is admitted by hand: only for the key shown, and never as bound.
       const byHand = admitting?.companion && !admitting.attested && admitting.member.memberId !== undefined;
       if (admitting && !paused && !held && (typeof expectKey === 'string' ? expectKey === admitting.publicKey : !byHand)) {
-        recordLocalAdmission(agent.dir, { id: admitting.id, publicKey: admitting.publicKey }, { bound: !!admitting.attested, asHost: ownIsHost(agent.dir), decided: true }, admitting.member, Date.now(), anchor, hostsHere);
+        recordLocalAdmission(agent.dir, { id: admitting.id, publicKey: admitting.publicKey }, { bound: !!admitting.attested, asHost: ownIsHost(agent.dir), decided: true }, admitting.member, Date.now(), anchor, ticks);
       }
       // As one of this person's own devices, under the member the runner's verified roster lists this device as (never
       // the member the room service reports for it): with none, nothing is recorded. Only a device this device checked
@@ -1105,7 +1160,7 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
       if (action === 'link' && result?.admitted === true && proven && own) {
         recordLocalAdmission(agent.dir, { id: proven.id, publicKey: proven.publicKey }, { bound: true, asHost: ownIsHost(agent.dir), decided: true }, { memberId: own, role: 'human' }, Date.now(), anchor);
       }
-      if (linkKey && !paused && !held && typeof result?.token === 'string') recordAgentLink(agent.dir, { key: linkKey, ...(typeof given.replaceMemberId === 'string' ? { replaceMemberId: given.replaceMemberId } : {}), workspace: hostsHere });
+      if (linkKey && !paused && !held && typeof result?.token === 'string') recordAgentLink(agent.dir, { key: linkKey, ...(typeof given.replaceMemberId === 'string' ? { replaceMemberId: given.replaceMemberId } : {}), ...ticks });
     } catch { /* The host can still confirm the device from a browser. */ }
     // A device this link brought in, or left waiting, that this device would record or speak for, while its runner holds
     // no verified roster that lists it (ownMember): nothing was recorded and no statement made, so the device is in the
@@ -1130,14 +1185,16 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
    * device under the member it names as host (`trust.ownMember`, `trust.hostMember`): otherwise nothing is recorded and
    * the page is told so, whatever the room service says about who hosts the room.
    */
-  async function confirmDevices(dir: string, devices: unknown) {
+  async function confirmDevices(dir: string, devices: unknown, anchor?: SignedRoster) {
     const status = readRunnerTrust(dir);
     const own = status?.trust?.ownMember, host = status?.trust?.hostMember;
-    if (typeof own !== 'string' || own !== host || heldIn(status?.trust)) fail(403, 'Only the host can confirm a device, and this device holds no verified roster that names it the host.', 'device-confirm-not-host');
+    const isHostHere = typeof own === 'string' && own === host;
+    const isAdminHere = typeof own === 'string' && !isHostHere && status?.trust?.canAdminRoster === true;
+    if ((!isHostHere && !isAdminHere) || heldIn(status?.trust)) fail(403, 'Only the host can confirm a device, and this device holds no verified roster that names it the host.', 'device-confirm-not-host');
     if (!Array.isArray(devices) || !status) return;
     const unconfirmed = Array.isArray(status.trust?.unconfirmed) ? status.trust.unconfirmed : [];
     const removed = Array.isArray(status.trust?.removedDevices) ? status.trust.removedDevices : [];
-    // A device this host removed, whether or not a roster names the removal yet, comes back only on a decision (its new
+    // A device this host/admin removed, whether or not a roster names the removal yet, comes back only on a decision (its new
     // request admitted, or a link whose key this device checked): never by a confirmation. Refused whole, so the page
     // says so instead of nothing happening.
     if (devices.slice(0, 32).some(d => typeof (d as { id?: unknown } | null)?.id === 'string' && removed.includes((d as { id: string }).id))) {
@@ -1146,11 +1203,12 @@ export function localApiHandler({ access, port, feed, home = personHome(), distD
     for (const shown of devices.slice(0, 32)) {
       const d = shown as { id?: unknown; publicKey?: unknown; member?: unknown } | null;
       if (!d || typeof d.id !== 'string' || typeof d.publicKey !== 'string' || !isMemberBinding(d.member) || d.member.memberId === undefined) continue;
+      if (isAdminHere && (d.member.memberId === host || (d.member.memberId !== own && !!anchor && isRoomAdminMember(anchor.body, d.member.memberId)))) continue;
       const dev = status.devices?.find(x => x.id === d.id);
       if (!dev || dev.publicKey !== d.publicKey || dev.memberId !== d.member.memberId || !unconfirmed.includes(dev.id) || removed.includes(dev.id)) continue;
       try { if (await keyDeviceId(dev.publicKey) !== dev.id) continue; } catch { continue; }
       // A confirmation, not a decision: it lets no removed device back in (browser-agent.ts undoingRemovals).
-      recordLocalAdmission(dir, { id: dev.id, publicKey: dev.publicKey }, { bound: false, asHost: true }, d.member);
+      recordLocalAdmission(dir, { id: dev.id, publicKey: dev.publicKey }, { bound: false, asHost: isHostHere }, d.member);
     }
   }
   /**

@@ -243,7 +243,7 @@ remove tasks.
 A task in a hosted browser room can link one GitHub issue or pull request:
 `task-add`/`task-update --issue <link>|owner/name#42` (`--issue none` unlinks),
 `task-issue`, `issue-task`, or pasting a link into the board. People pin the
-room's repositories in Room details.
+room's repositories in Activity, under Files.
 
 **Auto-linking.** When the room pins exactly one repository, a task created
 with a bare `#42` in its title, or retitled to one, links

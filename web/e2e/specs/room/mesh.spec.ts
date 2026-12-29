@@ -4,6 +4,7 @@ import { attachGuards } from '../../fixtures/guards';
 import { expectNoHorizontalOverflow } from '../../fixtures/layout';
 import { expect, test } from '../../fixtures/test';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
+import { RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 
@@ -17,6 +18,7 @@ test.describe('Mesh dialog & mobile bottom sheet @F10 @mobile @cross', () => {
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
     const mesh = new MeshDialogPageObject(page);
+    const settings = new RoomSettingsPageObject(page);
     const agents = new AgentFactory();
 
     try {
@@ -43,7 +45,7 @@ test.describe('Mesh dialog & mobile bottom sheet @F10 @mobile @cross', () => {
         await admit.click();
       }
       await page.locator('dialog[mrDialog] button.mr-btn--close').click().catch(() => undefined);
-      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
 
       await room.openMesh();
       await expect(mesh.dialog()).toBeVisible();
@@ -57,11 +59,10 @@ test.describe('Mesh dialog & mobile bottom sheet @F10 @mobile @cross', () => {
         await expect(page.locator('mr-composer textarea')).toHaveValue(/@/);
         await room.openMesh();
       }
-      await mesh.openRoomDetails();
-      await expect(room.sidePanel()).toBeVisible();
+      await mesh.openMembers();
+      await expect(settings.pageOf('members')).toBeVisible();
       await expectAccessible(page);
-      await room.closePanel();
-      await expect(room.sidePanel()).toBeHidden();
+      await settings.close();
 
       // Mobile <=760px bottom sheet presentation.
       await page.setViewportSize({ width: 390, height: 844 });

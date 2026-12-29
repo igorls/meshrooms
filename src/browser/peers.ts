@@ -1,10 +1,12 @@
 import { assignmentWakes, authorWakes, mentionedIds, wakes, type Task } from '../collab';
 import type { Message, Participant } from '../room';
 import type { TaskBody, TaskChange, TaskPacket } from './board';
-import { DEFAULT_ROOM_SETTINGS, signerOf, verify, type BrowserDevice, type MessageVisibility, type RoomStatus, type TakeNewHostResult } from './protocol';
+import { DEFAULT_ROOM_SETTINGS, signerOf, verify, type BrowserDevice, type MessageVisibility, type NewcomerMode, type RoomStatus, type TakeNewHostResult } from './protocol';
 import { freshHostLink, type HostLink } from './host-link';
 import { BrowserApi } from './client';
 import { workspaceGate, workspaceView } from './roster-workspace';
+import { hostHandovers } from './roster-hosts';
+import { newcomerMode, newcomersView } from './roster-newcomers';
 import type { Decision, DecisionBody, DecisionPacket, VoteBody, openDecision } from './decisions';
 import { forgetRemovedDesktopApp } from './desktop-sync';
 import type { MessageCard } from './card';
@@ -37,7 +39,7 @@ import {
 import { PEER_HELLO_TIMEOUT_MS, PeerHello, peerHelloKey } from './peer-hello';
 import { QuotaDrops, ReceiveQuota, VFS_SERVE_BURST_UNITS, VFS_SERVE_UNITS_PER_MINUTE, VfsServeCostLimiter, type QuotaKind } from './quota';
 import {
-  bindingHolds, canDeviceFailoverHost, createdRoomKey, isEligibleHostPublisher, isLocalRemoval, MAX_CLAIM_TRANSFERS, MAX_LOCAL_ROSTER_HISTORY, NO_ROSTER_CLAIM, UNPUBLISHED_NOTICE_AFTER, packetSender, roomSupportsHostFailover, ROSTER_STALE_MS, rosterMemberView, trimRosterHistoryPreservingHandoffs, TrustedDevices,
+  bindingHolds, canDeviceAdminRoster, canDeviceFailoverHost, createdRoomKey, isEligibleHostPublisher, isEligibleRosterPublisher, isLocalRemoval, isRoomAdminMember, MAX_CLAIM_TRANSFERS, MAX_LOCAL_ROSTER_HISTORY, NO_ROSTER_CLAIM, UNPUBLISHED_NOTICE_AFTER, packetSender, roomSupportsAdmins, roomSupportsHostFailover, ROSTER_STALE_MS, rosterHostMember, rosterMemberView, trimRosterHistoryPreservingHandoffs, TrustedDevices,
   exclusionsOf, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim, type RosterTransfer,
 } from './roster-trust';
 import { HOST_PIN, JOIN_KEY, newJoinKey, roomLinkFragment, verifyJoinProof } from './join-proof';
@@ -304,7 +306,9 @@ export type Vouch = { at: number; device?: { id: string; publicKey: string }; de
    */
   member?: MemberBinding;
   /** The host shares the room's workspace with the member the device is admitted as (roster-workspace.ts), ticked at admission. */
-  workspace?: true };
+  workspace?: true;
+  /** Likewise the room's earlier messages, tasks and decisions (roster-newcomers.ts). */
+  history?: true };
 /** The host pin a room link this device makes carries: 32 hex characters of the host device's id (128 bits). */
 const INVITE_PIN_LENGTH = 32;
 const isStoredSignedRoster = (value: unknown, roomId: string): value is SignedRoster => {
@@ -493,6 +497,7 @@ export class BrowserPeers {
   private capAskedFor?: string;
   /** The key for which this device already advertised `hostFailover: true` via `profile`. */
   private hostFailoverAskedFor?: string;
+  private roomAdminsAskedFor?: string;
   private capCache = new Map<string, boolean>();
   /** Bounded local history of verified host-signed rosters (up to 64 versions, oldest -> newest). */
   private rosterHistoryKey: string;
@@ -893,14 +898,17 @@ export class BrowserPeers {
   private publishingRoster = false;
   private lastRosterPublishAt = 0;
   /**
-   * History for newcomers as this device, the roster host, was asked to set it, stamped with the roster it is signed
+   * What new members can see as this device, the roster host, was asked to set it, stamped with the roster it is signed
    * after: kept across reloads, carried past a roster signed without it, done once a roster carries it, and dropped
    * only by a roster another device hosts (roster-gossip.ts, carryAsked), which `askDropped` then says.
    */
-  private historyWanted: { on: boolean; version: number } | undefined;
+  private historyWanted: { mode: NewcomerMode; version: number } | undefined;
   /** Members this device, the host, was asked to share the workspace with (roster-workspace.ts), as historyWanted. */
   private workspaceShares: { ids: Set<string>; version: number } | undefined;
   private askDropped = false;
+  /** The join time of this device's membership whose earlier messages it got whole (history-earlier.ts), kept across reloads. */
+  private earlierFetched: number | undefined;
+  private get earlierKey() { return `history-earlier:${this.deviceId}:${this.roomId}`; }
   /** Injectable relay decryptor for tests (defaults to browser storage's `decryptWithEncKey`). */
   private decryptRelay: (envelope: unknown, options: { room: string; senderSignKey: string; minRosterVersion?: number; expectedFrom?: string }) => Promise<DecryptedRelayEnvelope<unknown>> = decryptWithEncKey;
   /** Injectable relay client factory for tests. */
@@ -1509,8 +1517,8 @@ export class BrowserPeers {
     // Past the service's history (trust.relink, trust.hostChanged), the served roster verifies on its own and may remove
     // a device this one still trusts: held as for an unverifiable newer roster, until a roster is taken (adoptRoster).
     if (this.rosterPastHistory()) return true;
-    // A host publisher (current host or failover-eligible co-host) whose own removals cannot be read holds, as a bridge does.
-    if (isEligibleHostPublisher(roster.body, this.deviceId) && this.removalsUnreadable) return true;
+    // A roster publisher (host, failover-eligible host, or eligible admin) whose own removals cannot be read holds, as a bridge does.
+    if (isEligibleRosterPublisher(roster.body, this.deviceId) && this.removalsUnreadable) return true;
     // A proven newer failover/handoff claim, fork, or future-dated roster holds even the previous host device (#363).
     if (this.rosterBehind || this.rosterFork || this.rosterAhead) return true;
     if (roster.body.host === this.deviceId) return false;
@@ -2747,6 +2755,38 @@ export class BrowserPeers {
     }
     return false;
   }
+  /** Where the messages from before this device's member joined stand (history-earlier.ts), once its rules are loaded. */
+  private earlierState() {
+    if (this.lite || !this.boundaryMod || !this.verifiedRoster) return undefined;
+    const asking = [...this.historyInFlight.values()].some(p => p.expectReply && p.timeouts < 2);
+    return this.boundaryMod.earlierState({
+      roster: this.verifiedRoster, deviceId: this.deviceId, messages: this.messages, gapsByDevice: this.historyAnalysis().gapsByDevice,
+      ...(this.earlierFetched !== undefined ? { fetched: this.earlierFetched } : {}),
+      busy: asking || this.historyCursors.size > 0 || this.historyRetryAt.size > 0,
+    });
+  }
+  /** `peerId` handed over all it may: whether that settles the earlier messages (history-earlier.ts earlierGiver). */
+  private async earlierHandedOver(peerId: string) {
+    const at = this.boundaryMod?.earlierGiver(this.verifiedRoster, this.deviceId, peerId);
+    if (at === undefined || at === this.earlierFetched) return;
+    this.earlierFetched = at;
+    await this.put([[this.earlierKey, at]]).catch(() => {});
+    this.onPushedStatus?.();
+  }
+  /**
+   * The host let the member of `peerId` in with the room's earlier history (roster-newcomers.ts): hands that device the
+   * room state it may now have, and asks it to ask for the messages again (a page with nothing in it and more to come),
+   * so it gets them even when it took the roster before this device did.
+   */
+  private offerEarlier(peerId: string) {
+    if (this.lite || this.stopped) return;
+    const peer = this.peers.get(peerId);
+    if (peer?.queue && this.hasLiveWebRtc(peerId)) this.sendState(peerId, peer);
+    else if (this.relayClient?.isConnected() && this.trust.has(peerId)) {
+      this.stateChunksFor(peerId, chunks => { for (const chunk of chunks) this.sendViaRelay(chunk, 'primary', [peerId]); });
+    } else return;
+    this.sendHistoryPackets(peerId, [{ kind: 'history', roomId: this.roomId, entries: [], more: true }], peer);
+  }
   private clearHistoryTimeout(peerId: string) {
     const timer = this.historyTimeoutTimers.get(peerId);
     if (timer) { clearTimeout(timer); this.historyTimeoutTimers.delete(peerId); }
@@ -2965,6 +3005,7 @@ export class BrowserPeers {
         this.sendHistoryHaveTo(fromPeerId, undefined, peer, false, 0);
       } else {
         this.historyInFlight.delete(fromPeerId);
+        await this.earlierHandedOver(fromPeerId);
       }
     } else if (!droppedByQuota && !this.historyRoundDropped.has(fromPeerId) && packet.entries.length > 0 && this.historyInFlight.has(fromPeerId)) {
       // Intermediate chunk of a multi-chunk page: refresh the round timeout in case the trailing `more`/`done` chunk is lost.
@@ -4685,15 +4726,27 @@ export class BrowserPeers {
     if (stale) this.trustNotice(`roster-stale:${this.rosterAnchor!.body.version}`, ROSTER_NOTICES.stale);
     const held = this.rosterHeld();
     const unpublished = this.unpublishedState();
-    // A device this device, as host (or failover-eligible host device), asked to remove that the service still lists: its rosters leave it out regardless.
-    if (this.localRemovals.length && this.rosterAnchor && isEligibleHostPublisher(this.rosterAnchor.body, this.deviceId)) (await this.rosterGossip()).ignoredRemovals(this, screened);
-    const { trust: _service, ...served } = screened;
-    // Who is host, which member each device and this one belong to, and their roles: the roster's, once there is one.
-    const rest = { ...served, ...rosterMemberView(served, this.trust, this.deviceId) };
+    // A device this device, as host, failover-eligible host, or admin, asked to remove that the service still lists: its rosters leave it out regardless.
+    if (this.localRemovals.length && this.rosterAnchor && isEligibleRosterPublisher(this.rosterAnchor.body, this.deviceId)) (await this.rosterGossip()).ignoredRemovals(this, screened);
+    const { trust: _service, adminIds: _serviceAdmins, ...served } = screened;
+    // Who is host, who are admins, which member each device and this one belong to, and their roles: the roster's, once there is one.
+    const rest = { ...served, ...rosterMemberView(screened, this.trust, this.deviceId) };
     if (!rest.memberId) return rest;
     const anchored = this.trust.anchored;
     const host = this.verifiedRoster?.body.host;
+    const canFailoverHost = Boolean(
+      this.verifiedRoster
+      && this.verifiedRoster.body.host !== this.deviceId
+      && canDeviceFailoverHost(this.verifiedRoster.body, this.deviceId)
+      && roomSupportsHostFailover(screened, this.deviceId, { removedIds: this.removedHere(this.verifiedRoster).ids }),
+    );
     const member = this.trust.get(this.deviceId)?.memberId;
+    const isAdmin = Boolean(this.verifiedRoster && member && isRoomAdminMember(this.verifiedRoster.body, member));
+    const canAdminRoster = Boolean(
+      this.verifiedRoster
+      && canDeviceAdminRoster(this.verifiedRoster.body, this.deviceId)
+      && roomSupportsAdmins(screened, this.deviceId, { removedIds: this.removedHere(this.verifiedRoster).ids }),
+    );
     const invite = await this.inviteFragment(host);
     // The join requests (only a host's devices see them) whose device proved it holds this device's link secret.
     const linkedRequests: string[] = [];
@@ -4711,11 +4764,12 @@ export class BrowserPeers {
     const deviceAdmissions = this.trust.admissionTimes();
     const deviceOperators = this.trust.deviceOperators();
     const ownDevices = ownMember ? this.verifiedRoster!.body.devices.filter(d => d.memberId === ownMember).map(d => d.id) : undefined;
-    // A member's page shows history for newcomers (RoomSettings) as the verified roster sets it, whatever the room
+    const earlier = this.earlierState(), handovers = hostHandovers(this.rosterHistoryCache, this.verifiedRoster, member);
+    // A member's page shows what new members can see (RoomSettings) as the verified roster sets it, whatever the room
     // service reports (or leaves out).
     return {
       ...rest,
-      settings: { ...DEFAULT_ROOM_SETTINGS, ...rest.settings, historyForNewcomers: this.verifiedRoster?.body.historyForNewcomers === true },
+      settings: { ...DEFAULT_ROOM_SETTINGS, ...rest.settings, historyForNewcomers: this.verifiedRoster?.body.historyForNewcomers === true, newcomers: newcomerMode(this.verifiedRoster) },
       trust: {
         unconfirmed: anchored ? this.trust.unconfirmed(screened.devices, this.deviceId) : [],
         ...(certified.length ? { certified } : {}),
@@ -4732,10 +4786,16 @@ export class BrowserPeers {
         ...(held && !stale && !this.rosterFork && this.rosterBehind?.failed ? { behind: true as const } : {}),
         ...(unpublished ? { unpublished } : {}),
         ...(this.historyWanted || this.workspaceShares ? { asked: {
-          ...(this.historyWanted ? { history: this.historyWanted.on } : {}), ...(this.workspaceShares ? { share: [...this.workspaceShares.ids] } : {}) } } : {}),
+          ...(this.historyWanted ? { history: this.historyWanted.mode } : {}), ...(this.workspaceShares ? { share: [...this.workspaceShares.ids] } : {}) } } : {}),
         ...(this.askDropped ? { askDropped: true as const } : {}),
         ...workspaceView(this.verifiedRoster, this.deviceId),
+        ...(this.verifiedRoster ? { newcomers: newcomersView(this.verifiedRoster)! } : {}),
+        ...(earlier ? { earlier } : {}),
+        ...(handovers.length ? { handovers } : {}),
         ...(host ? { host } : {}),
+        ...(canFailoverHost ? { canFailoverHost: true as const } : {}),
+        ...(isAdmin ? { isAdmin: true as const } : {}),
+        ...(canAdminRoster ? { canAdminRoster: true as const } : {}),
         ...(member ? { member } : {}),
         ...(invite ? { invite } : {}),
         ...(linkedRequests.length ? { linkedRequests } : {}),
@@ -4777,12 +4837,24 @@ export class BrowserPeers {
     const own = roster.body.devices.find(d => d.id === this.deviceId)?.memberId;
     return !!own && own === roster.body.devices.find(d => d.id === roster.body.host)?.memberId;
   }
+  /** Whether this device belongs to a cryptographically verified room admin (never the host). */
+  private isAdminOfRoom(): boolean {
+    const roster = this.rosterAnchor;
+    if (!roster) {
+      return this.status?.memberId !== undefined
+        && this.status.memberId !== this.status.ownerId
+        && Boolean(this.status.adminIds?.includes(this.status.memberId));
+    }
+    const own = roster.body.devices.find(d => d.id === this.deviceId)?.memberId;
+    return !!own && isRoomAdminMember(roster.body, own);
+  }
+  private hostsOrAdminsRoom(): boolean { return this.hostsRoom() || this.isAdminOfRoom(); }
   /**
-   * The devices this device, hosting `roster`, asked to remove (noteRemoval) and did not admit again since: out of its
-   * trust at once, whether or not a roster naming the removal is signed yet (one may wait for the room service).
+   * The devices this device, hosting or administering `roster`, asked to remove (noteRemoval) and did not admit again
+   * since: out of its trust at once, whether or not a roster naming the removal is signed yet.
    */
   private removedHere(roster: SignedRoster | undefined): Exclusions {
-    if (!this.localRemovals.length || !roster || !isEligibleHostPublisher(roster.body, this.deviceId)) return NO_EXCLUSIONS;
+    if (!this.localRemovals.length || !roster || !isEligibleRosterPublisher(roster.body, this.deviceId)) return NO_EXCLUSIONS;
     return exclusionsOf(this.localRemovals.filter(r => !this.vouches.some(v => v.decided && v.device?.id === r.id && v.at > r.at)), this.deviceId);
   }
   /** Recomputes the trusted devices from the verified roster and the certificates the status carries (roster-trust.ts). */
@@ -4858,11 +4930,17 @@ export class BrowserPeers {
     if (this.recordsHeld()) throw domainError('room-held', 'This device is checking the room’s device list. Try again after it is current.');
     const roster = this.verifiedRoster;
     const { confirmable, confirmingHost } = await this.rosterPublish();
-    // Only the host by this device's verified roster, whatever the room service says about who hosts the room: with no
-    // roster, or as anyone else, nothing is recorded (the runner's trust-confirm refuses alike, server/local-api.ts).
-    confirmingHost(!!roster && this.hostsRoom());
+    // Only the host (or a capability-eligible room admin) by this device's verified roster, whatever the room service
+    // says: with no roster, or as anyone else, nothing is recorded (the runner's trust-confirm refuses alike).
+    confirmingHost(!!roster && (this.hostsRoom() || (this.isAdminOfRoom() && this.canSignHostAsk())));
+    const isAdminOnly = !!roster && !this.hostsRoom() && this.isAdminOfRoom();
+    const hostMember = roster ? rosterHostMember(roster.body) : undefined;
+    const ownMemberId = this.ownMember();
     let vouched = false;
     for (const shown of devices) {
+      if (isAdminOnly && shown.member.memberId && (shown.member.memberId === hostMember || (shown.member.memberId !== ownMemberId && isRoomAdminMember(roster.body, shown.member.memberId)))) {
+        continue;
+      }
       const dev = await confirmable(shown, roster, this.status, this.trust);
       if (dev) {
         await this.vouch({ device: dev, member: shown.member });
@@ -4932,18 +5010,18 @@ export class BrowserPeers {
    * of the host's (hostsRoom) and records no admission (admissionsPaused). It asks again in a moment, once its first
    * roster from this release is signed and taken. Another device's link goes ahead, unvouched: the host confirms it.
    */
-  refusesAdmission(): boolean { return this.admissionsPaused() && this.hostsRoom(); }
+  refusesAdmission(): boolean { return this.admissionsPaused() && this.hostsOrAdminsRoom(); }
   /**
    * Records an admission this device made so it certifies the device (see maybeCertify): a join request it admitted, a
    * device it linked, or an agent link it made (matched to the agent that uses it). Nothing while admissions are paused.
    */
   async vouch(admission: Admission) {
     if (this.stopped || this.admissionsPaused() || this.recordsHeld()) return;
-    // The key a link's answer or a join request names comes from the room service. The host's own decision stands on
-    // it (and is shown as such); anyone else's admission counts only once this device has checked the key itself: a
-    // person's certificate for a key the service named would let the service add a device of its choosing under that
-    // person while the host is away (roster-publish.ts withAdmission).
-    const host = this.hostsRoom();
+    // The key a link's answer or a join request names comes from the room service. The host's (or admin's) own decision
+    // stands on it (and is shown as such); anyone else's admission counts only once this device has checked the key
+    // itself: a person's certificate for a key the service named would let the service add a device of its choosing
+    // under that person while the host is away (roster-publish.ts withAdmission).
+    const host = this.hostsOrAdminsRoom();
     const at = 'device' in admission ? this.decidedAfterRemovals(admission.device.id, this.now()) : this.now();
     const bound = 'device' in admission && (!!admission.bound || await this.proves(this.joinKey, admission.device.publicKey, admission.device.joinProof));
     const { withAdmission } = await this.rosterPublish();
@@ -5084,8 +5162,12 @@ export class BrowserPeers {
       const servedVersion = (status.roster as { body?: { version?: unknown } } | undefined)?.body?.version;
       if (typeof servedVersion === 'number' && servedVersion > currentRoster.body.version) return false;
       if (currentRoster.body.host !== this.deviceId) {
-        if (!canDeviceFailoverHost(currentRoster.body, this.deviceId)) return false;
-        if (!roomSupportsHostFailover(status, this.deviceId, { removedIds: this.removedHere(currentRoster).ids })) return false;
+        const removedIds = this.removedHere(currentRoster).ids;
+        const canFailover = Boolean(canDeviceFailoverHost(currentRoster.body, this.deviceId))
+          && roomSupportsHostFailover(status, this.deviceId, { removedIds });
+        const canAdmin = Boolean(canDeviceAdminRoster(currentRoster.body, this.deviceId))
+          && roomSupportsAdmins(status, this.deviceId, { removedIds });
+        if (!canFailover && !canAdmin) return false;
       }
     } else if (status.roster || (this.pinnedHost && !this.deviceId.startsWith(this.pinnedHost)) || this.rosterLost || this.rosterFloorLost || this.rosterUnlisted) {
       return false;
@@ -5105,24 +5187,37 @@ export class BrowserPeers {
     return !!(selfDev?.enc && selfDev.encVersion && selfDev.encSig);
   }
   /**
-   * Records a removal this device, as the room's host (or an eligible failover device of the host member), asks the room
-   * service for (roster-gossip.ts noteRemoval): when it is an eligible host publisher for the roster it holds, or holds
-   * none yet and is one of the host's devices (hostsRoom).
+   * Records a removal this device, as the room's host, an eligible failover host device, or an eligible room admin,
+   * asks the room service for (roster-gossip.ts noteRemoval).
    */
   async noteRemoval(payload: Record<string, unknown>) {
-    if (this.rosterAnchor ? isEligibleHostPublisher(this.rosterAnchor.body, this.deviceId) : this.hostsRoom()) await (await this.rosterGossip()).noteRemoval(this, payload);
+    if (this.rosterAnchor ? isEligibleRosterPublisher(this.rosterAnchor.body, this.deviceId) : this.hostsOrAdminsRoom()) {
+      await (await this.rosterGossip()).noteRemoval(this, payload);
+    }
   }
   /** Signs and publishes roster version N+1 transferring host authority to `newHostDeviceId` (Section 5.2). */
   async publishHostTransfer(newHostDeviceId: string): Promise<SignedRoster> {
     return (await this.rosterPublish()).publishHostTransfer(this, newHostDeviceId);
   }
-  /** Whether this device may accept host-only settings/workspace changes (current host or failover-capable host device). */
+  /** Atomically transfers room host ownership to `memberId` (CAS-first signed `tv: 1` roster on rostered rooms). */
+  async transferHost(memberId: string): Promise<void> {
+    await (await this.rosterPublish()).transferHost(this, memberId);
+  }
+  /** Host-only: atomically sets room admins (`adminIds`), signing `body.admins` CAS-first on rostered rooms. */
+  async setAdmins(adminIds: readonly string[]): Promise<void> {
+    await (await this.rosterPublish()).setAdmins(this, adminIds);
+  }
+  /** Whether this device may accept host/admin roster-signed changes (host, failover host, or capability-gated admin). */
   private canSignHostAsk(): boolean {
     if (!this.rosterAnchor) return true;
     if (this.rosterAnchor.body.host === this.deviceId) return true;
-    return Boolean(canDeviceFailoverHost(this.rosterAnchor.body, this.deviceId))
-      && !!this.status
-      && roomSupportsHostFailover(this.status, this.deviceId, { removedIds: this.removedHere(this.rosterAnchor).ids });
+    if (!this.status) return false;
+    const removedIds = this.removedHere(this.rosterAnchor).ids;
+    if (canDeviceFailoverHost(this.rosterAnchor.body, this.deviceId) && roomSupportsHostFailover(this.status, this.deviceId, { removedIds })) {
+      return true;
+    }
+    return Boolean(canDeviceAdminRoster(this.rosterAnchor.body, this.deviceId))
+      && roomSupportsAdmins(this.status, this.deviceId, { removedIds });
   }
   /** Share the room's workspace with `memberId`, earlier documents included; it cannot be taken back (roster-workspace.ts). */
   async shareWorkspace(memberId: string): Promise<void> {
@@ -5135,13 +5230,13 @@ export class BrowserPeers {
     await this.publishRosterNow(true);
   }
   /**
-   * Turns the room's history for newcomers on or off: only the roster host (or an eligible failover host device) does,
-   * by signing a roster that carries it (relay-crypto.ts, RosterBody.historyForNewcomers). Messages and room state
-   * written from then on follow it. Another device refuses, so the setting never changes on the room service's word alone.
+   * Sets what new members can see of the room's past (roster-newcomers.ts): only the roster host (or an eligible
+   * failover host device) does, by signing a roster that carries it. Another device refuses, so the setting never
+   * changes on the room service's word alone.
    */
-  async setHistoryForNewcomers(on: boolean): Promise<void> {
+  async setNewcomers(mode: NewcomerMode): Promise<void> {
     if (!this.canSignHostAsk()) throw domainError('not-roster-host', 'Not the roster host.');
-    this.historyWanted = { on, version: this.rosterAnchor?.body.version ?? 0 };
+    this.historyWanted = { mode, version: this.rosterAnchor?.body.version ?? 0 };
     await this.publishRosterNow(true);
   }
   /**

@@ -7,6 +7,7 @@
 import { currentAudienceUntil, type HistoryStoredMessage } from './history-sync';
 import type { RoomStatus } from './protocol';
 import type { SignedRoster } from './relay-crypto';
+import { seesEarlier } from './roster-newcomers';
 
 /** The largest time a message may carry (history-sync.ts). */
 const MAX_TIME = 8_640_000_000_000_000;
@@ -71,6 +72,8 @@ export type RosterServeRule = typeof rosterServeRule;
  * Which members-only messages a device of member `requesterMemberId` (the member `roster` lists the requesting device
  * under) is served, by the rules history-sync.ts mayServeMessage describes for a room with a verified roster:
  *
+ * - everything this device holds, replicated messages included, for a member the host let in with the room's earlier history
+ *   with (roster-newcomers.ts, seesEarlier);
  * - its member's own messages, only within the message's audience by the member's recorded join time (all of them when
  *   the roster carries no admission times at all, a roster from before them);
  * - everything this device holds, for the member the roster lists this device (`selfDeviceId`) under;
@@ -86,6 +89,7 @@ export function rosterServeRule(roster: SignedRoster, requesterMemberId: string,
   const ownMember = selfDeviceId !== undefined ? roster.body.devices.find(d => d.id === selfDeviceId)?.memberId : undefined;
   const hasTimes = roster.body.devices.some(d => d.admittedAt !== undefined);
   const joined = rosterJoinedAt(roster, requesterMemberId);
+  if (seesEarlier(roster, requesterMemberId)) return () => true;
   return entry => {
     const body = entry.packet.body;
     // An audience on the roster host's clock is compared with the roster join time.

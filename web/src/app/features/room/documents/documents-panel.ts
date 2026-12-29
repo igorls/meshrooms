@@ -1,8 +1,11 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { foldVfsPath, normalizeVfsPath } from '@domain/browser/vfs/path';
+import { DeferError } from '../../../boot/defer-error';
 import { DATA_PLANE } from '../../../data-plane/data-plane';
 import type { RoomVfsApi, VfsDocSummary, VfsRoomState } from '../../../data-plane/protocol.model';
+import { SidePanelStore } from '../../../state/prefs/side-panel-store';
+import { FilesStore } from '../../../state/room/files-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
 import { Button } from '../../../ui/button/button';
@@ -17,6 +20,8 @@ import { PaneCopy, toMemberView } from '../side-pane/shared/shared';
 import { DocumentEditor } from './document-editor';
 import { DocumentsEmpty } from './documents-empty';
 import { vfsProblem } from './documents-errors';
+import { SharedFiles } from './shared-files';
+import { WorkNav } from '../side-pane/work-nav';
 import { WorkspaceNotShared } from '../workspace/workspace-not-shared';
 import { defaultDocumentPath, docPathParts } from './documents-path';
 import {
@@ -40,7 +45,8 @@ export type OpenDocument = { readonly nodeId: string } | { readonly newPath: str
 export type DocumentsViewMode = 'folders' | 'recent';
 
 /**
- * The room's shared documents (Room VFS, `DataPlane.vfs`). Organizes them as a collapsible folder tree or a
+ * The room's Files: its shared documents (Room VFS, `DataPlane.vfs`), then what was shared in the chat and the room's
+ * repositories (SharedFiles). Organizes the documents as a collapsible folder tree or a
  * newest-first recent list, filters instantaneously by name or folder path, supports breadcrumb folder scoping,
  * creates documents by name, and opens them in the editor.
  */
@@ -59,6 +65,9 @@ export type DocumentsViewMode = 'folders' | 'recent';
     TimeAgo,
     DocumentEditor,
     DocumentsEmpty,
+    DeferError,
+    SharedFiles,
+    WorkNav,
     WorkspaceNotShared,
   ],
   templateUrl: './documents-panel.html',
@@ -71,7 +80,16 @@ export class DocumentsPanel {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
 
+  private readonly filesStore = inject(FilesStore, { optional: true });
+  protected readonly sidePanel = inject(SidePanelStore);
+
   protected readonly t = this.paneCopy.text;
+  /** One document fills the panel. */
+  protected readonly editing = computed(() => !!this.selected() && !!this.vfs() && !this.notShared());
+  /** There is something to search: a document, or a file sent in the chat. */
+  protected readonly searchable = computed(
+    () => this.rows().length > 0 || (this.filesStore?.sharedFiles().length ?? 0) > 0
+  );
 
   readonly roomId = input.required<string>();
   readonly open = input<boolean>(true);
@@ -83,6 +101,8 @@ export class DocumentsPanel {
   readonly avatarUrls = input<Readonly<Record<string, string>>>({});
 
   readonly closed = output();
+  /** A shared file's message, to show in the conversation. */
+  readonly showMessage = output<string>();
 
   protected readonly vfs = computed(() => this.vfsOverride() ?? this.plane.vfs ?? null);
   /**

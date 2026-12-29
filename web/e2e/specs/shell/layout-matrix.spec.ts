@@ -13,7 +13,6 @@ import { DevicesPageObject } from '../../pages/devices.page';
 import { InviteDialogPageObject } from '../../pages/invite.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
-import { ThisWorkPage } from '../../pages/this-work.page';
 
 const MATRIX_VIEWPORTS = [
   { name: 'wide-1796', width: 1796, height: 900 },
@@ -39,7 +38,7 @@ test.describe('M6 Shell layout matrix (type floor >=11px, nested cards, overflow
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
     const composer = new ComposerPage(page);
-    const work = new ThisWorkPage(page);
+    const conversation = page.locator('.mr-room-workspace__conversation');
     const invite = new InviteDialogPageObject(page);
     const devices = new DevicesPageObject(page);
     const agents = new AgentFactory();
@@ -69,8 +68,7 @@ test.describe('M6 Shell layout matrix (type floor >=11px, nested cards, overflow
       if (await admit.isVisible().catch(() => false)) {
         await admit.click();
       }
-      // Wide screens split the roster and conversation controls across two strips.
-      const roster = page.locator('mr-agent-strip .mr-agent-strip__roster');
+      const roster = room.agentHere();
       await expect(roster).toBeVisible({ timeout: 15_000 });
 
       const viewports = testInfo.project.name === 'chromium-mobile'
@@ -106,17 +104,19 @@ test.describe('M6 Shell layout matrix (type floor >=11px, nested cards, overflow
             await expect(room.header()).not.toHaveClass(/is-compact/);
           }
           if (vp.width === 844 && vp.height === 390) {
-            await expect(roster).toBeVisible();
+            // A narrow bar leaves the faces out; the button's word and number stay.
+            await expect(room.membersButton()).toBeVisible();
+            await expect(room.membersButton()).toContainText('2');
           }
           if (vp.width === 1150) {
-            await room.openThisWork();
-            await expect(work.coveringBackButton()).toBeVisible();
-            await room.sidePanel().getByRole('button', { name: /Close/i }).click();
+            await room.openWork();
+            await expect(conversation).toBeHidden();
+            await room.closePanel();
           }
           if (vp.width === 1151) {
-            await room.openThisWork();
-            await expect(work.coveringBackButton()).toBeHidden();
-            await room.sidePanel().getByRole('button', { name: /Close/i }).click();
+            await room.openWork();
+            await expect(conversation).toBeVisible();
+            await room.closePanel();
           }
         }
 

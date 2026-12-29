@@ -1,5 +1,5 @@
 import type { PromptHarness } from '@domain/browser/agent-prompt';
-import type { AgentHandoff, AgentInvite, BrowserMember } from '@domain/browser/protocol';
+import type { AgentHandoff, AgentInvite, BrowserMember, NewcomerMode } from '@domain/browser/protocol';
 import type { RoomStore } from '../../../state/room/room-store';
 
 export type InviteTab = 'person' | 'agent';
@@ -32,7 +32,9 @@ export interface InviteDialogData {
   readonly roomOrigin: string;
   readonly shareUrl: string;
   readonly isLocal: boolean;
-  readonly historyForNewcomers: boolean;
+  /** What new members can see of the room's past, and since when where the setting says so. */
+  readonly newcomers: NewcomerMode;
+  readonly newcomersSince?: number;
   readonly host: boolean;
   readonly viewerMemberId?: string;
   readonly agentVersion: string;

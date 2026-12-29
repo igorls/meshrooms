@@ -36,6 +36,8 @@ export type CommandFlow = {
   /** The secret of the agent link made here, which the agent proves its key with. */
   agentLinkKey?: string;
   workspace?: boolean;
+  /** The host shares the room's earlier history with whom it admits (roster-newcomers.ts); never sent. */
+  history?: boolean;
   sign: (value: unknown) => Promise<string>;
   command: (action: string, payload: Record<string, unknown>) => Promise<unknown>;
   refresh: () => void;
@@ -88,7 +90,7 @@ export async function afterCommand(flow: CommandFlow, answer: Record<string, unk
     // hand: only for the key the host was shown (expectKey), and never as bound.
     const byHand = admitted.member.memberId !== undefined && admitted.companion === true && !admitted.attested;
     if (typeof expectKey === 'string' ? admitted.publicKey === expectKey : !byHand) {
-      void peers.vouch?.({ device: admitted, decided: true, member: admitted.member, ...(flow.workspace ? { workspace: true as const } : {}), ...(admitted.attested ? { bound: true as const } : {}) })?.catch(() => {});
+      void peers.vouch?.({ device: admitted, decided: true, member: admitted.member, ...(flow.workspace ? { workspace: true as const } : {}), ...(flow.history ? { history: true as const } : {}), ...(admitted.attested ? { bound: true as const } : {}) })?.catch(() => {});
     }
   } else if (action === 'link' && answer.admitted === true && typeof linked?.id === 'string' && typeof linked.publicKey === 'string') {
     // Only a device this device checked the key of itself (link-check.ts: the phone's or the desktop app's proof under
@@ -103,7 +105,7 @@ export async function afterCommand(flow: CommandFlow, answer: Record<string, unk
       void peers.vouch?.({ device: { id: linked.id, publicKey: linked.publicKey }, decided: true, bound: true })?.catch(() => {});
     }
   } else if (action === 'agent-invite' && payload.cancel !== true && typeof answer.token === 'string') {
-    void peers.vouch?.({ ...(flow.workspace ? { workspace: true as const } : {}), agentLink: {
+    void peers.vouch?.({ ...(flow.workspace ? { workspace: true as const } : {}), ...(flow.history ? { history: true as const } : {}), agentLink: {
       ...(typeof payload.name === 'string' ? { name: payload.name } : {}),
       ...(typeof payload.replaceMemberId === 'string' ? { replaceMemberId: payload.replaceMemberId } : {}),
       ...(flow.agentLinkKey ? { key: flow.agentLinkKey } : {}),

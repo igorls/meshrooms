@@ -57,7 +57,7 @@ export function confirmDeviceLabel(): Signal<string> {
   const pane = inject(Copy).select('pane');
   // Before the copy loads, select() gives a stand-in object, not a string.
   return computed(() => {
-    const label: unknown = pane().roomDetails.members.confirmDevice;
+    const label: unknown = pane().roomSettings.members.confirmDevice;
     return typeof label === 'string' ? label : '';
   });
 }

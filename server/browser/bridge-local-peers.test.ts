@@ -5,6 +5,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { castVote, foldDecisions, openDecision, type DecisionBody, type VoteBody } from '../../src/browser/decisions';
 import { BrowserAgent, RUNNER_ALIVE, runBridge } from '../browser-agent';
 import { LocalPeerConnection, localEndpointCount } from './local-peer';
 import { tempDir, useTempDirs } from './bridge-runner-kit';
@@ -19,17 +20,18 @@ const until = async (done: () => boolean, what: () => string) => {
 
 /**
  * A room with two agents of one operator, each with its own runner in this process, on one fake room service that
- * lists each runner under the session it reports and passes signals between them as the real one does.
+ * lists each runner under the session it reports and passes signals between them as the real one does. With `people`,
+ * the runners are two people's own devices instead, the first one the host's, and Alex is a member who is away.
  */
-async function sharedRoom() {
+async function sharedRoom({ people = false } = {}) {
   const roomId = crypto.randomUUID(), alex = crypto.randomUUID();
   const memberIds = [crypto.randomUUID(), crypto.randomUUID()];
-  const members = [{ id: alex, name: 'Alex', role: 'human' }, { id: memberIds[0], name: 'Wren', role: 'agent', operatorId: alex },
-    { id: memberIds[1], name: 'Ash', role: 'agent', operatorId: alex }];
+  const ownerId = people ? memberIds[0] : alex, seat = people ? { role: 'human' } : { role: 'agent', operatorId: alex };
+  const members = [{ id: alex, name: 'Alex', role: 'human' }, { id: memberIds[0], name: 'Wren', ...seat }, { id: memberIds[1], name: 'Ash', ...seat }];
   const agents = memberIds.map(memberId => {
     const agent = new BrowserAgent(tempDir(), 'http://127.0.0.1:1', roomId);
     writeFileSync(join(agent.dir, 'room.json'), JSON.stringify({ origin: 'http://127.0.0.1:1', roomId }));
-    writeFileSync(join(agent.dir, 'members.json'), JSON.stringify({ memberId, ownerId: alex, members, devices: [] }));
+    writeFileSync(join(agent.dir, 'members.json'), JSON.stringify({ memberId, ownerId, members, devices: [] }));
     return agent;
   });
   const ids = await Promise.all(agents.map(agent => agent.ensureIdentity()));
@@ -43,7 +45,7 @@ async function sharedRoom() {
         const signals = inbox.get(self.id) ?? [];
         inbox.set(self.id, []);
         return {
-          roomId, memberId: memberIds[i], ownerId: alex, epoch: 'one', members,
+          roomId, memberId: memberIds[i], ownerId, epoch: 'one', members,
           devices: ids.map((d, j) => ({ id: d.id, memberId: memberIds[j], publicKey: d.publicKey, label: members[j + 1].name, admittedAt: 1,
             ...(sessions.has(d.id) ? { session: sessions.get(d.id) } : {}) })),
           signals, settings: { floor: 'open', agentAssignmentsWake: false, guestAgentApproval: true },
@@ -61,7 +63,7 @@ async function sharedRoom() {
   const start = () => {
     const abort = new AbortController();
     const loops = agents.map((agent, i) => runBridge(agent, line => { logs[i].push(line); }, {
-      signal: abort.signal, pause: () => Bun.sleep(15), idlePollEvery: 1, gatherMs: 0, gatherDeadlineMs: 100, localPeers: true,
+      signal: abort.signal, pause: () => Bun.sleep(15), idlePollEvery: 1, gatherMs: 0, gatherDeadlineMs: 100, localPeers: true, hostClosesAfterMs: 300,
       createPeerConnection: () => { werift++; throw new Error('werift is not used between runners of one process'); },
     }));
     const stop = async () => { abort.abort(); await Promise.allSettled(loops); };
@@ -70,7 +72,7 @@ async function sharedRoom() {
   };
   const opened = (i: number) => logs[i].some(line => line === `channel open to ${ids[1 - i].id.slice(0, 8)} (in this process)`);
   const proof = (i: number) => JSON.parse(readFileSync(join(agents[i].dir, RUNNER_ALIVE), 'utf8'));
-  return { agents, ids, logs, described, start, opened, proof, werift: () => werift };
+  return { alex, memberIds, agents, ids, logs, described, start, opened, proof, werift: () => werift };
 }
 
 test('two runners of one process connect in memory through the room service\'s signals, and a message goes over that channel', async () => {
@@ -95,6 +97,20 @@ test('two runners of one process connect in memory through the room service\'s s
   await stop();
   // Both runners ended: their connections closed and left the process's table.
   expect(localEndpointCount()).toBe(endpoints);
+});
+
+test('the host’s device closes a decision whose asker is away, and the other person’s device accepts it', async () => {
+  const room = await sharedRoom({ people: true }), { roomId } = room.agents[0], [host, ash] = room.memberIds;
+  const members = [room.alex, host, ash].map(id => ({ id, role: 'human' as const }));
+  const open = openDecision({ roomId, deviceId: 'a'.repeat(64), memberId: room.alex, question: 'Which day?', options: ['Monday', 'Friday'] });
+  const asked = foldDecisions([open], { ownerId: host, members })[0]!;
+  const votes = [host, ash].map((memberId, i) => castVote({ roomId, deviceId: room.ids[i].id, memberId }, asked, 'o1'));
+  const ops: (DecisionBody | VoteBody)[] = [open, ...votes];
+  for (const agent of room.agents) writeFileSync(join(agent.dir, 'decisions.json'), JSON.stringify(ops.map((body, i) => ({ body, signature: 's', seq: i + 1 }))));
+  room.start();
+  await until(() => room.agents.every(agent => agent.decisions()[0]?.state === 'closed'), () => JSON.stringify([room.agents.map(a => a.decisions()[0]?.state), room.logs]));
+  for (const agent of room.agents) expect(agent.decisions()[0]).toMatchObject({ verified: true, outcome: { result: 'decided', optionIds: ['o1'], voters: 2, people: 3 } });
+  expect(room.agents[1].decisionOps().filter(p => p.body.kind === 'decision' && p.body.state === 'closed').map(p => p.body.memberId)).toEqual([host]);
 });
 
 test('the hello is still checked over a local connection: a runner that signs with another key never gets a channel', async () => {

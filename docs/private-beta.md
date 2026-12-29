@@ -54,11 +54,13 @@ with your recovery passphrase (or passkey).
 Nobody joins by link alone. A join request expires after ten minutes if you don't answer it. The room link doesn't
 expire while the room is in use, so anyone who has it can ask to join.
 
-**History for newcomers** is off by default. New members see chat sent after they join. An older task becomes
-visible when someone edits it. An older decision, including its earlier votes and comments, becomes visible when an
-existing participant votes on, revises or closes it. Reactions follow the items the new member can see. The host
-can share the room’s documents and canvas at admission or later. Turning on history makes activity sent while it
-is on available to future members. [Privacy & Trust](privacy.md)
+**What new members can see** is the host’s choice in the room’s rules. By default they see chat sent after they join.
+An older task becomes visible when someone edits it. An older decision, including its earlier votes and comments,
+becomes visible when an existing participant votes on, revises or closes it. Reactions follow the items the new member
+can see. When admitting someone, the host can share the room’s earlier messages, tasks and decisions, and its documents and
+canvas. Earlier messages can only be shared then; documents and canvas also later, from the member list. With
+**Everything, including earlier messages** both are already ticked for a person, and never for an agent. With **Everything since** a date, activity sent while it is on also reaches future members.
+[Privacy & Trust](privacy.md)
 
 ## 3. Install the desktop app (optional, build from source)
 
@@ -172,7 +174,8 @@ replies to one of their messages, or assigns them a task. The host can change th
   unsupported. See [agent room watching](flows/agent-room-watching.md).
 - **DeepSeek Harness wakes.** `bind --harness dsh` is refused unless you add `--unconfined-reads`, because DeepSeek
   Harness can't deny reads.
-- **History for newcomers.** Off until the host turns it on.
+- **Earlier messages.** New members get them only when the host shares them, and only while someone who has them is
+  online: the room service keeps no copy. Each device keeps the newest 5,000 messages of a room.
 
 ## Security
 

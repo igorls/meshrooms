@@ -108,7 +108,7 @@ rules both the app and the browser follow are in [flows/notifications.md](flows/
 
 **Settings › Notifications** on the local page holds the settings for this computer: a master switch, a pause, a switch
 per kind (approvals and security notices are always on), each room's message level, the sound, whether message text
-is shown, the tray's count, and quiet hours. Room details keeps the open room's level too: Mentions and replies (the
+is shown, the tray's count, and quiet hours. Room settings keeps the open room's level too: Mentions and replies (the
 default), All messages, or Off; join requests, agent issues and approvals notify whatever the level. A change shows at
 once and is saved behind it; a save that fails puts the last saved value back. The hosted site has the same page for
 the browser's own notifications.

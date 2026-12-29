@@ -5,6 +5,7 @@ import {
   Injector,
   Service,
   Type,
+  computed,
   createComponent,
   inject,
 } from '@angular/core';
@@ -27,6 +28,8 @@ export interface DialogOpenOptions<D = unknown> {
   /** The id of the dialog's title: every dialog names itself. */
   readonly labelledBy?: string | null;
   readonly describedBy?: string | null;
+  /** Where the content finds its services, when it needs those of the page that opens it (a room's stores, say). */
+  readonly injector?: Injector;
 }
 
 /**
@@ -74,6 +77,7 @@ export class DialogService {
         hostRef.changeDetectorRef.detectChanges();
       },
       afterClosed: () => closedPromise,
+      closing: computed(() => !hostRef.instance.open()),
       setDismissible: (dismissible: boolean) => {
         if (gone) return;
         hostRef.instance.dismissible.set(dismissible);
@@ -94,7 +98,7 @@ export class DialogService {
     hostRef.changeDetectorRef.detectChanges();
 
     const childInjector = Injector.create({
-      parent: this.injector,
+      parent: options.injector ?? this.injector,
       providers: [
         { provide: DIALOG_DATA, useValue: options.data },
         { provide: DIALOG_REF, useValue: dialogRef },

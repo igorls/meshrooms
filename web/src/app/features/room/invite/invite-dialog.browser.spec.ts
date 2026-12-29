@@ -24,7 +24,7 @@ class InviteBrowserHost {
       roomOrigin: 'https://example.test',
       shareUrl: 'https://example.test/r/room-1#key=abc',
       isLocal: false,
-      historyForNewcomers: false,
+      newcomers: 'after',
       host: true,
       agentVersion: '1.2.3',
     });

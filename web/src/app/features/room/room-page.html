@@ -5,6 +5,7 @@
   [roomTitle]="displayTitle()"
   [selfMember]="selfMember()"
   [isHost]="roomStore.isHost()"
+  [isAdmin]="roomStore.isAdmin()"
   [roomLost]="roomLost()"
   [hasStatus]="roomStore.hasStatus()"
   [roomBusy]="effectiveBusy()"
@@ -75,7 +76,7 @@
         [hasStatus]="roomStore.hasStatus()"
         [request]="roomStore.request()"
         [everJoined]="everJoined()"
-        [historyForNewcomers]="historyForNewcomers()"
+        [newcomers]="newcomers()"
         [isLocal]="isLocal"
         [busy]="effectiveBusy()"
         [initialName]="rooms.name()"
@@ -98,7 +99,6 @@
     } @error { <mr-defer-error /> }
     <div class="room-surface" [class.is-away]="inboxOpen()" [attr.inert]="inboxOpen() ? '' : null">
     <mr-room-header #roomHeader
-      [overviewOpen]="overviewOpen()" (overviewRequested)="toggleOverview()"
       [history]="mapOpen().open"
       (inboxRequested)="toggleInbox()"
       [roomId]="id()"
@@ -106,16 +106,19 @@
       [peopleCount]="peopleCount()"
       [agentsCount]="agentsList().length"
       [workingCount]="workingCount()"
-      [historyForNewcomers]="historyForNewcomers()"
+      [faces]="headerFaces()"
+      [needsYou]="attentionStore.count()"
+      [panelId]="sidebarId()"
+      [newcomers]="newcomers()"
       [openDecisions]="decisionsStore.openCount()"
       [openTasks]="boardStore.openCount()"
       [isLocal]="isLocal"
       [appPaired]="prefs.paired()"
-      [documentsAvailable]="documentsAvailable"
       [canvasAvailable]="canvasAvailable"
       [appInRoom]="appInRoom()"
       [addingToApp]="desktopAdd.adding() === id()"
       (inviteRequested)="openInvite($event)"
+      (settingsRequested)="openRoomSettings($event)"
       (connectPhoneRequested)="openConnectPhone()"
       (meshRequested)="openMesh()"
       [findOpen]="findOpen()"
@@ -126,13 +129,7 @@
       (openThread)="openThread($event)"
       (openDecision)="openDecisionWork($event)"
       (openTask)="openTask($event)"
-    >
-      @if (layout.paneBeside()) {
-        <mr-agent-strip roster [rosterOnly]="true" [rosterBudget]="rosterBudget()" [agents]="agentsList()" [members]="roomStore.members()"
-          [activity]="presenceStore.activity()" [connected]="presenceStore.connected()" [devices]="roomStore.devices()"
-          [avatarUrls]="avatarUrls()" [viewerId]="roomStore.memberId()" [wakeLabels]="wakeLabels()" (openMesh)="openMesh()" />
-      }
-    </mr-room-header>
+    />
 
     <mr-welcome-banner
       [roomId]="id()"
@@ -143,6 +140,14 @@
       [selfName]="selfName()"
       (invite)="openInvite('person')"
     />
+    <mr-became-host-notice
+      [roomId]="id()"
+      [isHost]="roomStore.isHost() && !roomLost()"
+      [selfId]="roomStore.memberId()"
+      [handovers]="roomStore.trust().handovers"
+      [members]="roomStore.members()"
+      (openRules)="openRoles()"
+    />
     <mr-expiry-notice [expiresAt]="roomStore.expiresAt()" />
     <!-- Loaded after the room: the trust notice speaks only while this device waits for the host or its roster is
          stale or lost, and join requests reach only a host's devices. -->
@@ -150,10 +155,16 @@
       <mr-trust-notice [waiting]="roomStore.trust().waiting" [stale]="!!roomStore.trust().stale" [behind]="!!roomStore.trust().behind" [lost]="!!roomStore.trust().lost" [relink]="!!roomStore.trust().relink" [hostChanged]="roomStore.trust().hostChanged" [roomId]="id()" [unpublished]="roomStore.trust().unpublished" [askDropped]="!!roomStore.trust().askDropped" [ignoredRoster]="!!roomStore.trust().ignoredRoster" />
       <mr-join-requests
         [isHost]="roomStore.isHost()"
+        [isAdmin]="roomStore.isAdmin()"
+        [selfId]="roomStore.memberId()"
+        [ownerId]="roomStore.ownerId()"
+        [adminIds]="roomStore.adminIds()"
         [requests]="roomStore.requests()"
         [members]="roomStore.members()"
         [linkedRequests]="roomStore.trust().linkedRequests ?? []"
         [offerShare]="offerShare()"
+        [offerHistory]="offerHistory()"
+        [newcomers]="newcomers()"
         [attestedRequests]="roomStore.trust().attestedRequests ?? []"
         [busy]="effectiveBusy()"
         (decide)="decideJoin($event)"
@@ -174,7 +185,7 @@
       >
         <div class="stream-surface" [class.is-away]="mapOpen().open">
         <mr-agent-strip
-          [headerRoster]="layout.paneBeside()"
+          [headerRoster]="!layout.compact()"
           [mapLabel]="hasMessages() ? text().map.title : null"
           (openMap)="showMap(true)"
           [agents]="agentsList()"
@@ -238,6 +249,7 @@
           (connectAgent)="openInvite('agent')"
         />
         <mr-needs-you
+          [inPanel]="layout.paneBeside() && sidePanel.kind() === 'home'"
           (openMessage)="onOpenMessage($event)"
           (openThread)="openThread($event)"
           (openDecision)="openDecisionWork($event.key)"
@@ -296,7 +308,7 @@
         </div>
       </section>
 
-      <!-- One width for whichever panel is beside the conversation, set with this one handle and kept across them. -->
+      <!-- One width for whichever panel is beside the conversation, set by dragging the line between the two, and kept across them. -->
       @if (layout.paneBeside() && sidebarId() && paneI18nReady()) {
         <div
           mrResizeHandle
@@ -313,65 +325,24 @@
         ></div>
       }
 
-      @defer (when overviewOpen()) {
-        @if(overviewOpen()) {
-          <mr-room-overview id="browser-overview" [roomId]="id()" [activity]="agentActivities()" [avatars]="avatarUrls()"
-            [replyAuthorsByMember]="replyAuthorsByMember()"
-            (closed)="toggleOverview()" (openTask)="openTask($event)" (openDocument)="showDocument($event)"
-            (showAgent)="showAgent($event)" (openMesh)="openMesh()" />
-        }
-      } @error { <mr-defer-error /> }
       <!-- Until a panel's code has loaded the first time, an empty slot holds its place at its width (before the load
            starts and while it runs), so the conversation moves once, to where it ends up. -->
-      @defer (when (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') && paneI18nReady()) {
+      @defer (when (sidePanel.kind() === 'home' || sidePanel.kind() === 'work') && paneI18nReady()) {
         @if (paneI18nReady()) {
           <mr-side-pane
-            [roomIdInput]="id()"
-            [needsYouOverride]="attentionStore.count()"
+            [roomId]="id()"
             [avatarUrls]="avatarUrls()"
-            [replyAuthorsByMember]="replyAuthorsByMember()"
-            (connectAgent)="openInvite('agent')"
-            (replaceAgent)="openReplaceAgent($event)"
-            (connectPhone)="openConnectPhone()"
-            (openBoard)="openTaskBoardFromWork()"
-            (openTask)="openTask($event)"
-            (showMessage)="onOpenMessage($event)"
-            (openSessions)="openLocalSessions($event)"
-            (openAudit)="openAudit()"
-            (notice)="onChildNotice($event)"
-          >
-            @if (isLocal) {
-              <mr-local-agents
-                localAgents
-                [roomId]="id()"
-                [selfName]="selfMember()?.name"
-                [active]="sidePanel.kind() === 'details' && (sidePanel.panel().tab ?? 'members') === 'members'"
-                [focusRequest]="localAgentFocusRequest()"
-                [offerShare]="offerShare()"
-                (openAgentApps)="openAgentApps()"
-                (notice)="onChildNotice($event)"
-              />
-            } @else {
-              <button
-                desktopPairing
-                mrButton
-                variant="secondary"
-                size="compact"
-                type="button"
-                aria-haspopup="dialog"
-                (click)="openDesktopApp()"
-              >
-                {{ text().header.desktopApp }}
-              </button>
-            }
-          </mr-side-pane>
+            (showMessage)="showInConversation($event)"
+            (openThread)="openThread($event)"
+            (openRoles)="openRoles()"
+          />
         }
       } @placeholder {
-        @if (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') {
+        @if (sidePanel.kind() === 'home' || sidePanel.kind() === 'work') {
           <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }
       } @loading {
-        @if (sidePanel.kind() === 'work' || sidePanel.kind() === 'details') {
+        @if (sidePanel.kind() === 'home' || sidePanel.kind() === 'work') {
           <div class="mr-room-workspace__panel-slot" aria-hidden="true"></div>
         }
       } @error {
@@ -385,6 +356,7 @@
             [roomId]="id()"
             [avatarUrls]="avatarUrls()"
             [open]="sidePanel.kind() === 'documents'"
+            (showMessage)="showInConversation($event)"
             (closed)="sidePanel.close()"
           />
         }
@@ -408,8 +380,10 @@
           <mr-defer-error />
         }
       } @else {
-        @defer (when canvasAvailable && sidePanel.kind() === 'canvas') {
-          <mr-canvas-panel [roomId]="id()" (openMessage)="onOpenMessage($event)" />
+        @defer (when canvasAvailable && sidePanel.kind() === 'canvas' && paneI18nReady()) {
+          @if (paneI18nReady()) {
+            <mr-canvas-panel [roomId]="id()" (openMessage)="onOpenMessage($event)" />
+          }
         } @error {
           <mr-defer-error />
         }

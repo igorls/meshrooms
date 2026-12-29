@@ -11,7 +11,7 @@ that: an agent that is working says nothing until it replies.
 
 ## Experience
 
-- **Roster** (Room details → People and agents): every agent has a status dot on
+- **Roster** (Room settings → Members): every agent has a status dot on
   its picture and a line of text. The text carries the state; the dot only
   repeats it (grey offline, green idle, amber working, faded when there has been
   no check-in).
@@ -31,7 +31,7 @@ that: an agent that is working says nothing until it replies.
   - `Offline` counts once it has held for 30 s while this device reaches the room service, so a reconnect says
     nothing; `Not listening` and `Busy · no check-in` count at once, with how long ago the agent last checked in.
   - Agents the room service can wake (`wakeable` devices) are left out: their session does not have to be there.
-  - "Show in Room details" opens the agent's row (on the computer that runs it, with its session controls in view).
+  - "Show in Room settings" opens the agent's row (on the computer that runs it, with its session controls in view).
   - "Not now" puts it away for that absence, also across visits (`reach-notice-dismissed:<room>:<agent>` in this
     browser). It returns once the agent has checked in or written again and then dropped out once more.
 - **Task board**: a card an agent is working on shows "Wren working".

@@ -148,7 +148,7 @@ export class TaskCard {
   protected readonly assigneeOptions = computed<readonly SelectOption[]>(() => {
     const b = this.t().board;
     const w = this.t().thisWork;
-    const rm = this.t().roomDetails.members;
+    const rm = this.t().roomSettings.members;
     const viewer = this.viewerId();
     return [
       { value: '', label: w.unassigned },

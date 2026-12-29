@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import type { FileView } from '@domain/browser/peers';
 import { DataBridge } from '../../data-plane/data-bridge';
 import { DATA_PLANE } from '../../data-plane/data-plane';
-import type { DataEvent, FilesDelta, SharedFileEntryView } from '../../data-plane/protocol.model';
+import type { DataEvent, FilesDelta, ImageMessageView, SharedFileEntryView } from '../../data-plane/protocol.model';
 import { ROOM_ID } from './room-context';
 
 @Injectable()
@@ -17,6 +17,7 @@ export class FilesStore {
   private readonly _files = signal<Readonly<Record<string, FileView>>>({});
   private readonly _evicted = signal<ReadonlySet<string>>(new Set());
   private readonly _sharedFiles = signal<readonly SharedFileEntryView[]>([]);
+  private readonly _imageMessages = signal<readonly ImageMessageView[]>([]);
 
   readonly files = this._files.asReadonly();
   readonly evicted = this._evicted.asReadonly();
@@ -25,6 +26,8 @@ export class FilesStore {
    * out, and only messages this member may see (a device is never sent the others).
    */
   readonly sharedFiles = this._sharedFiles.asReadonly();
+  /** The messages with images this device holds for the room, oldest first, each with all of its images. */
+  readonly imageMessages = this._imageMessages.asReadonly();
 
   constructor() {
     this.destroyRef.onDestroy(
@@ -52,6 +55,7 @@ export class FilesStore {
     this._files.set(value.files);
     this._evicted.set(new Set(value.evicted));
     if (value.sharedFiles) this._sharedFiles.set(value.sharedFiles);
+    if (value.imageMessages) this._imageMessages.set(value.imageMessages);
   }
 
   requestFile(sha: string): Promise<void> {

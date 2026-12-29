@@ -18,10 +18,18 @@ import type { AgentHandoff, BrowserMember, RenameNotice, RoomRenameNotice } from
 import { isRetracted } from './retractions';
 
 export type TimelineZoom = 'focused' | 'full';
-export type DetailsTab = 'members' | 'shared' | 'rules' | 'you';
 
 /** The room service's notices the conversation shows where they happened: renames, and agents replaced. */
-export type RoomNotice = RenameNotice | RoomRenameNotice | AgentHandoff;
+export type RoomNotice = RenameNotice | RoomRenameNotice | AgentHandoff | HistoryNotice | HostNotice;
+/**
+ * What the host-signed roster says of the room's earlier history (roster-newcomers.ts): a member was let in with it, or
+ * opened to whoever the host admits (no `sharedWith`). Told to everyone in the room, where it happened.
+ */
+export type HistoryNotice = { id: string; at: number; from?: undefined; history: 'shared' | 'opened'; sharedWith?: string };
+export const isHistoryNotice = (notice: RoomNotice): notice is HistoryNotice => 'history' in notice;
+/** The room went to another person (roster-hosts.ts): `madeHost` hosts it since, handed over by `by` where that is known. */
+export type HostNotice = { id: string; at: number; from?: undefined; madeHost: string; by?: string };
+export const isHostNotice = (notice: RoomNotice): notice is HostNotice => 'madeHost' in notice;
 /** Whether a room notice is an agent handed to another agent app (its `from` lists devices, a rename's is a name). */
 export const isHandoff = (notice: RoomNotice): notice is AgentHandoff => Array.isArray(notice.from);
 

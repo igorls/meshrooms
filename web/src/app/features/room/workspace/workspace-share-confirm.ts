@@ -20,6 +20,6 @@ export class WorkspaceShareConfirm {
   readonly cancelled = output();
 
   protected readonly message = computed(() =>
-    this.paneCopy.format(this.t().roomDetails.members.confirmShareWorkspace, { name: this.name() })
+    this.paneCopy.format(this.t().roomSettings.members.confirmShareWorkspace, { name: this.name() })
   );
 }

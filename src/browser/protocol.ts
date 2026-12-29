@@ -1,5 +1,6 @@
 import type { MemberAdk, RosterEntry, SignedRoster } from './relay-crypto';
 import type { AgentLoopGuardPreset, Claim, Floor } from '../collab';
+import type { DecisionRules } from './decision-rules';
 import type { CuratorSetting, RoleLease, RoleOptIn } from './roles';
 export type { SignedRoster } from './relay-crypto';
 /**
@@ -67,7 +68,7 @@ export type Command = {
   protocol: typeof browserProtocol; origin: string; id: string; at: number;
   action:
     | 'create' | 'creation-status' | 'request' | 'cancel' | 'status' | 'decide' | 'link' | 'remove' | 'signal'
-    | 'agent-invite' | 'agent-redeem' | 'settings' | 'profile' | 'rename' | 'repositories' | 'claim' | 'role-opt-in' | 'role-lease' | 'transfer-host' | 'close' | 'audit-list'
+    | 'agent-invite' | 'agent-redeem' | 'settings' | 'profile' | 'rename' | 'repositories' | 'claim' | 'role-opt-in' | 'role-lease' | 'transfer-host' | 'set-admins' | 'close' | 'audit-list'
     | 'pair-offer' | 'pair-redeem' | 'pair-cancel'
     | 'roster-publish' | 'roster-delegate' | 'roster-chain' | 'relay-open' | 'relay-send' | 'relay-poll' | 'relay-wake-register' | 'relay-state-get' | 'relay-state-put'
     | 'control-open'
@@ -103,6 +104,19 @@ export const CONTROL_ROOM_ID = '00000000-0000-0000-0000-000000000000';
 export const controlRoom = (machineDeviceId: string) => `control:${machineDeviceId}`;
 export type SignedCommand = { command: Command; publicKey: string; signature: string };
 /**
+ * Payload for `transfer-host`: `memberId` is always required. Whenever the room already has a stored cryptographic
+ * roster (`room_rosters`), `roster` (signed `tv: 1` handoff roster naming an active non-delegated human device of
+ * `memberId`) and optional `expectedPrevVersion` are committed atomically alongside `room.ownerId` in one transaction.
+ */
+export type TransferHostPayload = { memberId: string; roster?: SignedRoster; expectedPrevVersion?: number };
+/**
+ * Payload for host-only `set-admins`: `adminIds` is the complete sorted/unique list of promoted human member IDs
+ * (excluding the host, capped at `MAX_ROOM_ADMINS`). Whenever the room already has a stored cryptographic roster
+ * (`room_rosters`), `roster` (host-signed with matching `body.admins`) and optional `expectedPrevVersion` are
+ * committed atomically alongside `room.admins` in one transaction.
+ */
+export type SetAdminsPayload = { adminIds: string[]; roster?: SignedRoster; expectedPrevVersion?: number };
+/**
  * Who may wake an agent through its wake webhook, registered with the webhook (`relay-wake-register`, `wakeFrom`) and
  * enforced by the relay: `members` (the default) any member of the room, person or agent, under the room's own rules;
  * `people` only people; `operator` only the person who operates the agent.
@@ -128,6 +142,11 @@ export type BrowserDevice = {
    * Used to gate failover publishing in live v2 rooms so legacy devices are not split before upgrading.
    */
   hostFailover?: true;
+  /**
+   * True when this device runs a client that verifies Option 1 multi-admin rosters (`RosterBody.admins` and `by`).
+   * Used to gate admin cryptographic roster co-publishing in live v2 rooms so legacy devices are not split.
+   */
+  roomAdmins?: true;
   /** True for cloud/ephemeral agents that registered a relay inbox and wake trigger. */
   wakeable?: true;
   /** Earlier non-revoked memberships this same device key held before leaving and rejoining, so earlier signed records stay verifiable. */
@@ -283,7 +302,7 @@ export type CommandAnswer = { admitted?: boolean; preview?: PairingPreview; revo
   roleOptIn?: RoleOptIn;
   /** `link` that admitted a device: which one, so the device that linked it can certify it (roster-trust.ts). */
   linked?: { id: string; publicKey: string; requestId?: string };
-  /** `roster-publish`: the roster the service holds now, the one just published (the host checks it is its own). */
+  /** `roster-publish` and signed `transfer-host`: the roster the service holds now, the one just published (the host checks it is its own). */
   roster?: SignedRoster;
   /** `creation-status`: verified MeshGuard org-certificate attestation when `MESHROOMS_ORG_CERT_ADMISSION=1` accepted an `orgProof`. */
   orgCert?: OrgCertAttestation };
@@ -301,6 +320,24 @@ export const PUBLIC_ROOM_SERVICE = 'https://meshrooms.ai';
 export const PUBLIC_ROOM_SERVICES: readonly string[] = [PUBLIC_ROOM_SERVICE, 'https://meshrooms.wormdb.dev'];
 /** Whether two room service origins reach the same rooms: the same origin, or two addresses of the public service. */
 export const sameRoomService = (a: string, b: string) => a === b || (PUBLIC_ROOM_SERVICES.includes(a) && PUBLIC_ROOM_SERVICES.includes(b));
+/**
+ * What new members can see of a room's past (roster-newcomers.ts): only what is sent after they join, everything since
+ * the host turned it on, or everything, earlier messages included.
+ */
+export type NewcomerMode = 'after' | 'since' | 'all';
+/** The setting as the room service's copy gives it, on the screens shown before admission. */
+export const newcomersOf = (from: { newcomers?: unknown; historyForNewcomers?: unknown } | undefined): NewcomerMode =>
+  from?.newcomers === 'all' || from?.newcomers === 'since' || from?.newcomers === 'after' ? from.newcomers : from?.historyForNewcomers === true ? 'since' : 'after';
+/**
+ * The room went to another person (roster-hosts.ts), at the time of the roster that names the new host. `from`: who handed
+ * it over, where this device knows.
+ */
+export type HostHandover = { id: string; at: number; to: string; from?: string };
+/**
+ * What a member's page shows of it, from the verified roster (roster-newcomers.ts newcomersView): the setting and when it
+ * was turned on, and the members the host let in with the earlier history and when.
+ */
+export type NewcomersView = { mode: NewcomerMode; since?: number; shared?: { id: string; at: number }[] };
 /** Host-controlled room rules. Agents' own bridges enforce the floor and wake rules; the room service enforces admission. */
 export type RoomSettings = {
   /** Agents reply only when addressed, or to every message from a person. */
@@ -313,10 +350,18 @@ export type RoomSettings = {
   hostApprovesDevices: boolean;
   /** Whether new messages are signed with `visibility: 'room'` so newcomers and agents admitted later can receive them. */
   historyForNewcomers: boolean;
+  /**
+   * What new members can see of the room's past (NewcomerMode). A member's page takes it from the verified roster
+   * (roster-newcomers.ts); the room service's copy is only for the screens shown before admission. Without it,
+   * `historyForNewcomers` says which of `since` and `after` it is.
+   */
+  newcomers?: NewcomerMode;
   /** Optional host-configured Curator (Topic Moderator) mode: off, auto (opted-in pool), or manual (pinned agent). */
   curator?: CuratorSetting;
   /** Optional host-configured agent loop-guard preset ('standard' = 24/8, 'extended' = 100/25, 'off' = unlimited). */
   agentLoopGuard?: AgentLoopGuardPreset;
+  /** Optional host rules for when decisions close: the votes needed and a deadline (decision-rules.ts). */
+  decisionRules?: DecisionRules;
 };
 /** Defaults for new rooms. Hosts approve guests' agents unless they turn it off; rooms created before this default keep off. */
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = { floor: 'humans-first', agentAssignmentsWake: false, guestAgentApproval: true, hostApprovesDevices: false, historyForNewcomers: false };
@@ -366,6 +411,8 @@ export function roomSyncPaused(trust: unknown): boolean {
 
 export type RoomStatus = {
   roomId: string; title: string; epoch: string; hostOnline: boolean; memberId?: string; ownerId?: string;
+  /** Sorted active human member IDs promoted to room admin (omitted when empty). Overridden from verified `roster.body.admins` once anchored. */
+  adminIds?: string[];
   deviceId: string; request?: JoinRequest; requests?: JoinRequest[];
   members?: BrowserMember[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; devices?: (BrowserDevice & { session?: string })[];
   signals?: Signal[]; iceServers?: RTCIceServer[]; agentInvites?: AgentInvite[];
@@ -386,6 +433,8 @@ export type RoomStatus = {
   settings?: RoomSettings;
   /** Disclosed even before admission so join screens show whether new messages are shared with newcomers. */
   historyForNewcomers?: boolean;
+  /** Likewise, what new members can see of the room's past (newcomersOf). */
+  newcomers?: NewcomerMode;
   /** GitHub `owner/name` repositories people pinned for this room; tasks open issues in them. */
   repositories?: string[];
   /** Agents' claims on messages that went to every agent (src/collab.ts, `needsClaim`): who answers each. */
@@ -439,9 +488,9 @@ export type RoomStatus = {
     unpublished?: 'retrying' | 'full';
     /**
      * Host only: what it asked for that the roster it signed does not carry yet (src/browser/roster-gossip.ts,
-     * carryAsked): history for newcomers as asked, and the members it asked to share the workspace with.
+     * carryAsked): what new members can see as asked, and the members it asked to share the workspace with.
      */
-    asked?: { history?: boolean; share?: string[] };
+    asked?: { history?: NewcomerMode; share?: string[] };
     /** Host only, until it asks again: what it asked for was not signed, as another device became the room's host first. */
     askDropped?: true;
     /**
@@ -450,6 +499,15 @@ export type RoomStatus = {
      */
     noWorkspace?: true;
     withoutWorkspace?: string[];
+    /** By the verified roster: what new members can see, and who the earlier history was shared with (roster-newcomers.ts). */
+    newcomers?: NewcomersView;
+    /** By the rosters this device verified: when the room went to another person, and to whom (roster-hosts.ts). */
+    handovers?: HostHandover[];
+    /**
+     * What this device holds of the messages from before its member joined (history-earlier.ts): `unshared` when there are
+     * some and the host has not shared them, `getting` while they arrive, `waiting` while no device that has them answers.
+     */
+    earlier?: 'unshared' | 'getting' | 'waiting';
     /**
      * This device was away longer than the room service keeps the room's device lists: the service can no longer show
      * the change from the one it holds to the current one, so it keeps the one it holds until a room link from the host
@@ -478,6 +536,20 @@ export type RoomStatus = {
     ignoredRoster?: true;
     /** The host the verified roster names. */
     host?: string;
+    /**
+     * Secondary host device only: true when this non-delegated human device of the host member can perform same-member
+     * host failover (#363/#494) because the room supports host failover and this device is eligible.
+     */
+    canFailoverHost?: true;
+    /**
+     * Room admin only (never the host): true when this device's verified member is listed in `roster.body.admins`.
+     */
+    isAdmin?: true;
+    /**
+     * Room admin device only: true when this non-delegated capable human device of a roster-listed admin can
+     * cryptographically co-publish rosters (`by = selfDeviceId`) because the room supports `roomAdmins`.
+     */
+    canAdminRoster?: true;
     /**
      * The member the verified roster lists this device under, which it signs as (BrowserPeers.selfMemberId), whatever the
      * room service says. Absent while the roster does not list it, or in a room without one.

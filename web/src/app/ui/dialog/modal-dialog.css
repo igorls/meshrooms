@@ -83,10 +83,6 @@
   inline-size: var(--dialog-mesh);
 }
 
-:host(.mr-dialog--viewer) {
-  inline-size: var(--dialog-viewer);
-}
-
 .mr-dialog__panel {
   position: relative;
   display: flex;

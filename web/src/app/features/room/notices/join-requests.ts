@@ -1,5 +1,5 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
-import { deviceFingerprint, type BrowserMember, type JoinRequest } from '@domain/browser/protocol';
+import { deviceFingerprint, type BrowserMember, type JoinRequest, type NewcomerMode } from '@domain/browser/protocol';
 import { Copy } from '../../../platform/i18n/copy';
 import { Avatar, type MemberView } from '../../../ui/avatar/avatar';
 import { Button } from '../../../ui/button/button';
@@ -15,7 +15,11 @@ export interface JoinRequestDecision {
   readonly expectKey?: string;
   /** Share the room's documents and canvas with the member admitted, earlier ones included (roster-workspace.ts). */
   readonly shareWorkspace?: boolean;
+  /** Share the room's earlier messages, tasks and decisions with the member admitted (roster-newcomers.ts). */
+  readonly shareHistory?: boolean;
 }
+
+type Share = 'workspace' | 'history';
 
 @Component({
   selector: 'mr-join-requests',
@@ -29,6 +33,11 @@ export class JoinRequests {
   protected readonly text = this.copy.select('room');
 
   readonly isHost = input<boolean>(false);
+  /** Whether the viewer is the host or a verified room admin. */
+  readonly isAdmin = input<boolean>(false);
+  readonly selfId = input<string | undefined>(undefined);
+  readonly ownerId = input<string | undefined>(undefined);
+  readonly adminIds = input<readonly string[]>([]);
   readonly requests = input<readonly JoinRequest[]>([]);
   readonly members = input<readonly BrowserMember[]>([]);
   /** Requests whose device proved it holds this device's room link secret (BrowserPeers, join-proof.ts). */
@@ -39,22 +48,44 @@ export class JoinRequests {
    */
   readonly attestedRequests = input<readonly string[]>([]);
   readonly busy = input<boolean>(false);
-  /** History for newcomers is off: the host chooses, per admission, whether the member gets the room's workspace. */
+  /** The host chooses, per admission, whether the member gets the room's documents and canvas (RoomStore.canOfferWorkspace). */
   readonly offerShare = input<boolean>(false);
+  /** Likewise its earlier messages, tasks and decisions (RoomStore.canOfferHistory). */
+  readonly offerHistory = input<boolean>(false);
+  /** What new members can see: with everything, both come ticked for a person, and never for an agent. */
+  readonly newcomers = input<NewcomerMode>('after');
 
   readonly decide = output<JoinRequestDecision>();
   readonly enterDeviceCode = output();
 
+  protected readonly canDecide = computed(() => this.isHost() || this.isAdmin());
+
   /**
-   * Actionable join requests for the host: unlinked companion requests have not yet been confirmed by their owner
-   * on an existing device, so the host cannot approve them and should not be interrupted with an unknown device.
+   * Actionable join requests for the host or admin: unlinked companion requests have not yet been confirmed by their
+   * owner on an existing device, and non-host admins cannot decide companion requests targeting the host or another
+   * listed admin (`lobby.ts` enforces 403).
    */
-  protected readonly visibleRequests = computed(() =>
-    this.requests().filter(req => req.kind !== 'companion' || Boolean(req.linkedMemberId))
-  );
+  protected readonly visibleRequests = computed(() => {
+    const nonHostAdmin = this.isAdmin() && !this.isHost();
+    const ownerId = this.ownerId();
+    const selfId = this.selfId();
+    const admins = this.adminIds();
+    return this.requests().filter(req => {
+      if (req.kind !== 'companion') return true;
+      if (!req.linkedMemberId) return false;
+      if (
+        nonHostAdmin
+        && (req.linkedMemberId === ownerId
+          || (req.linkedMemberId !== selfId && admins.includes(req.linkedMemberId)))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  });
 
   protected readonly liveText = computed(() => {
-    if (!this.isHost()) return '';
+    if (!this.canDecide()) return '';
     const count = this.visibleRequests().length;
     if (count === 0) return '';
     return this.copy.plural(this.text().requests.liveCount, count);
@@ -99,31 +130,35 @@ export class JoinRequests {
     return this.attestedRequests().includes(req.id) ? r.confirmedCompanion : r.unconfirmedCompanion;
   }
 
-  /** Requests the host ticked the share on, unticked by default. */
-  private readonly ticked = signal<ReadonlySet<string>>(new Set());
+  /** The ticks the host changed, by request and what is shared; the others stand as the room's setting has them. */
+  private readonly ticked = signal<ReadonlyMap<string, boolean>>(new Map());
 
-  protected tick(requestId: string, on: boolean): void {
-    const next = new Set(this.ticked());
-    if (on) next.add(requestId);
-    else next.delete(requestId);
-    this.ticked.set(next);
+  protected tick(req: JoinRequest, what: Share, on: boolean): void {
+    this.ticked.set(new Map(this.ticked()).set(`${what}:${req.id}`, on));
   }
 
-  protected shareTicked(req: JoinRequest): boolean {
-    return this.newMember(req) && this.ticked().has(req.id);
+  protected isTicked(req: JoinRequest, what: Share): boolean {
+    return this.offers(req, what) && (this.ticked().get(`${what}:${req.id}`) ?? (this.newcomers() === 'all' && req.kind === 'person'));
   }
 
   /**
-   * A new member's request (a person, or an agent not taking another's place; not another device of a member): only it
-   * gets the share tick.
+   * Whether the request gets this tick: only a new member's does (a person, or an agent not taking another's place; not
+   * another device of a member).
    */
-  protected newMember(req: JoinRequest): boolean {
-    return this.offerShare() && !req.linkedMemberId && (req.kind === 'person' || (req.kind === 'agent' && !req.replaceMemberId));
+  protected offers(req: JoinRequest, what: Share): boolean {
+    const offered = what === 'history' ? this.offerHistory() : this.offerShare();
+    return offered && !req.linkedMemberId && (req.kind === 'person' || (req.kind === 'agent' && !req.replaceMemberId));
   }
 
-  /** Admits the request under the key shown, sharing the workspace only when the host ticked it. */
+  /** Admits the request under the key shown, sharing only what is ticked. */
   protected admit(req: JoinRequest): void {
-    this.decide.emit({ requestId: req.id, admit: true, expectKey: req.device.publicKey, ...(this.shareTicked(req) ? { shareWorkspace: true } : {}) });
+    this.decide.emit({
+      requestId: req.id,
+      admit: true,
+      expectKey: req.device.publicKey,
+      ...(this.isTicked(req, 'workspace') ? { shareWorkspace: true } : {}),
+      ...(this.isTicked(req, 'history') ? { shareHistory: true } : {}),
+    });
   }
 
   /** Whether a person's request came with a room link made on this device, as its join proof shows. */

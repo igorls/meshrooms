@@ -608,6 +608,16 @@ describe('M1 Shell components', () => {
       expect(el.querySelectorAll('.mr-self-card__btn').length).toBe(2);
       expect(el.querySelector('[data-connect-phone] svg')?.getAttribute('data-icon')).toBe('phone');
 
+      fixture.componentRef.setInput('inRoom', true);
+      fixture.componentRef.setInput('isHost', false);
+      fixture.componentRef.setInput('isAdmin', true);
+      await fixture.whenStable();
+      expect(el.querySelector('.mr-self-card__role')?.textContent).toContain('Room admin');
+
+      fixture.componentRef.setInput('isAdmin', false);
+      await fixture.whenStable();
+      expect(el.querySelector('.mr-self-card__role')?.textContent).toContain('Room member');
+
       fixture.componentRef.setInput('inRoom', false);
       fixture.componentRef.setInput('canConnectPhone', false);
       await fixture.whenStable();

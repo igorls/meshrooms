@@ -5,6 +5,7 @@
  * room's fence, so only whoever holds the room writes it. localStorage carries a bare stamp per room and nothing of
  * the content: writing it is what tells this tab and the person's other tabs to read the digest again.
  */
+import { decisionRulesOf } from './decision-rules';
 import type { Task } from '../collab';
 import { digestOf, isDigest, type AttentionDigest, type DigestInput } from './attention';
 import type { DecisionBody, VoteBody } from './decisions';
@@ -139,12 +140,12 @@ export function digestMessages(messages: SavedMessage[], topicCuration?: TopicCu
 }
 
 /** The digest's input from a room's status and what its engine holds; undefined until this device is admitted. */
-export function digestInput(status: Pick<RoomStatus, 'memberId' | 'ownerId' | 'members' | 'formerDevices'> | undefined, sources: DigestSources): DigestInput | undefined {
+export function digestInput(status: Pick<RoomStatus, 'memberId' | 'ownerId' | 'members' | 'formerDevices'> & Partial<Pick<RoomStatus, 'settings'>> | undefined, sources: DigestSources): DigestInput | undefined {
   const memberId = status?.memberId;
   if (!memberId) return undefined;
   const members = status.members ?? [];
   const overlay = hasTopicOverlay(sources.topicCuration) ? sources.topicCuration : undefined;
-  const foldedDecisions = foldDecisions(sources.decisionOps, { ownerId: status.ownerId, members: [...members], former: (status.formerDevices ?? []).map(f => ({ id: f.memberId, role: f.role })) });
+  const foldedDecisions = foldDecisions(sources.decisionOps, { ownerId: status.ownerId, members: [...members], former: (status.formerDevices ?? []).map(f => ({ id: f.memberId, role: f.role })), rules: decisionRulesOf(status.settings) });
   const decisions = overlay
     ? foldedDecisions.map(d => {
       const eff = resolveEffectiveTopic(overlay, 'decision', d.key, d.topicTag).topicTag;
@@ -169,6 +170,7 @@ export function digestInput(status: Pick<RoomStatus, 'memberId' | 'ownerId' | 'm
     reactions: sources.reactions,
     decisions,
     tasks,
+    joinedAt: members.find(m => m.id === memberId)?.joinedAt,
   };
 }
 

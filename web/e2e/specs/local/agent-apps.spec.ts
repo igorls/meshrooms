@@ -18,7 +18,7 @@ test.describe('Local agent apps footer handoff @F34', () => {
       await page.goto(daemon.ticketUrl);
       await home.createRoom('Alice', 'Agent Apps Handoff');
 
-      await room.openDetails();
+      await room.openMembers();
       const appsLink = local.root().locator('a[href="/agent-apps"]');
       await expect(appsLink).toBeVisible();
       await expectAccessible(page);

@@ -49,7 +49,8 @@
     >
       <mr-person-invite
         [shareUrl]="data.shareUrl"
-        [historyForNewcomers]="data.historyForNewcomers"
+        [newcomers]="data.newcomers"
+        [newcomersSince]="data.newcomersSince"
         [canConnectPhone]="!!data.onConnectPhone"
         (copied)="personCopied($event)"
         (switchToAgent)="tab.set('agent')"
@@ -78,6 +79,7 @@
         [handoffs]="handoffs()"
         [replace]="replace()"
         [offerShare]="offerShare()"
+        [offerHistory]="offerHistory()"
         (openLocalAgents)="openLocalAgents()"
         (done)="close('closed')"
         (notice)="emitNotice($event)"

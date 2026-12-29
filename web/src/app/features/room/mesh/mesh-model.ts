@@ -34,6 +34,7 @@ export interface MeshDialogData {
   readonly devices?: Signal<readonly BrowserDevice[]> | readonly BrowserDevice[];
   readonly memberId?: Signal<string | undefined> | string;
   readonly ownerId?: Signal<string | undefined> | string;
+  readonly adminIds?: Signal<readonly string[]> | readonly string[];
   readonly activity?: Signal<Readonly<Record<string, ActivityRecord>>> | Readonly<Record<string, ActivityRecord>>;
   readonly connected?: Signal<readonly string[]> | readonly string[];
   readonly tasks?: Signal<readonly Task[]> | readonly Task[];
@@ -167,6 +168,7 @@ export function buildMeshDisplayNodes(input: {
   readonly devices: readonly BrowserDevice[];
   readonly memberId: string | undefined;
   readonly ownerId: string | undefined;
+  readonly adminIds?: readonly string[];
   readonly activity: Readonly<Record<string, ActivityRecord>>;
   readonly connected: readonly string[];
   readonly paths: Readonly<Record<string, PeerPath>> | null;
@@ -254,6 +256,7 @@ export function buildMeshDisplayNodes(input: {
       const devCount = input.devices.filter(d => d.memberId === member.id).length;
       const parts = [t.kindPerson];
       if (member.id === input.ownerId) parts.push(t.kindHost);
+      else if (input.adminIds?.includes(member.id)) parts.push(t.kindAdmin);
       if (devCount > 1) parts.push(input.plural(t.kindDevices, devCount));
       kind = parts.join(' · ');
 

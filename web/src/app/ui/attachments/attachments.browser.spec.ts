@@ -3,7 +3,6 @@ import { TestBed } from '@angular/core/testing';
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
 import { BlobUrls } from '../../platform/blob-urls';
-import { DialogHarness } from '../dialog/dialog.harness';
 import { Attachments } from './attachments';
 import { AttachmentsHarness } from './attachments.harness';
 import type { AttachmentView } from './attachments.model';
@@ -51,12 +50,11 @@ describe('mr-attachments', () => {
     const fixture = TestBed.createComponent(AttachmentsHost);
     await fixture.whenStable();
     const loader = TestbedHarnessEnvironment.loader(fixture);
-    const rootLoader = TestbedHarnessEnvironment.documentRootLoader(fixture);
-    return { fixture, loader, rootLoader };
+    return { fixture, loader };
   }
 
-  it('acquires/releases BlobUrls for visible rows, reserves aspect-ratio, and opens ImageViewerDialog via DialogService', async () => {
-    const { fixture, loader, rootLoader } = await setup();
+  it('acquires/releases BlobUrls for visible rows, reserves aspect-ratio, and says which image was pressed', async () => {
+    const { fixture, loader } = await setup();
     const blobUrls = TestBed.inject(BlobUrls);
     const acquireSpy = vi.spyOn(blobUrls, 'acquire');
     const releaseSpy = vi.spyOn(blobUrls, 'release');
@@ -124,19 +122,12 @@ describe('mr-attachments', () => {
     await buttons[1].click();
     expect(fixture.componentInstance.fetched.length).toBe(1);
 
-    // Clicking ready image emits open and opens ImageViewerDialog via DialogService
+    // A press on an image held here says which one; the room opens it. The button is where the viewer finds its picture.
     await buttons[0].click();
     await fixture.whenStable();
-    expect(fixture.componentInstance.opened.length).toBe(1);
-
-    const dialogHarness = await rootLoader.getHarness(DialogHarness);
-    expect(await dialogHarness.isOpen()).toBe(true);
-    expect(document.querySelector('mr-image-viewer')).toBeTruthy();
-
-    // Close dialog via Escape
-    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
-    dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-    await fixture.whenStable();
+    expect(fixture.componentInstance.opened.map(item => item.ref.id)).toEqual(['00000000-0000-4000-8000-000000000001']);
+    expect(await buttons[0].getAttribute('data-image')).toBe('00000000-0000-4000-8000-000000000001');
+    expect(await buttons[1].getAttribute('data-image')).toBeNull();
 
     // Hiding/destroying row releases BlobUrls
     fixture.componentInstance.show.set(false);

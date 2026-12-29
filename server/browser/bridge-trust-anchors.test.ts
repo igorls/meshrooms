@@ -518,7 +518,7 @@ test('a person device tells the desktop app\'s page its roster is stale, until a
   const shown = () => { try { return JSON.parse(readFileSync(join(bridge.dir, 'status.json'), 'utf8')) as { roster?: SignedRoster; trust?: unknown }; } catch { return undefined; } };
   startBridge(bridge, status);
   await until(() => shown()?.roster?.body.version === 1, 'the status with the stale roster');
-  expect(shown()!.trust).toEqual({ unconfirmed: [], stale: true, held: true });
+  expect(shown()!.trust).toEqual({ unconfirmed: [], stale: true, held: true, newcomers: { mode: 'after' } });
   roster = renewed;
   await until(() => shown()?.roster?.body.version === 2, 'the status with the renewed roster');
   // Renewed: what the runner itself checked (pageTrust), never `stale` and never the service's invite.

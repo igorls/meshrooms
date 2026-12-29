@@ -890,6 +890,8 @@ export function currentAudienceUntil(
  * - When a host-signed `verifiedRoster` is available, `requesterDeviceId -> memberId` is verified against it: a device it
  *   does not list (one present only by a certificate included) is served nothing.
  * - `visibility: 'room'` entries are servable to any admitted device.
+ * - Every entry is servable to a member the host let in with the room's earlier history, by the verified roster
+ *   (MemberJoin.history, roster-newcomers.ts), whenever and for whomever it was signed.
  * - `'members'` (and legacy entries without `visibility`) are servable to:
  *   1. The author member's own devices (companion devices always see their own member's messages). With a roster that
  *      carries admission times, only if the member's recorded join time (rosterJoinedAt) is within the message's

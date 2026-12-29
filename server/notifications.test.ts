@@ -180,6 +180,27 @@ test('messages: a mention or a reply to the person notifies; plain ones only in 
   expect(() => setNotifyLevel(room.home, crypto.randomUUID(), 'all')).toThrow('not in that room');
 });
 
+test('earlier messages the host shared with someone who joined later notify nobody, in a room set to all too; what comes after does', async () => {
+  const room = await hostedRoom(), time = clock(Date.now()), watch = new NotificationWatch(room.home, time.now);
+  const joinedAt = Date.now() - 60_000, long = joinedAt - 3_600_000;
+  writeFileSync(join(room.agent.dir, 'members.json'), JSON.stringify({ memberId: me, ownerId: alex, title: 'Launch', members: [
+    { id: alex, name: 'Alex', role: 'human' }, { id: me, name: 'Robin', role: 'human', joinedAt }, { id: wren, name: 'Wren', role: 'agent', operatorId: alex }], devices: [] }));
+  const { EventFeed } = await import('./local-api');
+  const feed = new EventFeed(room.home);
+  feed.onEvent(event => watch.event(event));
+  setNotifyLevel(room.home, roomId, 'all');
+  feed.poll(); watch.poll();
+  const start = watch.notifier.since('').cursor;
+  const settle = () => { feed.poll(); time.tick(1_000); watch.poll(); time.tick(COALESCE_MS); watch.poll(); };
+  const earlier = (memberId: string, text: string, extra = {}) => ({ ...room.message(memberId, text, { at: long, ...extra }), replicated: true });
+  room.add(earlier(alex, 'plain and old'), earlier(alex, '@everyone the old plan'), earlier(wren, 'Which region?', { surface: 'needs-human', threadId: crypto.randomUUID() }));
+  settle();
+  expect(notices(watch.notifier.since(start))).toEqual([]);
+  room.add(room.message(alex, 'plain and new'));
+  settle();
+  expect(notices(watch.notifier.since(start)).map(n => n.body)).toEqual(['Alex: plain and new']);
+});
+
 test('someone waiting for the person as host notifies once per request, a guest\'s agent too; a device being paired does not', async () => {
   const room = await hostedRoom(), time = clock(), watch = new NotificationWatch(room.home, time.now), start = watch.notifier.since('').cursor;
   const status = (requests: { id: string; kind: string; name: string; state: string }[], ownerId = me) => writeFileSync(join(room.agent.dir, PERSON_STATUS_FILE),

@@ -143,9 +143,12 @@ test.describe('M6 A11y prefers-reduced-motion @F1 @F7 @F10 @mobile', () => {
       await assertReducedMotionAnimations(page);
       await mesh.close();
 
-      // Open SidePane & switch tabs
-      await room.openThisWork();
-      await expect(pane.workPanel()).toBeVisible();
+      // Open the Work panel, then one of its sections
+      await room.openWork();
+      await expect(pane.home()).toBeVisible();
+      await assertReducedMotionAnimations(page);
+      await room.openTasks();
+      await expect(room.sidePanel()).toBeVisible();
       await assertReducedMotionAnimations(page);
 
       await expectAccessible(page);

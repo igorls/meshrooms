@@ -12,6 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { closingAt, isTied } from '@domain/browser/decision-rules';
 import { decisionTaskTitle, voteOptionIds, type Decision, type DecisionOption } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import { parseMarkdown } from '@domain/markdown';
@@ -60,6 +61,9 @@ function toDecision(row: DecisionRowData): Decision {
     options: [...row.options],
     askAgents: typeof row.askAgents === 'boolean' ? row.askAgents : [...row.askAgents],
     closesAt: row.closesAt,
+    ...(row.roomClosesAt !== undefined ? { roomClosesAt: row.roomClosesAt } : {}),
+    ...(row.votesNeeded !== undefined ? { votesNeeded: row.votesNeeded } : {}),
+    ...(row.settlesAt !== undefined ? { settlesAt: row.settlesAt } : {}),
     state: row.state,
     ...(row.outcome ? { outcome: row.outcome } : {}),
     createdBy: row.createdBy,
@@ -246,8 +250,9 @@ export class DecisionRow {
   protected readonly stateLabel = computed(() => {
     const d = this.row();
     const summary = this.summaryText();
-    if (d.state === 'open' && d.closesAt !== null) {
-      return `${summary} · ${this.formatTimeLeft(d.closesAt, this.clock.minute())}`;
+    const closes = d.state === 'open' ? closingAt(d) : null;
+    if (closes !== null) {
+      return `${summary} · ${this.formatTimeLeft(closes, this.clock.minute())}`;
     }
     return summary;
   });
@@ -516,6 +521,10 @@ export class DecisionRow {
         });
       }
       return r.decisionSummaryNoVotes;
+    }
+    if (isTied(d)) return r.decisionSummaryTied;
+    if (d.votesNeeded !== undefined && d.tally.voters < d.votesNeeded) {
+      return this.copy.plural(r.decisionSummaryNeeded, d.votesNeeded, { voters: d.tally.voters });
     }
     return this.copy.plural(r.decisionSummaryVoted, d.tally.people, {
       voters: d.tally.voters,

@@ -93,10 +93,7 @@
       <mr-attachments
         [items]="attachmentItems()"
         [author]="r.ownDevice ? text().rows.youSubject : authorLabel()"
-        [fitLabel]="text().rows.attachmentFit"
-        [widthLabel]="text().rows.attachmentWidth"
-        [actualLabel]="text().rows.attachmentActual"
-        [downloadLabel]="text().rows.attachmentDownload"
+        (open)="onOpenImage($event)"
         (fetch)="onFetchAttachment($event)"
       />
     }

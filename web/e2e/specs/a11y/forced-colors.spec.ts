@@ -3,8 +3,8 @@ import { expectAccessible } from '../../fixtures/a11y';
 import { attachGuards } from '../../fixtures/guards';
 import { ComposerPage } from '../../pages/composer.page';
 import { RoomPageObject } from '../../pages/room.page';
+import { RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
-import { SidePanePage } from '../../pages/side-pane.page';
 import { TranscriptPage } from '../../pages/transcript.page';
 
 function parseRgb(color: string): readonly [number, number, number] | null {
@@ -43,7 +43,6 @@ for (const scheme of ['dark', 'light'] as const) {
       const room = new RoomPageObject(page);
       const composer = new ComposerPage(page);
       const transcript = new TranscriptPage(page);
-      const pane = new SidePanePage(page);
 
       await home.goto(coordinator.origin);
       await expect(home.nameInput()).toBeVisible({ timeout: 15_000 });
@@ -72,8 +71,8 @@ for (const scheme of ['dark', 'light'] as const) {
       await composer.sendButton().click();
       await expect(transcript.messageByText('Hello @Ada in forced colors')).toBeVisible();
 
-      await room.openDetails();
-      await expect(pane.roomPanel()).toBeVisible();
+      await room.openTasks();
+      await expect(room.sidePanel()).toBeVisible();
 
       if (process.env['PW_FORCED_COLORS_SHOT']) {
         await page.screenshot({
@@ -85,10 +84,7 @@ for (const scheme of ['dark', 'light'] as const) {
       const roomAudit = await page.evaluate(() => {
         const inviteBtn = document.querySelector('mr-room-header .mr-btn--primary') as HTMLElement | null;
         const sendBtn = document.querySelector('mr-composer button[type="submit"]') as HTMLElement | null;
-        const detailsBtn = document.querySelector('mr-room-header button[aria-expanded="true"]') as HTMLElement | null;
-        const paneTabLabels = Array.from(document.querySelectorAll('mr-side-pane .mr-tab-switch__label'));
-        const glider = document.querySelector('mr-tab-switch .mr-glider') as HTMLElement | null;
-        const activeTab = document.querySelector('mr-tab-switch .mr-tab-switch__tab.is-on') as HTMLElement | null;
+        const workBtn = document.querySelector('mr-room-header [data-room-work]') as HTMLElement | null;
         const mentionYou = document.querySelector('.mention.you') as HTMLElement | null;
 
         const styleOf = (el: HTMLElement | null) => {
@@ -108,21 +104,15 @@ for (const scheme of ['dark', 'light'] as const) {
           matchesForcedColors: matchMedia('(forced-colors: active)').matches,
           invite: styleOf(inviteBtn),
           send: styleOf(sendBtn),
-          detailsLabelTruncated:
-            (detailsBtn
-              ? Array.from(detailsBtn.querySelectorAll('span')).some(s => s.scrollWidth > s.clientWidth + 1)
-              : false) || paneTabLabels.some(s => s.scrollWidth > s.clientWidth + 1),
-          glider: styleOf(glider),
-          activeTab: styleOf(activeTab),
+          workLabelTruncated: workBtn
+            ? Array.from(workBtn.querySelectorAll('span')).some(s => s.scrollWidth > s.clientWidth + 1)
+            : true,
           mentionYou: styleOf(mentionYou),
         };
       });
 
       expect(roomAudit.matchesForcedColors).toBe(true);
-      expect(roomAudit.detailsLabelTruncated).toBe(false);
-      expect(roomAudit.glider?.display).toBe('none');
-      expect(roomAudit.activeTab?.outlineStyle).toBe('solid');
-      expect(parseFloat(roomAudit.activeTab?.outlineWidth ?? '0')).toBeGreaterThanOrEqual(2);
+      expect(roomAudit.workLabelTruncated).toBe(false);
 
       for (const [name, sample] of [
         ['invite', roomAudit.invite],
@@ -138,6 +128,21 @@ for (const scheme of ['dark', 'light'] as const) {
       }
 
       await expectAccessible(page);
+
+      // The page shown in Room settings is marked without its background color, which this mode takes away
+      await room.openSettings('rules');
+      const settings = new RoomSettingsPageObject(page);
+      // The tab that is not focused any more keeps the mark, and it is not the focus ring that is measured.
+      await settings.closeButton().focus();
+      const marks = await settings.tab('rules').evaluate(el => {
+        const cs = getComputedStyle(el);
+        return { style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) };
+      });
+      expect(marks.style).toBe('solid');
+      expect(marks.width).toBeGreaterThanOrEqual(2);
+      await expect(settings.tab('members')).toHaveCSS('outline-style', 'none');
+      await expectAccessible(page);
+      await settings.close();
 
       // Verify mr-segmented-toggle & mr-glider in Task Board
       await room.openTasks();

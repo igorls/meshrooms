@@ -359,7 +359,7 @@ function renderMembersBody(cache: RoomCache | undefined, selected: number, inner
         spread(
           [
             seg(isSel ? " ▸ " : "   ", { ...fill, fg: "warning" }),
-            seg(truncate(req.name, Math.max(8, inner - 20)), { ...fill, fg: "strong", bold: isSel }),
+            seg(truncate(`${req.name}${req.everything ? " (gets earlier messages)" : ""}`, Math.max(8, inner - 20)), { ...fill, fg: "strong", bold: isSel }),
           ],
           [
             seg("[a]", { ...fill, fg: "success", bold: true }, `admit:${req.id}`),

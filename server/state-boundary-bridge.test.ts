@@ -94,19 +94,19 @@ describe('what the host asked for on its page is carried to its next roster (HIS
   test('a request a pass signed past is carried to the next pass; one the roster carries is done; another host drops it and the page is told', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mr-wanted-'));
     try {
-      writeWantedHistory(dir, false, at(4, { historyForNewcomers: true }));
+      writeWantedHistory(dir, 'after', at(4, { historyForNewcomers: true }));
       wantShare(dir, 'member-a', at(4));
       wantShare(dir, 'member-c', at(4));
-      expect(wantedHistory(dir, at(4, { historyForNewcomers: true }), true)).toBe(false);
-      expect(askedOf(dir)).toEqual({ asked: { history: false, share: ['member-a', 'member-c'] } });
+      expect(wantedHistory(dir, at(4, { historyForNewcomers: true }), true)).toBe('after');
+      expect(askedOf(dir)).toEqual({ asked: { history: 'after', share: ['member-a', 'member-c'] } });
       // A runner still behind the roster the page saw waits for it, keeping both.
       expect(wantedHistory(dir, at(3, { historyForNewcomers: true }), true)).toBeUndefined();
       expect(wantedShares(dir, at(3), true).size).toBe(0);
       expect(readJsonFile(join(dir, WORKSPACE_SHARE_FILE))).toEqual({ ids: ['member-a', 'member-c'], rosterVersion: 4 });
-      expect(readJsonFile(join(dir, HISTORY_WANTED_FILE))).toEqual({ on: false, rosterVersion: 4 });
+      expect(readJsonFile(join(dir, HISTORY_WANTED_FILE))).toEqual({ mode: 'after', rosterVersion: 4 });
       // A pass already signing when they were asked signed roster 5 without them: carried to the pass after, stamped 5.
-      expect(wantedHistory(dir, at(5, { historyForNewcomers: true }), true)).toBe(false);
-      expect(readJsonFile(join(dir, HISTORY_WANTED_FILE))).toEqual({ on: false, rosterVersion: 5 });
+      expect(wantedHistory(dir, at(5, { historyForNewcomers: true }), true)).toBe('after');
+      expect(readJsonFile(join(dir, HISTORY_WANTED_FILE))).toEqual({ mode: 'after', rosterVersion: 5 });
       // Member c left: a share for it is done with; member a still waits.
       expect([...wantedShares(dir, at(5), true)]).toEqual(['member-a']);
       expect(readJsonFile(join(dir, WORKSPACE_SHARE_FILE))).toEqual({ ids: ['member-a'], rosterVersion: 5 });
@@ -116,14 +116,14 @@ describe('what the host asked for on its page is carried to its next roster (HIS
       expect(existsSync(join(dir, HISTORY_WANTED_FILE)) || existsSync(join(dir, WORKSPACE_SHARE_FILE))).toBe(false);
       expect(askedOf(dir)).toEqual({});
       // Asked again, then another device hosts the roster: dropped, and the page says so until the person asks again.
-      writeWantedHistory(dir, true, at(6));
+      writeWantedHistory(dir, 'since', at(6));
       wantShare(dir, 'member-b', at(6));
       expect(wantedHistory(dir, at(7), false)).toBeUndefined();
       expect(wantedShares(dir, at(7), false).size).toBe(0);
       expect(existsSync(join(dir, HISTORY_WANTED_FILE)) || existsSync(join(dir, WORKSPACE_SHARE_FILE))).toBe(false);
       expect(askedOf(dir)).toEqual({ askDropped: true });
-      writeWantedHistory(dir, true, at(7));
-      expect(askedOf(dir)).toEqual({ asked: { history: true } });
+      writeWantedHistory(dir, 'since', at(7));
+      expect(askedOf(dir)).toEqual({ asked: { history: 'since' } });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

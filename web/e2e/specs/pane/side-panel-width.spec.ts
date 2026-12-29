@@ -4,18 +4,20 @@ import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import type { Page } from '@playwright/test';
 
-/** Each side panel: the header button that opens it, its element, and the id the resize handle controls. */
+/** Each page of the Work panel: its element, and the id the resize handle controls. */
 const PANELS = [
   { name: 'tasks', host: 'mr-task-board', id: 'task-board' },
   { name: 'decisions', host: 'mr-decision-list', id: 'browser-decisions' },
   { name: 'documents', host: 'mr-documents-panel', id: 'browser-documents' },
-  { name: 'details', host: 'mr-side-pane', id: 'browser-room-details' },
+  { name: 'home', host: 'mr-side-pane', id: 'browser-work' },
 ] as const;
 
 type Panel = (typeof PANELS)[number];
 
 async function open(page: Page, panel: Panel): Promise<void> {
-  await page.locator(`button[aria-controls="${panel.id}"]`).click();
+  const room = new RoomPageObject(page);
+  if (panel.name === 'home') await room.openWork();
+  else await room.openSection(panel.name);
   await expect(page.locator(`#${panel.id}`)).toBeVisible({ timeout: 15_000 });
   // Measured once the panel's way in has finished: it eases in with a slight scale. Endless animations (the empty
   // documents' blinking caret) never finish, so they are left out.
@@ -61,19 +63,27 @@ test.describe('One side panel width @F22 @F24', () => {
     await expect(room.title()).toHaveText('Panel Widths');
     const handle = page.locator('[mrResizeHandle]');
 
-    // One width for all four, and the conversation stays put between them.
+    // One width for all of them, and the conversation stays put between them.
     const seen: { panel: number; conversation: number }[] = [];
     for (const panel of PANELS) {
       await open(page, panel);
       await expect(handle).toHaveAttribute('aria-controls', panel.id);
       await expect(handle).toHaveAttribute('aria-label', 'Resize the side panel');
-      // The scroll thumb owns the last pixels of the conversation, even when drawn as an overlay.
-      const gap = await handle.evaluate(el => {
+      // The line between them is the handle, along its whole height: the panel starts where the conversation ends, and
+      // the handle leaves the conversation's scrollbar free.
+      const edge = await handle.evaluate((el, host) => {
         const chat = document.querySelector('.mr-room-workspace__conversation')!.getBoundingClientRect();
+        const beside = document.querySelector(host)!.getBoundingClientRect();
         const grip = el.getBoundingClientRect();
-        return Math.max(grip.left - chat.right, chat.left - grip.right);
-      });
-      expect(gap).toBeGreaterThanOrEqual(4);
+        return {
+          gap: Math.round(beside.left - chat.right),
+          overChat: Math.round(chat.right - grip.left),
+          full: Math.abs(grip.height - beside.height) < 1,
+        };
+      }, panel.host);
+      expect(edge.gap).toBe(0);
+      expect(edge.overChat).toBeLessThanOrEqual(2);
+      expect(edge.full).toBe(true);
       seen.push(await widths(page, panel));
     }
     for (const w of seen) {
@@ -81,7 +91,7 @@ test.describe('One side panel width @F22 @F24', () => {
       expect(w.conversation).toBe(seen[0].conversation);
     }
 
-    // Resized from Decisions with the keyboard, the width holds for Tasks, and for Room details after a reload.
+    // Resized from Decisions with the keyboard, the width holds for Tasks, and for the first page after a reload.
     const decisions = PANELS[1];
     await open(page, decisions);
     await handle.focus();
@@ -96,6 +106,24 @@ test.describe('One side panel width @F22 @F24', () => {
     await expect(room.title()).toHaveText('Panel Widths');
     await open(page, PANELS[3]);
     expect((await widths(page, PANELS[3])).panel).toBe(resized);
+
+    // Dragged by the line itself, near its top and near its foot, in one panel and another.
+    for (const [panel, part] of [
+      [PANELS[3], 0.05],
+      [PANELS[0], 0.95],
+    ] as const) {
+      await open(page, panel);
+      const from = (await widths(page, panel)).panel;
+      const box = (await page.locator(panel.host).boundingBox())!;
+      const y = box.y + box.height * part;
+      await page.mouse.move(box.x, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x - 20, y, { steps: 4 });
+      await page.mouse.move(box.x - 40, y, { steps: 4 });
+      await page.mouse.up();
+      expect(Math.abs((await widths(page, panel)).panel - from - 40)).toBeLessThanOrEqual(1);
+    }
+    await open(page, PANELS[3]);
 
     // At its widest, then with the window narrower: what the handle reports is what is drawn, and it moves at once.
     await handle.focus();
@@ -130,7 +158,7 @@ test.describe('One side panel width @F22 @F24', () => {
       await open(page, panel);
       await expect(page.locator('.mr-room-workspace__conversation')).toBeHidden();
       expect((await widths(page, panel)).panel, panel.name).toBe(workspace);
-      await page.locator(`button[aria-controls="${panel.id}"]`).click();
+      await room.workToggle().click();
       await expect(page.locator('.mr-room-workspace__conversation')).toBeVisible();
     }
     await guards.assertClean();

@@ -17,6 +17,7 @@
  */
 
 import { base64, encode, verify } from '../protocol';
+import { canDeviceAdminRoster } from '../roster-trust';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -289,6 +290,8 @@ export type VfsKeyAcceptContext = {
   roster: SignedRoster;
   trustedPriorHosts?: VfsTrustedPriorHosts;
   currentHostFromVersion?: number;
+  trustedPriorAdmins?: VfsTrustedPriorHosts;
+  currentAdminFromVersion?: Readonly<Record<string, number>>;
 };
 
 export type VfsTreeAction =
@@ -2964,7 +2967,7 @@ export class VfsRoomEngine {
       const sealed = await sealEpochRecordForStorage(this.roomId, minted.record, this.deviceSealKey, minted.wrapChunks);
       const marksBefore = this.keyring.captureTurnMarks();
       const publish = () => {
-        this.keyring.commitMinted([minted.record]);
+        this.keyring.commitMinted([minted.record], roster.body.host);
         this.epochBundles.set(minted.record.epoch, { header: minted.header, wrapChunks: minted.wrapChunks });
       };
       let marksAfter: VfsTurnMarks;
@@ -3102,7 +3105,7 @@ export class VfsRoomEngine {
       }
       const finalMinted = minted[minted.length - 1]!;
       const publish = () => {
-        this.keyring.commitMinted(minted.map(m => m.record));
+        this.keyring.commitMinted(minted.map(m => m.record), roster.body.host);
         for (const m of minted) this.epochBundles.set(m.record.epoch, { header: m.header, wrapChunks: m.wrapChunks });
       };
 
@@ -3208,6 +3211,8 @@ export class VfsRoomEngine {
       roster: ctx.roster,
       trustedPriorHosts: ctx.trustedPriorHosts,
       currentHostFromVersion: ctx.currentHostFromVersion,
+      trustedPriorAdmins: ctx.trustedPriorAdmins,
+      currentAdminFromVersion: ctx.currentAdminFromVersion,
     });
 
     this.pendingKeyHeaders.delete(headerHash);
@@ -3287,7 +3292,9 @@ export class VfsRoomEngine {
         pinnedHost: this.keyring.hostPin,
         trustedPriorHosts: ctx.trustedPriorHosts,
         currentHostFromVersion: ctx.currentHostFromVersion,
-        allowPriorHost: historical && !!ctx.trustedPriorHosts,
+        trustedPriorAdmins: ctx.trustedPriorAdmins,
+        currentAdminFromVersion: ctx.currentAdminFromVersion,
+        allowPriorHost: historical && (!!ctx.trustedPriorHosts || !!ctx.trustedPriorAdmins),
       });
 
       // Idempotent if we already hold this exact epoch header.
@@ -3344,6 +3351,7 @@ export class VfsRoomEngine {
       const { headerHash, epoch } = chunk.body;
       const existing = this.keyring.getRecord(epoch);
       const historical = epoch >= 1 && epoch < this.keyring.activeEpoch;
+      const activeAdmin = epoch >= 2 ? canDeviceAdminRoster(ctx.roster.body, senderDeviceId) : undefined;
       if (historical && !existing) {
         const next = this.keyring.getRecord(epoch + 1);
         if (next && next.header.body.prevEpochHash !== headerHash) {
@@ -3358,7 +3366,10 @@ export class VfsRoomEngine {
             if (heldEp < epoch) nearestLowerRosterVersion = this.keyring.getRecord(heldEp)?.rosterVersion ?? 1;
           }
           const currentHostFrom = inferCurrentHostFromVersion(ctx.currentHostFromVersion, ctx.trustedPriorHosts);
-          if (senderDeviceId !== ctx.roster.body.host || currentHostFrom > nearestLowerRosterVersion) {
+          const currentAdminFrom = ctx.currentAdminFromVersion?.[senderDeviceId] ?? 1;
+          const activeHostCovers = senderDeviceId === ctx.roster.body.host && currentHostFrom <= nearestLowerRosterVersion;
+          const activeAdminCovers = !!activeAdmin && currentAdminFrom <= nearestLowerRosterVersion;
+          if (!activeHostCovers && !activeAdminCovers) {
             throw new VfsError(
               'VFS_EPOCH_UNAUTHORIZED',
               `Backfilled key wrap for epoch ${epoch} across a host handoff requires held successor epoch ${epoch + 1}.`,
@@ -3378,6 +3389,8 @@ export class VfsRoomEngine {
                 ctx.trustedPriorHosts,
               )
             : undefined);
+      } else if (activeAdmin) {
+        senderSignPub = activeAdmin.sign;
       } else {
         if (!historical) {
           throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'VfsKeyWrapChunk sender is not the verified room host.', {
@@ -3389,7 +3402,14 @@ export class VfsRoomEngine {
           existing?.rosterVersion,
           ctx.roster.body.version,
           ctx.trustedPriorHosts,
-        );
+        ) ?? (epoch >= 2
+          ? resolvePriorHostPublicKey(
+              senderDeviceId,
+              existing?.rosterVersion,
+              ctx.roster.body.version,
+              ctx.trustedPriorAdmins,
+            )
+          : undefined);
       }
       if (!senderSignPub) {
         throw new VfsError('VFS_EPOCH_UNAUTHORIZED', 'VfsKeyWrapChunk sender is not the verified room host.', {
@@ -3518,6 +3538,8 @@ export class VfsRoomEngine {
         roster: ctx.roster,
         trustedPriorHosts: ctx.trustedPriorHosts,
         currentHostFromVersion: ctx.currentHostFromVersion,
+        trustedPriorAdmins: ctx.trustedPriorAdmins,
+        currentAdminFromVersion: ctx.currentAdminFromVersion,
       });
 
       const kvEntries: Array<{ key: string; value: Uint8Array }> = [];

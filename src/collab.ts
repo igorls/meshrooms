@@ -396,7 +396,7 @@ export function claimRefusal(holder: string | undefined): string {
  * by one or replies to (never through `@agents`), unless the loop guard has paused its chain or the room.
  */
 export function wakes(room: RoomView, message: Message, agentId: string): boolean {
-  if (message.deleted || message.authorId === agentId || !mayWake(room, agentId, message.authorId)) return false;
+  if (message.deleted || message.beforeJoined || message.authorId === agentId || !mayWake(room, agentId, message.authorId)) return false;
   const floor = room.floor ?? DEFAULT_FLOOR;
   if (needsClaim(room, message)) return !heldByAnother(room, message, agentId);
   if (message.role !== 'human' && floor === 'humans-first') return false;

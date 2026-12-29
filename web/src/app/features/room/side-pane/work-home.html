@@ -1,0 +1,80 @@
+@let w = t().work;
+
+<nav class="mr-work-home__nav" [attr.aria-label]="w.sections">
+  @for (section of sections.items(); track section.id) {
+    <button
+      type="button"
+      class="mr-work-home__section mr-focus-ring-inset"
+      [attr.data-work-section]="section.id"
+      (click)="sidePanel.open(section.id)"
+    >
+      <svg mrIcon [name]="section.icon" [size]="18" class="mr-work-home__icon" />
+      <span class="mr-work-home__label">{{ section.label }}</span>
+      @if (countOf(section.id); as count) {
+        <span class="mr-work-home__count mr-tabular">{{ count }}</span>
+      }
+      <svg mrIcon name="chevron-right" [size]="16" class="mr-work-home__go" />
+    </button>
+  }
+</nav>
+
+@if (loading()) {
+  <mr-skeleton [rows]="3" [estimate]="42" kind="list" />
+} @else {
+  <section class="mr-work-home__group" aria-labelledby="mr-work-needs">
+    <div class="mr-work-home__head">
+      <h3 id="mr-work-needs">{{ w.needsYou }}</h3>
+      @if (needs().length > 0) {
+        <button type="button" class="mr-work-home__clear mr-focus-ring" (click)="clearNeeds()">{{ w.clearAll }}</button>
+      }
+    </div>
+    @if (needs().length > 0) {
+      <ul>
+        @for (row of shownNeeds(); track row.key) {
+          <li>
+            <button type="button" class="mr-work-home__row mr-focus-ring-inset" data-work-need (click)="row.open()">
+              <svg mrIcon [name]="row.icon" [size]="16" class="mr-work-home__icon" />
+              <span class="mr-work-home__text" dir="auto" [attr.title]="row.text">{{ row.text }}</span>
+              <span class="mr-work-home__action">{{ row.action }}</span>
+            </button>
+          </li>
+        }
+      </ul>
+      @if (moreNeeds() > 0) {
+        <button type="button" class="mr-work-home__more mr-focus-ring" [attr.aria-expanded]="allNeeds()" (click)="allNeeds.set(!allNeeds())">
+          {{ allNeeds() ? w.showFewer : showMore(moreNeeds()) }}
+        </button>
+      }
+    } @else {
+      <p class="mr-work-home__empty">{{ w.nothingWaiting }}</p>
+    }
+  </section>
+
+  <section class="mr-work-home__group" aria-labelledby="mr-work-doing">
+    <div class="mr-work-home__head"><h3 id="mr-work-doing">{{ w.beingWorkedOn }}</h3></div>
+    @if (working().length > 0) {
+      <ul>
+        @for (row of working(); track row.id) {
+          <li>
+            <button type="button" class="mr-work-home__row mr-focus-ring-inset" data-work-doing (click)="selectWork.emit({ kind: 'task', id: row.id })">
+              @if (row.by; as by) {
+                <mr-avatar [member]="by" size="xs" />
+              } @else {
+                <svg mrIcon name="tasks" [size]="16" class="mr-work-home__icon" />
+              }
+              <span class="mr-work-home__text" dir="auto" [attr.title]="row.title">{{ row.title }}</span>
+              <span class="mr-work-home__by" dir="auto">{{ row.by?.name ?? t().thisWork.unassigned }}</span>
+            </button>
+          </li>
+        }
+      </ul>
+      @if (moreWorking() > 0) {
+        <button type="button" class="mr-work-home__more mr-focus-ring" (click)="sidePanel.openTasks()">
+          {{ moreInTasks(moreWorking()) }}
+        </button>
+      }
+    } @else {
+      <p class="mr-work-home__empty">{{ w.nobodyWorking }}</p>
+    }
+  </section>
+}

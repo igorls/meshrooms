@@ -12,6 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { MAX_OPTIONS, isSteward, voteOptionIds, type Decision, type Vote } from '@domain/browser/decisions';
+import { closingAt } from '@domain/browser/decision-rules';
 import type { BrowserMember } from '@domain/browser/protocol';
 import { parseMarkdown } from '@domain/markdown';
 import type { Participant } from '@domain/room';
@@ -111,6 +112,9 @@ export class DecisionCard {
   protected readonly optionDraft = signal('');
   protected readonly panel = signal<'none' | 'reason' | 'option'>('none');
 
+  /** Whether a new option is typed here and not added yet. */
+  readonly unsent = computed(() => this.optionDraft().trim().length > 0);
+
   protected readonly domId = computed(() => `${this.idBase()}-${this.decision().key}`);
 
   protected readonly isOpen = computed(() => this.decision().state === 'open');
@@ -136,8 +140,9 @@ export class DecisionCard {
   protected readonly stateLabel = computed(() => {
     const d = this.decision();
     const summary = formatDecisionSummary(d, this.paneCopy);
-    if (d.state === 'open' && d.closesAt !== null) {
-      return `${summary} · ${formatTimeLeft(d.closesAt, this.now(), this.paneCopy)}`;
+    const closes = d.state === 'open' ? closingAt(d) : null;
+    if (closes !== null) {
+      return `${summary} · ${formatTimeLeft(closes, this.now(), this.paneCopy)}`;
     }
     return summary;
   });

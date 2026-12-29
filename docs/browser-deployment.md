@@ -304,6 +304,7 @@ prompt naming `CURRENT_AGENT_VERSION`. Clients whose wire protocol is below `MIN
 
 | Release tag | `MIN_AGENT_VERSION` | `CURRENT_AGENT_VERSION` | Wire protocol (`min` / `current`) | Admission schema | Notes |
 | --- | --- | --- | --- | --- | --- |
+| `bridge-v0.3.0-beta.3` | `0.2.0-beta.22` | `0.3.0-beta.3` | `2` / `2` | v3 | Option 1 cryptographic multi-admin (`1 host + N admins` with `roomAdmins` capability & offline CAS roster co-publishing, #500/#501), atomic signed host transfer & `reconcile-host` CLI (#498), host-chosen newcomer earlier-history sharing, new-host handover notices, automatic decision closing rules, full-window image viewer, and unified Activity panel + Room settings dialog. |
 | `bridge-v0.3.0-beta.2` | `0.2.0-beta.22` | `0.3.0-beta.2` | `2` / `2` | v3 | Unified single-process machine daemon (hosted runners, in-memory local peers, hosted watchers, served listens), opt-in Minisign-verified standalone bridge auto-update (#492), capability-gated multi-device host roster failover (#494), self-hosted MeshGuard org-cert proxy trust & opt-in admission (#490), Hermes MCP auto-provision & approvals (#493), and verified operator card auto-show (#491). |
 | `bridge-v0.3.0-beta.1` | `0.2.0-beta.22` | `0.3.0-beta.1` | `2` / `2` | v3 | BentoKit Account Sync & Vault, Full Native Chat Shell desktop app, sidebar room ordering, relay file-transfer fallback (#475), runner ownership recovery (#474), and fast host-pause recovery (#473). |
 | `bridge-v0.2.0-beta.24` | `0.2.0-beta.22` | `0.2.0-beta.24` | `2` / `2` | v3 | Adds interactive terminal chat UI (`tui`). Adding agents through the desktop app requires `MESHROOMS_RELAY_ENABLED=1` (since `0.2.0-beta.22`). |
@@ -324,7 +325,7 @@ If you do not use `scripts/deploy-browser.sh`, upgrade in this order:
 
    With Docker Compose, run the same script inside the container against `/data/admission.sqlite`.
 
-2. **Check out the target release tag** (for example `git fetch --tags && git checkout bridge-v0.3.0-beta.2`).
+2. **Check out the target release tag** (for example `git fetch --tags && git checkout bridge-v0.3.0-beta.3`).
 3. **Rebuild the UI and agent bundle** (or rebuild the container image with `docker compose build`):
 
    ```sh
@@ -905,7 +906,7 @@ run server/browser/rooms.ts list                  # id, title, members, devices,
 run server/browser/rooms.ts retire <room uuid>    # its link then says it was removed by the operator
 ```
 
-Hosts delete their own rooms from Room details, and idle rooms are removed after
+Hosts delete their own rooms from Room settings, and idle rooms are removed after
 MESHROOMS_ROOM_IDLE_DAYS, so retiring by hand is for abuse or a host who can't.
 Confirm the exact UUID with `rooms list` and back up admission first. Never retire
 rooms by title or age in bulk, and don't remove other rooms to make a test pass.

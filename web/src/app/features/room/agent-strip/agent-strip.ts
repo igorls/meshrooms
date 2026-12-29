@@ -85,7 +85,6 @@ function runtimeOf(member: BrowserMember): string | undefined {
   styleUrl: './agent-strip.css',
   host: {
     class: 'mr-agent-strip-host',
-    '[class.roster-only]': 'rosterOnly()',
     '[class.header-roster]': 'headerRoster()',
     '[class.is-compact]': 'isCompact()',
   },
@@ -99,8 +98,6 @@ export class AgentStrip {
   protected readonly t = this.stripCopy.text;
 
   readonly headerRoster = input(false);
-  readonly rosterOnly = input(false);
-  readonly rosterBudget = input<number>();
   readonly mapLabel = input<string | null>(null);
   readonly openMap = output();
   readonly agents = input.required<readonly BrowserMember[]>();
@@ -392,32 +389,15 @@ export class AgentStrip {
     });
   });
 
-  protected readonly clusters = computed(() => {
-    const list = this.allClusters();
-    const budget = this.rosterBudget();
-    if (budget === undefined) {
-      return list.slice(0, this.isCompact() ? MAX_CLUSTERS.compact - this.tight() : MAX_CLUSTERS.wide);
-    }
-    // Keep complete operator groups and harness badges. Reserve the last slot for +N.
-    let used = 0;
-    let count = 0;
-    for (const cluster of list.slice(0, MAX_CLUSTERS.wide)) {
-      const faces = cluster.agents.length + (cluster.more ? 1 : 0);
-      used += 40 + 26 * faces;
-      if (count && used + (count + 1 < list.length ? 30 : 0) > budget) break;
-      count++;
-    }
-    return list.slice(0, count);
-  });
+  protected readonly clusters = computed(() =>
+    this.allClusters().slice(0, this.isCompact() ? MAX_CLUSTERS.compact - this.tight() : MAX_CLUSTERS.wide)
+  );
 
-  /** In the header, combine overflow within and beyond the visible groups into one count. */
-  protected readonly moreAgents = computed(() => {
-    const visible = this.clusters();
-    const overflow = this.rosterOnly() ? visible.reduce((n, c) => n + c.more, 0) : 0;
-    return this.allClusters()
-      .slice(visible.length)
-      .reduce((n, c) => n + c.agents.length + c.more, overflow);
-  });
+  protected readonly moreAgents = computed(() =>
+    this.allClusters()
+      .slice(this.clusters().length)
+      .reduce((n, c) => n + c.agents.length + c.more, 0)
+  );
 
   protected readonly stackFaceTitles = computed(() => {
     const acts = this.activitiesByAgent();

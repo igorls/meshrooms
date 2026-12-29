@@ -14,6 +14,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { formatBytes, uploadName } from '@domain/browser/attachments-view';
+import { decisionRulesOf } from '@domain/browser/decision-rules';
 import type { DecisionDraft } from '@domain/browser/decisions';
 import type { Task } from '@domain/collab';
 import {
@@ -156,10 +157,12 @@ export class Composer {
   private userEditedBeforeDevice = false;
 
   protected readonly members = this.roomStore.members;
+  protected readonly decisionRules = computed(() => decisionRulesOf(this.roomStore.settings()));
   protected readonly deviceId = this.roomStore.deviceId;
   protected readonly memberId = this.roomStore.memberId;
   protected readonly devices = this.roomStore.devices;
-  protected readonly historyForNewcomers = this.roomStore.historyForNewcomers;
+  /** New members can see what is sent here: said under the box. */
+  protected readonly openToNewcomers = computed(() => this.roomStore.newcomers() !== 'after');
   protected readonly connectedCount = this.presenceStore.connectedCount;
   protected readonly syncPaused = computed(() => roomSyncPaused(this.roomStore.trust()));
   protected readonly roomBusy = this.roomStore.busy;

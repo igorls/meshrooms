@@ -27,7 +27,7 @@ test.describe('M4 local daemon page performance budget (<= 1.0% visible, <= 0.3%
       await page.waitForURL(u => !u.hash && u.pathname === '/rooms');
       await home.createRoom('LocalHost', 'Local Perf Room');
       await expect(room.title()).toHaveText('Local Perf Room');
-      await room.openDetails();
+      await room.openMembers();
       await expect(page.locator('mr-local-agents')).toBeVisible();
 
       await page.waitForTimeout(3_000);

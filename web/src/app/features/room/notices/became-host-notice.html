@@ -1,0 +1,18 @@
+<p class="sr-only" role="status">{{ liveText() }}</p>
+
+@if (shown()) {
+  <section class="mr-became-host" [attr.aria-labelledby]="headingId">
+    <div class="mr-became-host__copy">
+      <h2 class="mr-became-host__title" [id]="headingId">{{ text().notices.becameHostTitle }}</h2>
+      <p class="mr-became-host__body mr-muted" dir="auto">{{ body() }}</p>
+    </div>
+    <div class="mr-became-host__actions">
+      <button mrButton variant="secondary" size="compact" type="button" (click)="seeRules()">
+        {{ text().notices.becameHostRules }}
+      </button>
+      <button mrButton variant="text" size="compact" type="button" (click)="dismiss()">
+        {{ text().notices.becameHostDone }}
+      </button>
+    </div>
+  </section>
+}

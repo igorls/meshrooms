@@ -20,9 +20,10 @@ import { HOST_LINK_MS } from './host-link';
 import { typedHostFingerprint, typedMatchesPin } from './host-fingerprint';
 import { rosterKnown, rosterUsable } from './roster-crypto';
 import { read } from './storage';
-import { isEligibleHostPublisher, isRosterClaim, judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, trimRosterHistoryPreservingHandoffs, type LocalRemoval, type RosterClaim } from './roster-trust';
+import { canDeviceAdminRoster, isEligibleHostPublisher, isEligibleRosterPublisher, isRosterClaim, judgeClaim, MAX_LOCAL_REMOVALS, MAX_LOCAL_ROSTER_HISTORY, newlyRemoved, ROSTER_CATCH_UP_RETRY_MS, ROSTER_UNPROVEN_CATCH_UP_MS, rosterHostMember, trimRosterHistoryPreservingHandoffs, type LocalRemoval, type RosterClaim } from './roster-trust';
 import { newJoinKey } from './join-proof';
 import { deviceHasWorkspace, shareDone } from './roster-workspace';
+import { isNewcomerMode, newcomerMode, newlyShared } from './roster-newcomers';
 import { answerFields } from './answer-fields';
 import { domainError } from './errors';
 import type { RoomStatus, TakeNewHostResult } from './protocol';
@@ -342,31 +343,46 @@ async function rejudgeClaims(p: BrowserPeers, roster: SignedRoster): Promise<boo
  */
 export async function noteRemoval(p: BrowserPeers, payload: Record<string, unknown>): Promise<void> {
   const roster = p['rosterAnchor'];
-  if (p['stopped'] || (roster && !isEligibleHostPublisher(roster.body, p['deviceId']))) return;
+  if (p['stopped'] || (roster && !isEligibleRosterPublisher(roster.body, p['deviceId']))) return;
+  const isHostPublisher = !roster || isEligibleHostPublisher(roster.body, p['deviceId']);
+  const protectedMembers = !isHostPublisher && roster
+    ? new Set<string>([...(rosterHostMember(roster.body) ? [rosterHostMember(roster.body)!] : []), ...(roster.body.admins ?? [])])
+    : undefined;
   if (!roster && p['rosterHistoryUnreadable'] && payload.memberId !== undefined) {
     throw domainError('roster-history-unreadable', "This device can't read the room's device list it keeps, so it removes no member as a whole until it can. Nothing was removed.");
   }
   // Never written over a record that could not be read (removalsUnreadable): read again, and refused if it still cannot.
   if (p['removalsUnreadable']) await p['loadLocalRemovals']();
   if (p['removalsUnreadable']) throw domainError('removals-unreadable', 'The removals this device recorded for the room cannot be read, so it records no other removal over them. Nothing was removed.');
-  // Resolved once, now, from what this host verified (its roster, the devices it keeps waiting for a capability included
+  // Resolved once, now, from what this host/admin verified (its roster, the devices it keeps waiting for a capability included
   // (RosterBody.waiting), and the certificates it accepted against it), with members and operators as those list them:
   // never from the room service's status, which could name an honest device under the removed member or leave one of
   // the member's devices out.
   const listed = [...p['trust'].entries, ...(roster ? rosterKnown(roster.body) : [])];
   const ids = new Set<string>();
-  if (typeof payload.deviceId === 'string') ids.add(payload.deviceId);
+  if (typeof payload.deviceId === 'string') {
+    const devEntry = listed.find(d => d.id === payload.deviceId);
+    if (!protectedMembers || !devEntry || !protectedMembers.has(devEntry.memberId)) {
+      ids.add(payload.deviceId);
+    }
+  }
   // A member removed whole: also no certificate brings in a device for it, or by one of its devices (TrustedDevices).
-  const member = typeof payload.memberId === 'string' && payload.memberId.length > 0 && payload.memberId.length <= 128 ? payload.memberId : undefined;
+  const rawMember = typeof payload.memberId === 'string' && payload.memberId.length > 0 && payload.memberId.length <= 128 ? payload.memberId : undefined;
+  const member = rawMember && (!protectedMembers || !protectedMembers.has(rawMember)) ? rawMember : undefined;
   if (member) {
     const memberId = member;
     const agents = new Set(listed.filter(d => d.operatorId === memberId).map(d => d.memberId));
-    for (const d of listed) if (d.memberId === memberId || agents.has(d.memberId)) ids.add(d.id);
-    // And the devices this host admitted for the member, or for an agent it operates, that no roster lists yet (the
+    for (const d of listed) {
+      if ((d.memberId === memberId || agents.has(d.memberId)) && (!protectedMembers || !protectedMembers.has(d.memberId))) {
+        ids.add(d.id);
+      }
+    }
+    // And the devices this host/admin admitted for the member, or for an agent it operates, that no roster lists yet (the
     // service may hold one back until after the removal), as a bridge does from its own admissions.
     for (const v of p['vouches']) {
       const m = v.member;
-      if (v.device && m?.memberId !== undefined && (m.memberId === memberId || agents.has(m.memberId) || (m.role === 'agent' && m.operatorId === memberId))) ids.add(v.device.id);
+      if (v.device && m?.memberId !== undefined && (!protectedMembers || !protectedMembers.has(m.memberId))
+        && (m.memberId === memberId || agents.has(m.memberId) || (m.role === 'agent' && m.operatorId === memberId))) ids.add(v.device.id);
     }
   }
   ids.delete(p['deviceId']);
@@ -399,9 +415,9 @@ export async function noteRemoval(p: BrowserPeers, payload: Record<string, unkno
 /** Whether this device admitted the removed device again after it asked for its removal. */
 const readmitted = (p: BrowserPeers, r: LocalRemoval) => p['vouches'].some(v => v.decided && v.device?.id === r.id && v.at > r.at);
 
-/** Says which devices this device, as host (or failover-eligible host device), asked to remove the room service still lists: its rosters leave them out regardless. */
+/** Says which devices this device, as host, failover-eligible host, or admin, asked to remove the room service still lists: its rosters leave them out regardless. */
 export function ignoredRemovals(p: BrowserPeers, status: RoomStatus): void {
-  if (!p['rosterAnchor'] || !isEligibleHostPublisher(p['rosterAnchor'].body, p['deviceId'])) return;
+  if (!p['rosterAnchor'] || !isEligibleRosterPublisher(p['rosterAnchor'].body, p['deviceId'])) return;
   for (const r of p['localRemovals']) {
     if (status.devices?.some(d => d.id === r.id) && !readmitted(p, r)) p['trustNotice'](`removal-ignored:${r.id}`, ROSTER_NOTICES.removalIgnored(r.id));
   }
@@ -508,11 +524,19 @@ export async function adoptRoster(
   }
   await p['refreshTrust'](p['status'] ?? status);
   if (held && !p['rosterHeld']()) { p['notify'](); p['flush'](); }
+  if (anchor) exchangeEarlier(p, anchor, adopted);
   // Workspace frames buffered before the engine attached, kept while they waited, go to it by this roster's rules.
   p['drainBufferedVfsFrames']();
   if (p['vfsEngine'] && p['vfsManageEpochs']) {
     p['scheduleVfsEpochAndGrants']();
-  } else if (hasNewRevocation && !p['vfsEngine'] && p['onVfsRosterHint'] && adopted.body.host === p['deviceId']) {
+  } else if (
+    hasNewRevocation
+    && !p['vfsEngine']
+    && p['onVfsRosterHint']
+    && (adopted.body.host === p['deviceId']
+      || (canDeviceAdminRoster(adopted.body, p['deviceId']) !== undefined
+        && (adopted.body.by === p['deviceId'] || !(p['status'] ?? status)?.hostOnline)))
+  ) {
     try { p['onVfsRosterHint'](adopted); } catch { /* Hint listener must never break roster verification. */ }
   }
   // The room's documents and canvas were just shared with this device (or its first roster verified it has them): what
@@ -520,6 +544,25 @@ export async function adoptRoster(
   if (p['onWorkspaceShared'] && deviceHasWorkspace(adopted, p['deviceId']) && !(anchor && deviceHasWorkspace(anchor, p['deviceId']))) {
     try { p['onWorkspaceShared'](); } catch { /* Hint listener must never break roster verification. */ }
   }
+}
+
+/**
+ * `adopted` adds members the host let in with the room's earlier history, which `before` did not (roster-newcomers.ts). This
+ * device asks everyone it reaches again when its own member is among them, from the start of what each holds, and hands
+ * the others' devices what it holds: whichever side takes the roster last starts the exchange. Devices that connect
+ * later exchange it as they always do.
+ */
+function exchangeEarlier(p: BrowserPeers, before: SignedRoster, adopted: SignedRoster): void {
+  const given = newlyShared(before, adopted);
+  if (!given.size || p['rosterHeld']()) return;
+  const others = adopted.body.devices.filter(d => d.id !== p['deviceId']);
+  if (given.has(adopted.body.devices.find(d => d.id === p['deviceId'])?.memberId ?? '')) {
+    p['historyCursors'].clear();
+    for (const d of others) if (p['peers'].has(d.id) || p['status']?.devices?.some(s => s.id === d.id && s.session)) p['requestSync'](d.id);
+    try { p['onPushedStatus']?.(); } catch { /* A listener must never break roster handling. */ }
+    return;
+  }
+  for (const d of others) if (given.has(d.memberId)) p['offerEarlier'](d.id);
 }
 
 function mergeRosterHistory(
@@ -590,7 +633,10 @@ export async function verifyIncomingRoster(p: BrowserPeers, status: RoomStatus, 
     roomId: p['roomId'], incoming, anchor, highest: p['highestRosterVersion'], pinnedHost: p['pinnedHost'],
     lost: p['rosterLost'], floorLost: p['rosterFloorLost'], entryChecks: p['rosterEntryChecks'],
     tried: p['rosterCatchUp'], mark: attempt => { p['rosterCatchUp'] = attempt; }, retryMs: ROSTER_CATCH_UP_RETRY_MS,
-    fetch: async since => answerFields('roster-chain', { since }, await p['api'].command('roster-chain', p['roomId'], { since })),
+    fetch: async (since, opts) => {
+      const payload = opts?.fromHost ? { since, fromHost: true } : { since };
+      return answerFields('roster-chain', payload, await p['api'].command('roster-chain', p['roomId'], payload));
+    },
     selfId: p['deviceId'], delegations: status.delegations, now: p['now'](), everMarked: p['everMarked'],
     ...(p['freshPin'] ? { reanchor: { pin: p['freshPin'] } } : {}),
   });
@@ -848,13 +894,13 @@ export async function carryAsked(p: BrowserPeers, roster: SignedRoster): Promise
   const history = p['historyWanted'], shares = p['workspaceShares'];
   if (!history && !shares) return;
   const version = roster.body.version;
-  if (roster.body.host !== p['deviceId']) {
+  if (!isEligibleRosterPublisher(roster.body, p['deviceId'])) {
     p['historyWanted'] = undefined;
     p['workspaceShares'] = undefined;
     p['askDropped'] = true;
   } else {
     if (history && version > history.version) {
-      p['historyWanted'] = (roster.body.historyForNewcomers === true) === history.on ? undefined : { on: history.on, version };
+      p['historyWanted'] = newcomerMode(roster) === history.mode ? undefined : { mode: history.mode, version };
     }
     if (shares && version > shares.version) {
       // A member that has the workspace now, or has left the room, is done with; one not listed yet waits for its admission.
@@ -875,10 +921,13 @@ export async function saveAsked(p: BrowserPeers): Promise<void> {
 
 /** Reads what the host asked for before a reload (saveAsked) and carries it against the roster this device holds. */
 export async function loadAsked(p: BrowserPeers): Promise<void> {
-  const saved = await read<unknown>(askedKey(p)).catch(() => undefined) as { history?: { on?: unknown; version?: unknown }; shares?: { ids?: unknown; version?: unknown }; dropped?: unknown } | undefined;
+  p['earlierFetched'] = await read<number>(p['earlierKey'], (v): v is number => typeof v === 'number').catch(() => undefined);
+  const saved = await read<unknown>(askedKey(p)).catch(() => undefined) as { history?: { mode?: unknown; on?: unknown; version?: unknown }; shares?: { ids?: unknown; version?: unknown }; dropped?: unknown } | undefined;
   if (!saved || typeof saved !== 'object') return;
   const stamp = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-  if (typeof saved.history?.on === 'boolean' && stamp(saved.history.version)) p['historyWanted'] = { on: saved.history.on, version: saved.history.version as number };
+  // A release from before the three choices kept an `on` alone.
+  const mode = isNewcomerMode(saved.history?.mode) ? saved.history.mode : typeof saved.history?.on === 'boolean' ? (saved.history.on ? 'since' : 'after') : undefined;
+  if (mode && stamp(saved.history!.version)) p['historyWanted'] = { mode, version: saved.history!.version as number };
   if (Array.isArray(saved.shares?.ids) && stamp(saved.shares.version)) {
     const ids = saved.shares.ids.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128).slice(0, MAX_ASKED_SHARES);
     if (ids.length) p['workspaceShares'] = { ids: new Set(ids), version: saved.shares.version as number };

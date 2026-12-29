@@ -25,6 +25,12 @@
   border-block-end: 1px solid var(--color-border);
 }
 
+:host(.has-nav) .mr-side-panel__header {
+  min-block-size: 58px;
+  padding-block: var(--space-3);
+  padding-inline-end: var(--space-5);
+}
+
 .mr-side-panel__title-slot {
   flex: 1 1 auto;
   min-inline-size: 0;
@@ -83,6 +89,7 @@
    own name stays for assistive technology only, and its close button is not drawn. What a panel adds to its header
    (its actions) keeps its row. */
 :host-context(.mr-room-workspace.is-phone) .mr-side-panel__header {
+  min-block-size: 0;
   padding-block: 0;
   border-block-end: 0;
 }

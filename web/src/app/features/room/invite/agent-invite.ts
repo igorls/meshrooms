@@ -93,8 +93,10 @@ export class AgentInvite {
    * link counts as used once the room reports a handoff for it that it hadn't before.
    */
   readonly replace = input<ReplaceAgentTarget | undefined>(undefined);
-  /** History for newcomers is off and this is the host: it ticks whether the agent gets the room's documents and canvas. */
+  /** This is the host: it ticks whether the agent gets the room's documents and canvas, where not everyone does. */
   readonly offerShare = input<boolean>(false);
+  /** Likewise the room's earlier messages, tasks and decisions. */
+  readonly offerHistory = input<boolean>(false);
 
   readonly openLocalAgents = output();
   readonly done = output();
@@ -109,6 +111,8 @@ export class AgentInvite {
   protected readonly agentName = signal('');
   /** Unticked by default: the agent gets the room's documents and canvas only if the host ticks it. */
   protected readonly shareWorkspace = signal(false);
+  /** Unticked whatever the room's setting: a long history costs tokens and goes to the agent's AI provider. */
+  protected readonly shareHistory = signal(false);
   protected readonly creating = signal(false);
   protected readonly errorMessage = signal<string | null>(null);
   protected readonly link = signal<AgentInviteLink | null>(null);
@@ -405,7 +409,11 @@ export class AgentInvite {
         'agent-invite',
         replace
           ? { replaceMemberId: replace.memberId }
-          : { name: chosenName, ...(this.offerShare() && this.shareWorkspace() ? { shareWorkspace: true } : {}) }
+          : {
+              name: chosenName,
+              ...(this.offerShare() && this.shareWorkspace() ? { shareWorkspace: true } : {}),
+              ...(this.offerHistory() && this.shareHistory() ? { shareHistory: true } : {}),
+            }
       )) as unknown as { readonly token?: string; readonly joinKey?: string };
       const token = answer.token;
       // No link is shown without its secret: when no key came back (this device's engine was not there to make one),

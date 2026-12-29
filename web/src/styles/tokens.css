@@ -47,6 +47,9 @@
   --color-rail-text: #f2f6f9;
   --color-rail-secondary: #c4d1de;
 
+  /* The dark a picture is looked at in: the rail's navy, nearly black, in every theme. */
+  --color-viewer: #0a1017;
+
   /* Tooltip: darker than the rail in light, a muted slate lifted off the page in dark, so its edge shows on both. */
   --color-tooltip: #0e1721;
   --color-tooltip-text: #f2f6f9;
@@ -227,7 +230,6 @@
   --dialog-form: min(480px, calc(100vw - 32px));
   --dialog-invite: min(624px, calc(100vw - 32px));
   --dialog-mesh: min(780px, calc(100vw - 32px));
-  --dialog-viewer: min(960px, calc(100vw - 32px));
 
   /* Density & targets */
   --target-min: 24px;

@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
   afterNextRender,
   computed,
   effect,
@@ -11,6 +12,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import {
   issueFromTitle,
@@ -31,6 +33,7 @@ import {
 import { LayoutState } from '../../../platform/layout-state';
 import { WIDE_BOARD_PX } from '../../../platform/breakpoints';
 import { PrefsStore } from '../../../state/prefs/prefs-store';
+import { SidePanelStore } from '../../../state/prefs/side-panel-store';
 import { BoardStore } from '../../../state/room/board-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TopicStore } from '../../../state/room/topic-store';
@@ -44,10 +47,13 @@ import {
 import { Select } from '../../../ui/select/select';
 import type { SelectOption } from '../../../ui/select/select.model';
 import { PaneCopy } from '../side-pane/shared/shared';
+import { WorkNav } from '../side-pane/work-nav';
 import { topicLabel } from '../topics/topics';
 import { TaskCard, type TaskTopicEvent, type TaskUpdateEvent } from './task-card';
 
 const DONE_PREVIEW = 10;
+/** Cards a stage shows in the panel before the rest wait behind Show more; wide columns scroll on their own instead. */
+const STAGE_PREVIEW = 5;
 const SEGMENTED_AGENT_LIMIT = 6;
 
 interface ColumnView {
@@ -58,12 +64,15 @@ interface ColumnView {
   readonly items: readonly Task[];
   readonly folded: boolean;
   readonly canExpandAll: boolean;
+  /** How many cards wait behind Show more, or were let out by it; 0 when all of them fit. */
+  readonly more: number;
+  readonly expanded: boolean;
   readonly emptyText: string;
 }
 
 @Component({
   selector: 'mr-task-board',
-  imports: [Button, Icon, Notice, SegmentedToggle, Select, TaskCard],
+  imports: [Button, Icon, Notice, SegmentedToggle, Select, TaskCard, WorkNav],
   templateUrl: './task-board.html',
   styleUrl: './task-board.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -71,6 +80,7 @@ interface ColumnView {
     class: 'mr-task-board',
     '[class.is-wide]': 'isWide()',
     '[hidden]': '!open()',
+    '(keydown.escape)': 'onEscape($event)',
   },
 })
 export class TaskBoard {
@@ -79,6 +89,8 @@ export class TaskBoard {
   private readonly paneCopy = inject(PaneCopy);
   /** The phone layout: whose tasks to show is one scrolling row there, not a block of wrapped rows. */
   protected readonly phone = inject(LayoutState).viewportCompact;
+  private readonly sidePanel = inject(SidePanelStore);
+  private readonly titleEl = viewChild<ElementRef<HTMLHeadingElement>>('titleEl');
   private readonly prefs = inject(PrefsStore, { optional: true });
   private readonly boardStore = inject(BoardStore, { optional: true });
   private readonly roomStore = inject(RoomStore, { optional: true });
@@ -113,6 +125,7 @@ export class TaskBoard {
   protected readonly filter = signal<TaskFilter>('all');
   protected readonly doneOpen = signal(this.prefs?.boardDone() ?? false);
   protected readonly allDone = signal(false);
+  private readonly expandedStages = signal<ReadonlySet<TaskStatus>>(new Set());
   protected readonly isWide = signal(false);
 
   protected readonly effectiveTasks = computed<readonly Task[]>(
@@ -192,7 +205,7 @@ export class TaskBoard {
   protected readonly assigneeOptions = computed<readonly SelectOption[]>(() => {
     const b = this.t().board;
     const w = this.t().thisWork;
-    const rm = this.t().roomDetails.members;
+    const rm = this.t().roomSettings.members;
     const viewer = this.effectiveViewerId();
     return [
       { value: '', label: w.unassigned },
@@ -306,6 +319,7 @@ export class TaskBoard {
     const wide = this.isWide();
     const doneExpanded = this.doneOpen();
     const showAll = this.allDone();
+    const expandedStages = this.expandedStages();
 
     const emptyMap: Record<TaskStatus, string> = {
       todo: b.emptyTodo,
@@ -318,7 +332,11 @@ export class TaskBoard {
       const items = groups[status];
       const isDone = status === 'done';
       const folded = isDone && !wide && !doneExpanded;
-      const shown = isDone && !showAll ? items.slice(0, DONE_PREVIEW) : items;
+      const expanded = expandedStages.has(status);
+      const more = isDone || wide ? 0 : Math.max(0, items.length - STAGE_PREVIEW);
+      const shown = isDone
+        ? (showAll ? items : items.slice(0, DONE_PREVIEW))
+        : more > 0 && !expanded ? items.slice(0, STAGE_PREVIEW) : items;
       return {
         status,
         headingId: `board-${status}`,
@@ -327,6 +345,8 @@ export class TaskBoard {
         items: shown,
         folded,
         canExpandAll: isDone && items.length > DONE_PREVIEW,
+        more,
+        expanded,
         emptyText: filtered ? b.emptyFiltered : emptyMap[status],
       };
     });
@@ -338,6 +358,13 @@ export class TaskBoard {
       untracked(() => {
         if (this.movedHere().size > 0) this.movedHere.set(new Set());
       });
+    });
+
+    // Opened by the person, the board starts on its name, as the other sections do; not when it opened with the room.
+    const injector = inject(Injector);
+    effect(() => {
+      if (!this.open() || untracked(() => this.sidePanel.panel().restored)) return;
+      afterNextRender(() => { this.titleEl()?.nativeElement.focus({ preventScroll: true }); }, { injector });
     });
 
     afterNextRender(() => {
@@ -368,7 +395,11 @@ export class TaskBoard {
       if (shownFilter !== active) {
         this.filter.set('all');
       }
-      if (task.status !== 'done') return;
+      if (task.status !== 'done') {
+        const stage = groupTasks([...tasks], shownFilter, viewer)[task.status];
+        if (stage.findIndex(t => t.id === task.id) >= STAGE_PREVIEW) this.setStageExpanded(task.status, true);
+        return;
+      }
       this.doneOpen.set(true);
       const doneList = groupTasks([...tasks], shownFilter, viewer).done;
       if (!doneList.slice(0, DONE_PREVIEW).some(t => t.id === task.id)) {
@@ -393,10 +424,24 @@ export class TaskBoard {
     this.filter.set(next as TaskFilter);
   }
 
+  protected setStageExpanded(status: TaskStatus, expanded: boolean): void {
+    const next = new Set(this.expandedStages());
+    if (expanded) next.add(status);
+    else next.delete(status);
+    this.expandedStages.set(next);
+  }
+
   protected toggleDoneFold(): void {
     const next = !this.doneOpen();
     this.doneOpen.set(next);
     this.prefs?.setBoardDone(next);
+  }
+
+  /** Escape closes the board like every other part of the Work panel; an open list inside it takes the key first. */
+  protected onEscape(event: Event): void {
+    if (event.target instanceof Element && event.target.closest('[aria-expanded="true"][aria-haspopup]')) return;
+    event.stopPropagation();
+    this.closed.emit();
   }
 
   protected async submitNewTask(event: Event): Promise<void> {
@@ -423,6 +468,8 @@ export class TaskBoard {
       }
       this.titleDraft.set('');
       this.assigneeDraft.set('');
+      // A new task goes last, which a cut list would leave out: the person sees what they just added.
+      if ((this.columns().find(col => col.status === 'todo')?.total ?? 0) >= STAGE_PREVIEW) this.setStageExpanded('todo', true);
     } catch (err) {
       this.boardError.set(this.paneCopy.errorMessage(err));
     } finally {

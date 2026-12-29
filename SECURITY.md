@@ -89,6 +89,35 @@ frozen during the beta and must stay bound to loopback if built from source.
   before roster heads). Left out is only a room that never had a roster and whose creating
   device has no mark (it was created before this release): it never gets a roster, and keeps
   the earlier trust model.
+- **Room admins (`RosterBody.admins`, `RosterBody.by`, Option 1 `1 host + N admins`):** The
+  host can promote up to `MAX_ROOM_ADMINS` (16) active non-delegated human members to room
+  admins via an atomic, CAS-first `set-admins` command (`{ adminIds, roster, expectedPrevVersion }`)
+  that binds the coordinator's `room.admins` to the host-signed `RosterBody.admins` in a
+  single SQLite transaction (refusing bare `set-admins` with `426` on rostered rooms, and
+  omitting `admins` when empty so rooms without admins remain byte-identical to v2).
+  Clients verify `adminIds` strictly from the verified roster's `body.admins`, never from
+  the coordinator's `status.adminIds`. Only the host can change `body.admins`, transfer
+  `body.host` (`tv: 1`), close the room, or remove/modify any device or ADK belonging to the
+  host member or any admin member; transferring host to an admin or removing an admin
+  automatically strips them from `admins`. When every active non-removed device in the room
+  advertises `roomAdmins: true` (capability-gated so legacy v2 peers never receive an
+  incompatible admin-signed roster), a non-delegated, capable human device of a roster-listed
+  admin can co-publish monotonic `v+1` rosters stamped with `body.by = adminDeviceId` (keeping
+  `body.host` and `body.admins` unchanged, preserving every host/admin device and ADK
+  byte-identically, excluding agents and delegated devices) to admit newcomers, confirm
+  devices, remove regular non-host/non-admin members/agents/devices, update newcomer history,
+  and share the workspace even while the host is completely offline. Admin co-publishers also
+  rotate VFS document epochs (`epoch >= 2`) on revocations while the host is offline (with
+  Epoch 1 bootstrap remaining strictly host-only, `pinnedHost` staying pinned to `body.host`,
+  and prior-admin tenures tracked separately from host tenures in `verifiedPriorHosts`).
+  Newcomers joining while the host is offline anchor via `roster-chain { since: 0, fromHost: true }`,
+  verifying the latest host-signed base roster against the host pin before walking every
+  admin-signed step consecutively; local history compaction pins that latest host-signed
+  base across restarts (`trimRosterHistoryPreservingHandoffs` + `resumeRosterAnchor`).
+  Both host and admin publishers serialize through CAS-first `roster-pending-cas` delivery
+  (`409 stale-roster` catch-up and rebase, zero local adoption prior to server confirmation,
+  and a short online-host debounce for passive changes when `prev.host` is visibly online) so
+  concurrent publishes converge without local forks or self-equivocation.
 - **Removals the service ignores:** When the host asks to remove a member or a device, its
   device resolves the request at once to device ids, from what the host itself has verified
   (the roster's entries, by the member and operator the roster gives them, and certificates
@@ -562,8 +591,10 @@ frozen during the beta and must stay bound to loopback if built from source.
   `meshrooms://join` URL carrying the secret and pin, so on that path they pass through
   the operating system's link handling (and can show in the app's process arguments)
   rather than staying in one tab.
-- **Members-only history (`src/browser/history-sync.ts`):** With history for newcomers off, a message
-  is for the members of its moment, and peers hand older messages to a member only if it was one then.
+- **Members-only history (`src/browser/history-sync.ts`):** Unless the host has everything sent meanwhile
+  reach later members (`historyForNewcomers`, "history for newcomers" below), a message is for the
+  members of its moment, and peers hand older messages to a member only if it was one then, or if the
+  host let it in with the earlier history (next).
   In a room with a roster, that boundary follows times the host signs, not the room service's.
   - *Admission times.* Each roster entry carries an admission time (`admittedAt`) that the host's
     device gives the first time a roster lists the device; every later roster, a host transfer's
@@ -649,6 +680,31 @@ frozen during the beta and must stay bound to loopback if built from source.
     clock running behind cannot put a newcomer before anyone recorded; a reading that ran ahead keeps
     later admissions after it for good (they cost nothing under rule (1)), and the host logs a warning
     when its clock reads more than 30 days after the roster it follows and does not sign at or past 2200.
+- **Earlier history shared by the host (`src/browser/roster-newcomers.ts`):** The host can let a member in with
+  the room's earlier messages, tasks, decisions and reactions. The share is a flag on that member's join
+  record in the host-signed roster (`MemberJoin.history`), so only the roster host grants it: the room service, another member or the member itself cannot. Serving devices then treat
+  the member's devices as they treat their own member's, for messages and for room state.
+  - *It overrides the author's audience.* A message signed for the members of its moment reaches a member
+    the host shares with, messages sent before this existed included. The host is trusted with who is in
+    the room, and already was with the documents and canvas; authors are told in the privacy notes, and
+    everyone in the room is shown when and with whom it was shared, from the same signed record.
+  - *Settled at joining.* Only the roster that adds a member can carry its share. The host's device never
+    adds it to a member already recorded, and every device refuses a roster that does (`memberStepError`),
+    so neither a later change of mind nor a changed host client opens the past to someone let in without
+    it. For that the member has to leave and be admitted again.
+  - *The room's setting serves nobody.* "Everything, including earlier messages" (`newcomersSeeAll`) only
+    fills in the host's boxes when it admits a person. A person admitted without the share, by a device
+    that ignores the setting or with the box cleared, gets nothing earlier. It is never filled in for an
+    agent, whose reading goes to its AI provider.
+  - *Lifetime.* It is carried unchanged for as long as the membership lasts, by a host transfer too, and
+    ends with it: a member that comes back joins anew, and has it only if let in with it. It is never taken back, since a device
+    cannot be made to forget what it received.
+  - *Accepted.* Devices on older versions ignore the share and keep serving by join time, so an earlier
+    message arrives only from an up-to-date device that holds it. A host on an older version that signs
+    the next roster leaves the share out, which only stops more from being served. A serving device can
+    withhold, as with any history; the member is told that messages are missing or still to come, from
+    the gap in each author's own numbering.
+  - *Agents.* Earlier messages reach an agent marked as from before it joined, and never wake it.
 - **Room state (`src/browser/state-boundary.ts`):** History for newcomers is part of the host-signed roster
   (`historyForNewcomers`): only the roster host changes it, by signing a roster, and authors sign the
   `visibility` of every message and room state operation from the verified roster's value. The room

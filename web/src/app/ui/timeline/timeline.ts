@@ -20,6 +20,7 @@ import {
 import {
   defaultRangeExtractor,
   injectVirtualizer,
+  measureElement,
   type VirtualItem,
   type Virtualizer,
 } from '@tanstack/angular-virtual';
@@ -114,6 +115,9 @@ export class Timeline<Row = unknown> {
   private lastEmittedRange = '';
   private lastEmittedEnd: boolean | undefined;
   private lastObservedWidth = 0;
+  /** Where the reader was when last seen, for when the timeline is drawn again after a panel covered it. */
+  private lastSeen = { offset: 0, atEnd: true };
+  private covered = false;
   private lastTotalSize = -1;
   private measuring = false;
   private flushPending = false;
@@ -149,6 +153,13 @@ export class Timeline<Row = unknown> {
       scrollEndThreshold: SCROLL_END_THRESHOLD_PX,
       overscan: OVERSCAN_ROWS,
       useApplicationRefTick: false,
+      // While a panel covers the timeline (`display: none`) every row reports no height: they keep the one they had.
+      measureElement: (el, entry, instance) => {
+        const size = measureElement(el, entry, instance);
+        if (size > 0 || this.scroller().nativeElement.clientWidth > 0) return size;
+        const index = instance.indexFromElement(el);
+        return instance.measurementsCache.at(index)?.size ?? instance.options.estimateSize(index);
+      },
       onChange: (instance, sync) => {
         if (this.destroyed || this.measuring) return;
         const totalSize = instance.getTotalSize();
@@ -240,8 +251,9 @@ export class Timeline<Row = unknown> {
       // A tall final row can fill the viewport on both sides of the follow threshold.
       // Report crossing it even when the virtualizer keeps exactly the same row indexes.
       const checkEnd = (): void => {
-        if (this.destroyed || !scrollerEl.clientHeight) return;
+        if (this.destroyed || this.covered || !scrollerEl.clientHeight) return;
         const atEnd = this.isAtEnd();
+        this.lastSeen = { offset: scrollerEl.scrollTop, atEnd };
         if (this.lastEmittedEnd === atEnd) return;
         const range = this.v.range();
         if (range) this.reportRange(range, atEnd);
@@ -257,6 +269,12 @@ export class Timeline<Row = unknown> {
           const entry = entries.at(0);
           if (!entry) return;
           const nextWidth = Math.round(entry.contentRect.width);
+          if (nextWidth === 0) {
+            this.covered = true;
+            return;
+          }
+          const uncovered = this.covered;
+          this.covered = false;
           const nextBucket = widthBucketOf(nextWidth);
           // Taken before the rows are measured again: where they were is still what the reader sees.
           if (nextWidth !== this.lastObservedWidth && this.lastObservedWidth > 0) this.holdReaderRow(win);
@@ -273,6 +291,10 @@ export class Timeline<Row = unknown> {
             this.cdr.markForCheck();
           }
           this.applyWidthHold();
+          if (uncovered) {
+            if (this.lastSeen.atEnd) this.v.scrollToEnd({ behavior: 'auto' });
+            else this.v.scrollToOffset(this.lastSeen.offset, { behavior: 'auto' });
+          }
           checkEnd();
         });
         ro.observe(scrollerEl);

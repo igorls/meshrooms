@@ -49,6 +49,7 @@ import { TopicStore } from '../../../state/room/topic-store';
 import { TopicBadge } from '../topics/topics';
 import { reactionsOwed } from './reaction-owed';
 import { RoomAvatarUrls } from './room-avatar-urls';
+import { RoomImages } from '../room-images';
 import { ThreadPill } from './thread-pill';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
@@ -96,6 +97,7 @@ export class MessageRow {
   private readonly copy = inject(Copy);
   private readonly formatters = inject(Formatters);
   private readonly avatarUrls = inject(RoomAvatarUrls, { optional: true });
+  private readonly roomImages = inject(RoomImages, { optional: true });
   /** Absent outside a room page, as in tests. */
   protected readonly topics = inject(TopicStore, { optional: true });
   /** The row's topic, unless the conversation already shows only that topic. */
@@ -563,6 +565,12 @@ export class MessageRow {
 
   protected cancelRetract(): void {
     this.confirmingDelete.set(false);
+  }
+
+  protected onOpenImage(image: AttachmentView): void {
+    const { id, at, ownDevice } = this.row();
+    const author = ownDevice ? this.text().rows.youSubject : this.authorLabel();
+    this.roomImages?.openMessage({ id, at, author }, image.ref.id, this.attachmentItems());
   }
 
   protected onFetchAttachment(item: AttachmentView): void {

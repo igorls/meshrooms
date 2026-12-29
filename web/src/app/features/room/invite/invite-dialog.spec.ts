@@ -33,6 +33,8 @@ class InviteTriggerHost {
       initialTab?: 'person' | 'agent';
       replace?: { memberId: string; name: string };
       store?: RoomStore;
+      newcomers?: 'after' | 'since' | 'all';
+      newcomersSince?: number;
     } = {}
   ): Promise<void> {
     const ref = openInviteDialog(this.dialogs, {
@@ -41,7 +43,8 @@ class InviteTriggerHost {
       roomOrigin: 'https://example.test',
       shareUrl: 'https://example.test/r/room-1#key=abc',
       isLocal: options.isLocal ?? false,
-      historyForNewcomers: true,
+      newcomers: options.newcomers ?? 'since',
+      newcomersSince: options.newcomersSince,
       host: true,
       viewerMemberId: 'm-you',
       agentVersion: '1.2.3',
@@ -229,6 +232,46 @@ describe('mr-invite-dialog', () => {
     expect(fixture.componentInstance.lastResult).toEqual({ action: 'local-agents' });
   });
 
+  it('says what an invited person will see of earlier messages under each setting', async () => {
+    const fact = async (options: { newcomers: 'after' | 'since' | 'all'; newcomersSince?: number }) => {
+      const { fixture } = await setup();
+      void fixture.componentInstance.open(options);
+      await fixture.whenStable();
+      const text = document.querySelector('.mr-person-invite__facts')?.textContent ?? '';
+      document.querySelectorAll('mr-dialog-host').forEach(el => el.remove());
+      TestBed.resetTestingModule();
+      return text;
+    };
+    expect(await fact({ newcomers: 'after' })).toContain('only see messages sent after they join');
+    expect(await fact({ newcomers: 'all' })).toContain('can also see earlier messages, tasks and decisions when the host admits them');
+    expect(await fact({ newcomers: 'since', newcomersSince: Date.UTC(2026, 11, 28, 15, 7) })).toMatch(/sent since December 28, 2026, .+, but nothing from before/);
+    expect(await fact({ newcomers: 'since' })).toContain('since the host turned this on, but nothing from before');
+  });
+
+  it('offers the host to share earlier messages with an agent, unticked even when new members see everything', async () => {
+    const { fixture, commandSpy } = await setup();
+    const room = {
+      members: signal<readonly BrowserMember[]>([{ id: 'm-you', name: 'Ana', role: 'human' }]),
+      agentInvites: signal<readonly AgentInvite[]>([]),
+      handoffs: signal<readonly AgentHandoff[]>([]),
+      canOfferWorkspace: signal(true),
+      canOfferHistory: signal(true),
+    };
+    void fixture.componentInstance.open({ initialTab: 'agent', newcomers: 'all', store: room as unknown as RoomStore });
+    await fixture.whenStable();
+    const dialog = document.querySelector('dialog[mrDialog]') as HTMLDialogElement;
+    const tick = dialog.querySelector<HTMLInputElement>('[data-agent-share-history] input')!;
+    expect(tick.checked).toBe(false);
+    expect(dialog.querySelector('[data-agent-share-history]')?.textContent).toContain('AI provider');
+    const create = () => (dialog.querySelector('mr-agent-invite button[type="submit"]') as HTMLButtonElement).click();
+    tick.click();
+    await fixture.whenStable();
+    create();
+    await fixture.whenStable();
+    expect(commandSpy).toHaveBeenCalledWith('room-1', 'agent-invite', expect.objectContaining({ shareHistory: true }));
+    expect(commandSpy).not.toHaveBeenCalledWith('room-1', 'agent-invite', expect.objectContaining({ shareWorkspace: true }));
+  });
+
   it('Replace agent: makes a link for that agent only, follows it to the handoff, and can cancel it', async () => {
     const { fixture, commandSpy } = await setup();
     const agent: BrowserMember = { id: 'a-deploy', name: 'Deploy Coordinator', role: 'agent', operatorId: 'm-you' };
@@ -238,8 +281,8 @@ describe('mr-invite-dialog', () => {
       handoffs: signal<readonly AgentHandoff[]>([
         { id: 'h-earlier', at: 1, memberId: 'a-deploy', by: 'm-you', from: ['d-0'], to: 'd-1' },
       ]),
-      historyForNewcomers: signal(true),
       canOfferWorkspace: signal(false),
+      canOfferHistory: signal(true),
     };
     const pending = fixture.componentInstance.open({
       replace: { memberId: agent.id, name: agent.name },
@@ -253,6 +296,8 @@ describe('mr-invite-dialog', () => {
     expect(dialog.querySelectorAll('[role="tab"]').length).toBe(0);
     expect(dialog.querySelector('mr-agent-invite input[type="text"]')).toBeNull();
     expect(dialog.textContent).toContain('keeps its place');
+    // It is the same member: what was shared with it stays, so nothing is offered to tick.
+    expect(dialog.querySelector('[data-agent-share-history]')).toBeNull();
 
     (dialog.querySelector('mr-agent-invite button[type="submit"]') as HTMLButtonElement).click();
     await vi.advanceTimersByTimeAsync(100);

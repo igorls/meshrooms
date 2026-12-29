@@ -78,7 +78,7 @@ test.describe('M1 deploy-skew & fallback routes @F12', () => {
   });
 
   for (const [idx, surface] of [
-    { name: 'pane (Room details)', trigger: 'details' },
+    { name: 'Room settings', trigger: 'settings' },
     { name: 'board (Tasks)', trigger: 'tasks' },
     { name: 'decisions', trigger: 'decisions' },
     { name: 'invite', trigger: 'invite' },
@@ -132,7 +132,7 @@ test.describe('M1 deploy-skew & fallback routes @F12', () => {
           if (await admit.isVisible().catch(() => false)) {
             await admit.click();
           }
-          await expect(page.locator('mr-agent-strip button.mr-agent-strip__roster')).toBeVisible({ timeout: 15_000 });
+          await expect(room.agentHere()).toBeVisible({ timeout: 15_000 });
           await page.locator('dialog[mrDialog] button.mr-btn--close').click().catch(() => undefined);
         }
 
@@ -140,8 +140,9 @@ test.describe('M1 deploy-skew & fallback routes @F12', () => {
           await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' });
         });
 
-        if (surface.trigger === 'details') {
-          await room.openDetails();
+        if (surface.trigger === 'settings') {
+          // The dialog's code cannot arrive: only the press is made.
+          await room.titleButton().click();
         } else if (surface.trigger === 'tasks') {
           await room.openTasks();
         } else if (surface.trigger === 'decisions') {

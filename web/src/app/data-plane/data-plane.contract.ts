@@ -222,7 +222,7 @@ export function makeFakeRoomSource(options: { isLocal?: boolean } = {}): {
       : {}),
     start: () => Promise.resolve({ deviceId: 'dev-self', recent: recentList, name: 'Alex' }),
     health: () => Promise.resolve({ inviteRequired: false }),
-    room: () => Promise.resolve({ title: 'Design review', historyForNewcomers: false }),
+    room: () => Promise.resolve({ title: 'Design review' }),
     open: (_roomId, _deviceId, events) => {
       closed = false;
       activeEvents = events;

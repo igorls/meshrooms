@@ -22,7 +22,7 @@ import { guardNetworkInterfaces, interfacesUnavailable, withoutMdnsCandidates } 
 import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync, writeSync, type BigIntStats, type FSWatcher } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { RTCDataChannel, RTCPeerConnection } from 'werift';
-import { ROOM_CLOSED, browserProtocol, DEFAULT_ROOM_SETTINGS, keyRotationDue, signerOf, type AgentRuntimeProfile, type BrowserDevice, type BrowserMember, type Command, type MessageVisibility, type RoomStatus, type WakeFrom, PROTOCOL_HEADER, PROTOCOL_VERSION, type JoinRequest } from '../src/browser/protocol';
+import { ROOM_CLOSED, browserProtocol, DEFAULT_ROOM_SETTINGS, keyRotationDue, roomSyncPaused, signerOf, type AgentRuntimeProfile, type BrowserDevice, type BrowserMember, type Command, type HostHandover, type MessageVisibility, type NewcomerMode, type RoomStatus, type WakeFrom, PROTOCOL_HEADER, PROTOCOL_VERSION, type JoinRequest } from '../src/browser/protocol';
 import { serviceErrorCode } from '../src/browser/errors';
 import { LOCAL_API_CODES } from './local-api-codes';
 import { runnerHistory } from './runner-history';
@@ -35,7 +35,8 @@ import {
 import { cleanName, defaultName, sniff } from '../src/attachments';
 import { messageCard, type MessageCard } from '../src/browser/card';
 import { CARD_NEEDS_TEXT, cardFallbackProblem, readCardFile, type CardDraft } from './agent-card';
-import { admissible, castVote, isDecisionId, isSteward, COMPACT_DECISIONS_AT, compactDecisions, decisionChunks, decisionOpHash, decisionOpKey, decisionWakes, due, foldDecisions, MAX_DECISION_OPS, nextVoteRevision, openDecision, reviseDecision, selectDecisionOps, validDecisionBody, validVoteBody, voteOptionIds,
+import { DecisionCloser } from '../src/browser/decision-closer';
+import { admissible, castVote, isDecisionId, isSteward, COMPACT_DECISIONS_AT, compactDecisions, decisionChunks, decisionOpHash, decisionOpKey, decisionWakes, foldDecisions, MAX_DECISION_OPS, nextVoteRevision, openDecision, reviseDecision, selectDecisionOps, validDecisionBody, validVoteBody, voteOptionIds,
   type Decision, type DecisionBody, type DecisionMode, type DecisionPacket, type DecisionSync, type VoteBody } from '../src/browser/decisions';
 import { ACTIVITY_RESEND_MS, LISTEN_HEARTBEAT_MS, activityPacket, isActivityPacket, receiveActivity, validActivity, validActivityPacket, validNote, type Activity, type ActivityOn, type ActivityRecord } from '../src/browser/activity';
 import {
@@ -92,7 +93,7 @@ import {
 } from '../src/browser/operator-requests';
 import { historyChunks, mergeHistoryMessages, selectHistoryEntries } from '../src/browser/history-exchange';
 import {
-  buildHistoryHave, canonicalMessageKeys, entryDigest, HISTORY_ACCEPT_ENTRIES_BURST,
+  analyzeHistory, buildHistoryHave, canonicalMessageKeys, entryDigest, HISTORY_ACCEPT_ENTRIES_BURST,
   HISTORY_ACCEPT_ENTRIES_PER_MINUTE, HISTORY_ROUND_TIMEOUT_MS, HISTORY_SERVE_BURST, HISTORY_SERVE_PER_MINUTE,
   isHistoryHavePacket, isHistoryPacket, MAX_HISTORY_ROUND_TIMEOUTS, MAX_HISTORY_ROUNDS,
   maxSeqByDevice, maxSeqForDevice, mayServeMessage, memberJoinedAt, messageKey, nextAuthorSeq,
@@ -101,7 +102,7 @@ import {
 } from '../src/browser/history-sync';
 import { chooseByKey, mergeReactionOps, selectTaskOps, supersedes } from '../src/browser/op-choice';
 import { boundaryFrom, historyForNewcomers, lacksStart, landsOn, type HeldBack, receiveCuration, receiveDecisions, receiveTasks, receiveViewer, stateAudience, stateChunks } from '../src/browser/state-boundary';
-import { messageAudience, rosterServeRule } from '../src/browser/history-roster';
+import { messageAudience, rosterJoinedAt, rosterServeRule } from '../src/browser/history-roster';
 import {
   FILE_CHANNEL_LABEL, IncomingGate, MAX_DATA_PACKET_CHARS, PACE_LOW_WATER, PRIMARY_CHANNEL_LABEL, RESYNC_INTERVAL_MS, Resync, SYNC_REQUEST, SendQueue,
   answerMatchesOffer, dedupeSignals, evaluatePeerHealth, isLiveOpenPeer, isSyncRequest, isUnknownOuterPacketKind, nextPollBackoff, parseRetryAfter, sdpIceUfrag,
@@ -118,7 +119,7 @@ import {
   type QuotaKind,
 } from '../src/browser/quota';
 import {
-  DEVICE_CAPABILITY_LEVEL, MAX_ROSTER_MEMBERS, MAX_ROSTER_TIME, SEALED_STATE_MAX_BYTES, canonicalJson, decodeAgentKeySecret, decryptRelayEnvelope, encodeAgentKeySecret, encryptRelayEnvelope,
+  DEVICE_CAPABILITY_LEVEL, MAX_ROOM_ADMINS, MAX_ROSTER_MEMBERS, MAX_ROSTER_TIME, SEALED_STATE_MAX_BYTES, canonicalJson, decodeAgentKeySecret, decryptRelayEnvelope, encodeAgentKeySecret, encryptRelayEnvelope,
   exportRawPublicKey, generateEncKeyPair, hashRosterBody, importEncPrivateJwk, parseHostPin, sealAgentState, verifyRelayEnvelopeSig,
   alteredLinkParameter, removedMemberOf, signEncBinding, signRoster, stripHostPinFromFragment, unsealAgentState, verifyEncBinding,
   type AgentKeySecret, type DecryptedRelayEnvelope, type RelayEnvelope, type RelayLane, type RemovedRosterEntry,
@@ -127,20 +128,26 @@ import {
 import { isValidMemberAdkShape, rosterKnown, rosterUsable, signDelegatedEntry, signDeviceCapability, splitByCapability, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from '../src/browser/roster-crypto';
 import { DEFAULT_HEARTBEAT_INTERVAL_MS, RelayClient, type RelayClientOptions, type SendPacketOptions } from '../src/browser/relay-client';
 import {
-  canDeviceFailoverHost, hasOtherFailoverHost, HOST_FAILOVER_ONLINE_DEBOUNCE_MS, isEligibleHostPublisher, isStaleRosterError,
-  MAX_LOCAL_REMOVALS, NO_ROSTER_CLAIM, roomSupportsHostFailover, ROSTER_MAX_AHEAD_MS, UNPUBLISHED_NOTICE_AFTER, ROSTER_STALE_MS, ROSTER_UNPROVEN_CATCH_UP_MS, TrustedDevices, bindingHolds, compareToAnchor, isRosterClaim, judgeClaim, newlyRemoved, isMemberBinding, packetSender, rosterMemberView,
+  canDeviceAdminRoster, canDeviceFailoverHost, hasOtherFailoverHost, HOST_FAILOVER_ONLINE_DEBOUNCE_MS, isEligibleHostPublisher, isEligibleRosterPublisher, isRoomAdminMember, isSetAdminsCasCandidate, isStaleRosterError,
+  MAX_LOCAL_REMOVALS, NO_ROSTER_CLAIM, ROSTER_ADMIN_REFRESH_MS, roomSupportsAdmins, roomSupportsHostFailover, ROSTER_MAX_AHEAD_MS, UNPUBLISHED_NOTICE_AFTER, ROSTER_STALE_MS, ROSTER_UNPROVEN_CATCH_UP_MS, TrustedDevices, bindingHolds, compareToAnchor, isRosterClaim, judgeClaim, newlyRemoved, isMemberBinding, packetSender, rosterMemberView,
   excludesEntry, exclusionsOf, isLocalRemoval, NO_EXCLUSIONS, type Exclusions, type LocalRemoval, type MemberBinding, type RosterClaim,
 } from '../src/browser/roster-trust';
 import { formerSigner, rosterSigner, verifiedPriorHosts, type VerifiedHostChain } from '../src/browser/roster-signer';
 import { freshAdmissionTime, hostClockWarning, nextMemberJoins, rosterSignedAt, stampAdmissions } from '../src/browser/roster-stamp';
 import { DEVICE_SHARE, deviceHasWorkspace, shareDone, shareMembers, NOT_SHARED_MESSAGE, withWorkspace, workspaceGate, workspaceView } from '../src/browser/roster-workspace';
-import { HandoffBackfillTracker, acceptDelegations, activeRosterTransfers, catchUpToRoster, extractRosterTransfers, judgePastHistory, listsDevice, planDelegatedHaveGrant, proveClaim, recentRosterTransfers, resumeRosterAnchor, screenServiceDevices, hostArrival, keptOnHostArrival, rosterHostMember, type TimedRosterTransfer } from '../src/browser/roster-check';
+import { hostHandovers } from '../src/browser/roster-hosts';
+import { deadlineOf, decisionRulesOf, type DecisionRules } from '../src/browser/decision-rules';
+import { isNewcomerMode, newcomerFields, newcomerMode, newcomersView, newlyShared, seesEarlier, withEarlier } from '../src/browser/roster-newcomers';
+import { earlierGiver, earlierState } from '../src/browser/history-earlier';
+import { HandoffBackfillTracker, acceptDelegations, activeRosterTransfers, catchUpToRoster, extractRosterTransfers, judgePastHistory, listsDevice, planDelegatedHaveGrant, proveClaim, recentRosterTransfers, resumeRosterAnchor, screenServiceDevices, hostArrival, keptOnHostArrival, rosterHostMember, verifyAdminTipFromHostChain, type TimedRosterTransfer } from '../src/browser/roster-check';
 import {
   PEER_ROSTER_CHAIN_BIND_WAIT_MS, PEER_ROSTER_CHAIN_MAX_ANSWERS, PEER_ROSTER_CHAIN_MAX_PACKET_CHARS,
   PEER_ROSTER_CHAIN_MAX_WANT_CHARS, PeerRosterChainClient, PeerRosterChainLimiter,
   buildPeerRosterChain, isRosterChainWant,
 } from '../src/browser/roster-peer-chain';
-import { certificateLapsed } from '../src/browser/roster-publish';
+import {
+  certificateLapsed, hostFailoverRoster, hostTransferRoster, isDefinitePreCommitRefusal, pendingCasMatchesAdmins, pendingCasMatchesStep, pickHostTransferTarget, setAdminsRoster,
+} from '../src/browser/roster-publish';
 import { MemberCertLimiter, pruneRemovedEntries } from '../src/browser/roster-bounds';
 import { RelayReplayGuard, type RelayReplayRecord } from '../src/browser/relay-replay';
 import {
@@ -752,6 +759,8 @@ export const WHOLE_LINK_NEEDED = 'This agent connect link is not whole: it has n
 export type RoomRules = {
   floor: Floor;
   agentLoopGuard?: AgentLoopGuardPreset;
+  /** The host's rules for when decisions close (src/browser/decision-rules.ts). */
+  decisionRules?: DecisionRules;
   agentAssignmentsWake?: boolean;
   historyForNewcomers?: boolean;
   repositories?: string[];
@@ -795,19 +804,26 @@ export const LOCAL_AGENTS_FILE = 'local-agents.json';
 export const LOCAL_ADMISSIONS_FILE = 'admitted.json';
 /** Agent links made from the app's page: each link's secret, until an agent proves it or it lapses (30 minutes). */
 export const AGENT_LINKS_FILE = 'agent-links.json';
-/** `workspace`: the host ticked sharing the room's workspace with the member it admits (src/browser/roster-workspace.ts). */
-export type LocalAdmission = { id: string; publicKey: string; at: number; bound?: true; asHost?: true; decided?: true; member: MemberBinding; workspace?: true };
-export type LocalAgentLink = { key: string; at: number; replaceMemberId?: string; workspace?: true };
+/**
+ * What the host ticked to share with whom it admits: the room's workspace (src/browser/roster-workspace.ts), and its
+ * earlier messages, tasks and decisions (src/browser/roster-newcomers.ts).
+ */
+export type AdmissionTicks = { workspace?: boolean; history?: boolean };
+type KeptTicks = { workspace?: true; history?: true };
+const keptTicks = (t: AdmissionTicks): KeptTicks => ({ ...(t.workspace ? { workspace: true as const } : {}), ...(t.history ? { history: true as const } : {}) });
+const isKeptTicks = (t: { workspace?: unknown; history?: unknown }) => (t.workspace === undefined || t.workspace === true) && (t.history === undefined || t.history === true);
+export type LocalAdmission = { id: string; publicKey: string; at: number; bound?: true; asHost?: true; decided?: true; member: MemberBinding } & KeptTicks;
+export type LocalAgentLink = { key: string; at: number; replaceMemberId?: string } & KeptTicks;
 const LOCAL_ADMISSION_TTL_MS = 14 * 24 * 3_600_000, AGENT_LINK_TTL_MS = 30 * 60_000;
 function readLocal(dir: string, file: string): LocalAdmission[] {
   try {
     const list = JSON.parse(readFileSync(join(dir, file), 'utf8'));
     return Array.isArray(list) ? list.filter((a): a is LocalAdmission => !!a && typeof a.id === 'string' && /^[0-9a-f]{64}$/.test(a.id)
       && typeof a.publicKey === 'string' && typeof a.at === 'number' && (a.bound === undefined || a.bound === true) && (a.asHost === undefined || a.asHost === true) && (a.decided === undefined || a.decided === true)
-      && isMemberBinding(a.member) && (a.workspace === undefined || a.workspace === true)) : [];
+      && isMemberBinding(a.member) && isKeptTicks(a)) : [];
   } catch { return []; }
 }
-function recordLocal(dir: string, file: string, device: { id: string; publicKey: string }, by: AdmissionKind, member: MemberBinding, now: number, roster?: SignedRoster, workspace = false) {
+function recordLocal(dir: string, file: string, device: { id: string; publicKey: string }, by: AdmissionKind, member: MemberBinding, now: number, roster?: SignedRoster, ticks: AdmissionTicks = {}) {
   const records = readLocal(dir, file);
   const existing = records.find(a => a.id === device.id && a.publicKey === device.publicKey && canonicalJson(a.member) === canonicalJson(member));
   // A confirmation cannot replace an explicit admission which is still waiting for the roster.
@@ -815,7 +831,7 @@ function recordLocal(dir: string, file: string, device: { id: string; publicKey:
   const at = by.decided ? decidedAfterRemovals(dir, device.id, now, roster) : now;
   const list = [...records.filter(a => a.id !== device.id && now - a.at < LOCAL_ADMISSION_TTL_MS),
     { id: device.id, publicKey: device.publicKey, at, ...(by.bound ? { bound: true as const } : {}), ...(by.asHost ? { asHost: true as const } : {}),
-      ...(by.decided ? { decided: true as const } : {}), member, ...(workspace ? { workspace: true as const } : {}) }].slice(-32);
+      ...(by.decided ? { decided: true as const } : {}), member, ...keptTicks(ticks) }].slice(-32);
   replaceFile(join(dir, file), JSON.stringify(list));
 }
 /** How an admission was made (LocalAdmission): `bound`, `asHost`, and `decided` (a decision, never a confirmation). */
@@ -858,8 +874,8 @@ const undoingRemovals = (dir: string) => [...readLocalAgents(dir), ...readLocalA
  * Records an agent whose key this machine checked itself (see LOCAL_AGENTS_FILE), as the agent of `operatorId` (a new
  * one, or `memberId` when known); the newest 32 are kept.
  */
-export function recordLocalAgent(dir: string, agent: { id: string; publicKey: string }, member: { operatorId: string; memberId?: string }, now = Date.now(), workspace = false) {
-  recordLocal(dir, LOCAL_AGENTS_FILE, agent, { bound: true, decided: true }, { role: 'agent', ...member }, now, undefined, workspace);
+export function recordLocalAgent(dir: string, agent: { id: string; publicKey: string }, member: { operatorId: string; memberId?: string }, now = Date.now(), ticks: AdmissionTicks = {}) {
+  recordLocal(dir, LOCAL_AGENTS_FILE, agent, { bound: true, decided: true }, { role: 'agent', ...member }, now, undefined, ticks);
 }
 /**
  * The one rule for a device that holds a roster but no verified one (the upgrade wait): the newest roster it verified
@@ -918,8 +934,8 @@ export const REMOVALS_UNREADABLE_REFUSAL = "This device can't read the removals 
  * Records a request admitted or a device linked from the app's page (see LOCAL_ADMISSIONS_FILE), as `member`, dated after
  * every removal of the device this host holds (its own record and `roster`'s, decidedAfterRemovals).
  */
-export function recordLocalAdmission(dir: string, device: { id: string; publicKey: string }, by: AdmissionKind, member: MemberBinding, now = Date.now(), roster?: SignedRoster, workspace = false) {
-  recordLocal(dir, LOCAL_ADMISSIONS_FILE, device, by, member, now, roster, workspace);
+export function recordLocalAdmission(dir: string, device: { id: string; publicKey: string }, by: AdmissionKind, member: MemberBinding, now = Date.now(), roster?: SignedRoster, ticks: AdmissionTicks = {}) {
+  recordLocal(dir, LOCAL_ADMISSIONS_FILE, device, by, member, now, roster, ticks);
 }
 /**
  * What the app's page is told this device trusts (RoomStatus.trust), from the runner's verified roster and in place of
@@ -940,6 +956,20 @@ export function pageTrust(status: RoomStatus, trust: TrustedDevices, self: strin
   const removedDevices = trust.roster ? (status.devices ?? []).filter(d => trust.roster!.body.removed.some(r => r.id === d.id)
     || removedHereIds.has(d.id) || removedHereMembers.has(d.memberId)).map(d => d.id) : [];
   const host = trust.roster?.body.host, hostMember = rosterHostMember(trust.roster);
+  const canFailoverHost = Boolean(
+    trust.roster
+    && trust.roster.body.host !== self
+    && canDeviceFailoverHost(trust.roster.body, self)
+    && roomSupportsHostFailover(status, self, { removedIds: removedHereIds }),
+  );
+  const isAdmin = Boolean(trust.roster && ownMember && isRoomAdminMember(trust.roster.body, ownMember));
+  const canAdminRoster = Boolean(
+    trust.roster
+    && trust.roster.body.host !== self
+    && !canFailoverHost
+    && canDeviceAdminRoster(trust.roster.body, self)
+    && roomSupportsAdmins(status, self, { removedIds: removedHereIds }),
+  );
   const deviceAdmissions = trust.admissionTimes();
   const certified = (status.devices ?? []).filter(d => trust.isDelegated(d.id)).map(d => d.id);
   return {
@@ -948,6 +978,9 @@ export function pageTrust(status: RoomStatus, trust: TrustedDevices, self: strin
     ...(trust.anchored && !trust.has(self) ? { waiting: true as const } : {}),
     ...(link.stale ? { stale: true as const } : {}),
     ...(host ? { host } : {}),
+    ...(canFailoverHost ? { canFailoverHost: true as const } : {}),
+    ...(isAdmin ? { isAdmin: true as const } : {}),
+    ...(canAdminRoster ? { canAdminRoster: true as const } : {}),
     ...(hostMember ? { hostMember } : {}),
     ...(deviceAdmissions ? { deviceAdmissions } : {}),
     ...(link.key ? { invite: roomLinkFragment(link.key, host) } : {}),
@@ -965,6 +998,452 @@ export function pageTrust(status: RoomStatus, trust: TrustedDevices, self: strin
 export function pageOwnerId(status: RoomStatus, trust: TrustedDevices): string | undefined {
   return trust.roster ? rosterHostMember(trust.roster) : status.ownerId;
 }
+/**
+ * Who the app's page treats as room admins (RoomStatus.adminIds): strictly from the runner's verified roster
+ * (`roster.body.admins`), never the coordinator's claim once a verified roster is held.
+ */
+export function pageAdminIds(status: RoomStatus, trust: TrustedDevices): string[] | undefined {
+  if (trust.roster) return trust.roster.body.admins?.length ? [...trust.roster.body.admins] : undefined;
+  return status.adminIds?.length ? [...status.adminIds] : undefined;
+}
+export type HostTransferErrorCode =
+  | 'host-transfer-no-roster'
+  | 'host-transfer-not-host'
+  | 'host-transfer-target-missing'
+  | 'host-transfer-unsent'
+  | 'admission-roster-upgrading'
+  | 'roster-history-unreadable'
+  | 'local-removals-unreadable';
+
+export class HostTransferError extends Error {
+  constructor(readonly status: number, message: string, readonly code: HostTransferErrorCode) {
+    super(message);
+  }
+}
+
+async function rosterAnswerHolds(roomId: string, got: unknown, step: SignedRoster): Promise<boolean> {
+  if (!got || typeof got !== 'object' || Array.isArray(got)) return false;
+  const candidate = got as SignedRoster;
+  if (!candidate.body || typeof candidate.body !== 'object' || typeof candidate.body.version !== 'number' || typeof candidate.signature !== 'string') {
+    return false;
+  }
+  try {
+    if (candidate.body.version === step.body.version) {
+      return candidate.signature === step.signature
+        && candidate.head === step.head
+        && await hashRosterBody(candidate.body) === await hashRosterBody(step.body);
+    }
+    if (candidate.body.version === step.body.version + 1) {
+      return (await verifyRoster(candidate, { roomId, previous: step })).ok;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Performs an atomic, CAS-first signed host transfer on a Desktop person device (`server/local-api.ts`).
+ * - If the room has no roster and does not use the relay, returns `{ rostered: false }` so the caller may send a bare
+ *   `transfer-host`.
+ * - If the room uses rosters, builds and signs a `tv: 1` handoff roster from the verified anchor (performing same-member
+ *   `#494` failover `v -> v+1` first if this is a failover-capable secondary host device), persists `roster-pending-cas.json`
+ *   BEFORE sending so a concurrent `runBridge` loop or retry can never sign a competing `v+1`, submits `{ memberId, roster,
+ *   expectedPrevVersion }` atomically via `transfer-host`, clears `pendingCas` only after confirmed adoption or definite
+ *   pre-commit 4xx refusal (`400`/`403`/`404`/`426`), and reuses an identical `pendingCas` on same-target retry.
+ */
+export async function transferHostOnAgent(
+  agent: BrowserAgent,
+  targetMemberId: string,
+  options: { now?: () => number; status?: PersonStatus | RoomStatus } = {},
+): Promise<{ rostered: false } | { rostered: true; roster: SignedRoster }> {
+  let anchor: SignedRoster | undefined;
+  try {
+    anchor = agent.rosterHistory({ strict: true }).at(-1);
+  } catch {
+    throw new HostTransferError(409, ROSTER_HISTORY_UNREADABLE_MESSAGE, 'roster-history-unreadable');
+  }
+  const runnerTrust = readRunnerTrust(agent.dir);
+  const status = options.status ?? readJson<PersonStatus | undefined>(join(agent.dir, PERSON_STATUS_FILE), undefined);
+
+  if (!anchor) {
+    const expectsRoster = Boolean(status?.relayUrl || status?.roster || runnerTrust?.trust?.host);
+    if (expectsRoster) {
+      throw new HostTransferError(409, 'No verified roster available for host transfer.', 'host-transfer-no-roster');
+    }
+    return { rostered: false };
+  }
+
+  if (admissionsPaused(anchor)) {
+    throw new HostTransferError(409, ADMISSION_UPGRADING_MESSAGE, 'admission-roster-upgrading');
+  }
+  if (roomSyncPaused(runnerTrust?.trust) || agent.rosterHold()) {
+    throw new HostTransferError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'host-transfer-unsent');
+  }
+  let pendingCas: SignedRoster | undefined;
+  try {
+    if (agent.rosterUnpublished().length > 0) {
+      throw new HostTransferError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'host-transfer-unsent');
+    }
+    pendingCas = agent.rosterPendingCas();
+  } catch (error) {
+    if (error instanceof HostTransferError) throw error;
+    throw new HostTransferError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'host-transfer-unsent');
+  }
+
+  // Reconcile any persisted pendingCas against `anchor` and `status.roster` before validating or reusing it.
+  if (pendingCas) {
+    if (pendingCas.body.version <= anchor.body.version) {
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      pendingCas = undefined;
+    } else if (pendingCas.body.version === anchor.body.version + 1 && pendingCas.body.prev !== await hashRosterBody(anchor.body)) {
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      pendingCas = undefined;
+    } else if (status?.roster && await rosterAnswerHolds(agent.roomId, status.roster, pendingCas)) {
+      const confirmedStatus = status.roster as SignedRoster;
+      const pendingHost = pendingCas.body.devices.find(d => d.id === pendingCas!.body.host);
+      const wasForTarget = Boolean(
+        pendingHost
+        && pendingHost.memberId === targetMemberId
+        && await pendingCasMatchesStep(pendingCas, anchor, pendingCas.body.host, { transfer: true }),
+      );
+      if (confirmedStatus.body.version > pendingCas.body.version) agent.recordVerifiedRoster(pendingCas);
+      agent.recordVerifiedRoster(confirmedStatus, confirmedStatus.body.host);
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      pendingCas = undefined;
+      anchor = confirmedStatus;
+      if (wasForTarget) return { rostered: true, roster: confirmedStatus };
+    }
+  }
+
+  let removals: LocalRemoval[];
+  try {
+    removals = readLocalRemovals(agent.dir);
+  } catch {
+    throw new HostTransferError(409, REMOVALS_UNREADABLE_REFUSAL, 'local-removals-unreadable');
+  }
+
+  const selfId = (await agent.ensureIdentity()).id;
+  const now = options.now ?? Date.now;
+  const liveDevices = status?.devices ?? runnerTrust?.devices;
+
+  const isCurrentHost = anchor.body.host === selfId;
+  const canFailover = !isCurrentHost
+    && Boolean(canDeviceFailoverHost(anchor.body, selfId))
+    && !!status
+    && roomSupportsHostFailover(status as RoomStatus, selfId, { removedIds: new Set(removals.map(r => r.id)) });
+  if (!isCurrentHost && !canFailover) {
+    throw new HostTransferError(403, 'Only the current host device can sign a host transfer.', 'host-transfer-not-host');
+  }
+
+  const anchorHostMemberId = anchor.body.devices.find(d => d.id === anchor.body.host)?.memberId;
+  if (anchorHostMemberId && targetMemberId === anchorHostMemberId) {
+    throw new HostTransferError(409, 'That person is already the host.', 'host-transfer-target-missing');
+  }
+
+  // Pre-validate target eligibility before attempting any failover publish.
+  if (!pickHostTransferTarget(anchor, targetMemberId, liveDevices)) {
+    throw new HostTransferError(400, 'New host device must be an active non-delegated human device in the verified roster.', 'host-transfer-target-missing');
+  }
+
+  let current = anchor;
+  if (!isCurrentHost) {
+    const reusedFailover = await pendingCasMatchesStep(pendingCas, current, selfId, { transfer: false })
+      ? pendingCas
+      : undefined;
+    if (pendingCas && !reusedFailover) {
+      throw new HostTransferError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'host-transfer-unsent');
+    }
+    const failover = reusedFailover ?? await hostFailoverRoster(agent.roomId, current, selfId, now(), v => agent.sign(v));
+    if (!reusedFailover) {
+      agent.recordRosterPendingCas(failover);
+      pendingCas = failover;
+    }
+    let failoverAnswer: RoomStatus | undefined;
+    try {
+      failoverAnswer = answerFields('roster-publish', { roster: failover }, await agent.command('roster-publish', { roster: failover })) as RoomStatus;
+    } catch (error) {
+      if (isDefinitePreCommitRefusal(error)) {
+        try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      }
+      throw new HostTransferError(409, 'The room service could not confirm host failover before transfer; refresh and try again.', 'host-transfer-unsent');
+    }
+    if (!await rosterAnswerHolds(agent.roomId, failoverAnswer?.roster, failover)) {
+      throw new HostTransferError(409, 'The room service could not confirm host failover before transfer; refresh and try again.', 'host-transfer-unsent');
+    }
+    const confirmedFailover = (failoverAnswer?.roster as SignedRoster | undefined) ?? failover;
+    if (confirmedFailover.body.version > failover.body.version) agent.recordVerifiedRoster(failover);
+    agent.recordVerifiedRoster(confirmedFailover, confirmedFailover.body.host);
+    try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+    pendingCas = undefined;
+    current = confirmedFailover;
+    if (current.body.host !== selfId) {
+      throw new HostTransferError(403, 'Only the current host device can sign a host transfer.', 'host-transfer-not-host');
+    }
+  }
+
+  let reusedTransfer: SignedRoster | undefined;
+  if (pendingCas) {
+    const pendingHost = pendingCas.body.devices.find(d => d.id === pendingCas!.body.host);
+    if (
+      pendingHost
+      && pendingHost.memberId === targetMemberId
+      && pendingHost.role === 'human'
+      && !pendingHost.cert
+      && await pendingCasMatchesStep(pendingCas, current, pendingCas.body.host, { transfer: true })
+    ) {
+      reusedTransfer = pendingCas;
+    } else {
+      throw new HostTransferError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'host-transfer-unsent');
+    }
+  }
+
+  const targetDevice = reusedTransfer
+    ? current.body.devices.find(d => d.id === reusedTransfer!.body.host)
+    : pickHostTransferTarget(current, targetMemberId, liveDevices);
+  if (!targetDevice || targetDevice.role !== 'human' || targetDevice.cert) {
+    throw new HostTransferError(400, 'New host device must be an active non-delegated human device in the verified roster.', 'host-transfer-target-missing');
+  }
+  if (targetDevice.id === current.body.host) {
+    throw new HostTransferError(409, 'That person is already the host.', 'host-transfer-target-missing');
+  }
+
+  const expectedPrevVersion = current.body.version;
+  const roster = reusedTransfer ?? await hostTransferRoster(agent.roomId, current, targetDevice.id, now(), v => agent.sign(v));
+  if (!reusedTransfer) {
+    agent.recordRosterPendingCas(roster);
+  }
+  const sent = { memberId: targetMemberId, roster, expectedPrevVersion };
+  let answer: RoomStatus | undefined;
+  try {
+    answer = answerFields('transfer-host', sent, await agent.command('transfer-host', sent)) as RoomStatus;
+  } catch (error) {
+    if (isStaleRosterError(error)) {
+      // Keep `roster-pending-cas.json` until status settles so neither this caller nor `runBridge` can self-equivocate.
+      throw new HostTransferError(409, 'The room roster changed before the host transfer could be published; refresh and try again.', 'host-transfer-unsent');
+    }
+    if (isDefinitePreCommitRefusal(error)) {
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+    }
+    throw error;
+  }
+  if (!await rosterAnswerHolds(agent.roomId, answer?.roster, roster)) {
+    throw new HostTransferError(502, 'The room service could not confirm the host transfer; refresh and try again.', 'host-transfer-unsent');
+  }
+  const confirmed = (answer?.roster as SignedRoster | undefined) ?? roster;
+  if (confirmed.body.version > roster.body.version) agent.recordVerifiedRoster(roster);
+  agent.recordVerifiedRoster(confirmed, confirmed.body.host);
+  try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+  return { rostered: true, roster: confirmed };
+}
+
+export type SetAdminsErrorCode =
+  | 'set-admins-no-roster'
+  | 'set-admins-not-host'
+  | 'set-admins-invalid-target'
+  | 'set-admins-unsent'
+  | 'admission-roster-upgrading'
+  | 'roster-history-unreadable'
+  | 'local-removals-unreadable';
+
+export class SetAdminsError extends Error {
+  constructor(readonly status: number, message: string, readonly code: SetAdminsErrorCode) {
+    super(message);
+  }
+}
+
+/**
+ * Host-only atomic `set-admins` on a Desktop person device (`server/local-api.ts`), strictly CAS-first:
+ * - If the room has no roster and does not use the relay, returns `{ rostered: false, adminIds }` so the caller may send
+ *   a bare `set-admins`.
+ * - If the room uses rosters, builds and signs a host-signed `setAdminsRoster` from the verified anchor (performing
+ *   same-member failover `v -> v+1` first if this is a failover-capable secondary host device), persists
+ *   `roster-pending-cas.json` BEFORE sending, submits `{ adminIds, roster, expectedPrevVersion }` atomically via
+ *   `set-admins`, clears `pendingCas` only after confirmed adoption or definite pre-commit 4xx refusal, and reuses an
+ *   identical `pendingCas` on retry after ambiguous 5xx/network failure.
+ */
+export async function setAdminsOnAgent(
+  agent: BrowserAgent,
+  adminIds: readonly string[],
+  options: { now?: () => number; status?: PersonStatus | RoomStatus } = {},
+): Promise<{ rostered: false; adminIds: string[] } | { rostered: true; roster: SignedRoster }> {
+  const sorted = [...adminIds].sort();
+  if (sorted.length > MAX_ROOM_ADMINS || new Set(sorted).size !== sorted.length || sorted.some(id => !id || typeof id !== 'string' || id.length > 128)) {
+    throw new SetAdminsError(400, `Choose up to ${MAX_ROOM_ADMINS} unique active people to be room admins.`, 'set-admins-invalid-target');
+  }
+  let anchor: SignedRoster | undefined;
+  try {
+    anchor = agent.rosterHistory({ strict: true }).at(-1);
+  } catch {
+    throw new SetAdminsError(409, ROSTER_HISTORY_UNREADABLE_MESSAGE, 'roster-history-unreadable');
+  }
+  const runnerTrust = readRunnerTrust(agent.dir);
+  const status = options.status ?? readJson<PersonStatus | undefined>(join(agent.dir, PERSON_STATUS_FILE), undefined);
+
+  if (!anchor) {
+    const expectsRoster = Boolean(status?.relayUrl || status?.roster || runnerTrust?.trust?.host);
+    if (expectsRoster) {
+      throw new SetAdminsError(409, 'No verified roster available to manage room admins.', 'set-admins-no-roster');
+    }
+    return { rostered: false, adminIds: sorted };
+  }
+
+  if (admissionsPaused(anchor)) {
+    throw new SetAdminsError(409, ADMISSION_UPGRADING_MESSAGE, 'admission-roster-upgrading');
+  }
+  if (roomSyncPaused(runnerTrust?.trust) || agent.rosterHold()) {
+    throw new SetAdminsError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'set-admins-unsent');
+  }
+  let pendingCas: SignedRoster | undefined;
+  try {
+    if (agent.rosterUnpublished().length > 0) {
+      throw new SetAdminsError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'set-admins-unsent');
+    }
+    pendingCas = agent.rosterPendingCas();
+  } catch (error) {
+    if (error instanceof SetAdminsError) throw error;
+    throw new SetAdminsError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'set-admins-unsent');
+  }
+
+  // Reconcile any persisted pendingCas against `anchor` and `status.roster` before validating or reusing it.
+  if (pendingCas) {
+    if (pendingCas.body.version <= anchor.body.version) {
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      pendingCas = undefined;
+    } else if (pendingCas.body.version === anchor.body.version + 1 && pendingCas.body.prev !== await hashRosterBody(anchor.body)) {
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      pendingCas = undefined;
+    } else if (status?.roster && await rosterAnswerHolds(agent.roomId, status.roster, pendingCas)) {
+      const confirmedStatus = status.roster as SignedRoster;
+      const wasForTarget = await pendingCasMatchesAdmins(pendingCas, anchor, sorted);
+      if (confirmedStatus.body.version > pendingCas.body.version) agent.recordVerifiedRoster(pendingCas);
+      agent.recordVerifiedRoster(confirmedStatus, confirmedStatus.body.host);
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      pendingCas = undefined;
+      anchor = confirmedStatus;
+      if (wasForTarget) return { rostered: true, roster: confirmedStatus };
+    }
+  }
+
+  let removals: LocalRemoval[];
+  try {
+    removals = readLocalRemovals(agent.dir);
+  } catch {
+    throw new SetAdminsError(409, REMOVALS_UNREADABLE_REFUSAL, 'local-removals-unreadable');
+  }
+
+  const selfId = (await agent.ensureIdentity()).id;
+  const now = options.now ?? Date.now;
+  const removedIds = new Set(removals.map(r => r.id));
+
+  const isCurrentHost = anchor.body.host === selfId;
+  const canFailover = !isCurrentHost
+    && Boolean(canDeviceFailoverHost(anchor.body, selfId))
+    && !!status
+    && roomSupportsHostFailover(status as RoomStatus, selfId, { removedIds });
+  if (!isCurrentHost && !canFailover) {
+    throw new SetAdminsError(403, 'Only the room host can manage room admins.', 'set-admins-not-host');
+  }
+
+  const validateTargets = (roster: SignedRoster) => {
+    const hMember = rosterHostMember(roster);
+    for (const adminId of sorted) {
+      if (adminId === hMember) {
+        throw new SetAdminsError(400, 'The room host cannot also be listed as an admin.', 'set-admins-invalid-target');
+      }
+      const eligibleInRoster = roster.body.devices.some(d => d.memberId === adminId && d.role === 'human' && !d.cert && !removedIds.has(d.id));
+      if (!eligibleInRoster) {
+        throw new SetAdminsError(400, 'Every room admin must have an active non-delegated human device in the verified roster.', 'set-admins-invalid-target');
+      }
+      if (status?.devices && !status.devices.some(d => d.memberId === adminId)) {
+        throw new SetAdminsError(400, 'Every room admin must be an active member of this room.', 'set-admins-invalid-target');
+      }
+    }
+  };
+  validateTargets(anchor);
+
+  if (canonicalJson(anchor.body.admins ?? []) === canonicalJson(sorted)) {
+    return { rostered: true, roster: anchor };
+  }
+
+  let current = anchor;
+  if (!isCurrentHost) {
+    const reusedFailover = await pendingCasMatchesStep(pendingCas, current, selfId, { transfer: false })
+      ? pendingCas
+      : undefined;
+    if (pendingCas && !reusedFailover) {
+      throw new SetAdminsError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'set-admins-unsent');
+    }
+    const failover = reusedFailover ?? await hostFailoverRoster(agent.roomId, current, selfId, now(), v => agent.sign(v));
+    if (!reusedFailover) {
+      agent.recordRosterPendingCas(failover);
+      pendingCas = failover;
+    }
+    let failoverAnswer: RoomStatus | undefined;
+    try {
+      failoverAnswer = answerFields('roster-publish', { roster: failover }, await agent.command('roster-publish', { roster: failover })) as RoomStatus;
+    } catch (error) {
+      if (isDefinitePreCommitRefusal(error)) {
+        try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+      }
+      throw new SetAdminsError(409, 'The room service could not confirm host failover before updating admins; refresh and try again.', 'set-admins-unsent');
+    }
+    if (!await rosterAnswerHolds(agent.roomId, failoverAnswer?.roster, failover)) {
+      throw new SetAdminsError(409, 'The room service could not confirm host failover before updating admins; refresh and try again.', 'set-admins-unsent');
+    }
+    const confirmedFailover = (failoverAnswer?.roster as SignedRoster | undefined) ?? failover;
+    if (confirmedFailover.body.version > failover.body.version) agent.recordVerifiedRoster(failover);
+    agent.recordVerifiedRoster(confirmedFailover, confirmedFailover.body.host);
+    try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+    pendingCas = undefined;
+    current = confirmedFailover;
+    if (current.body.host !== selfId) {
+      throw new SetAdminsError(403, 'Only the room host can manage room admins.', 'set-admins-not-host');
+    }
+    validateTargets(current);
+    if (canonicalJson(current.body.admins ?? []) === canonicalJson(sorted)) {
+      return { rostered: true, roster: current };
+    }
+  }
+
+  let reused: SignedRoster | undefined;
+  if (pendingCas) {
+    if (await pendingCasMatchesAdmins(pendingCas, current, sorted)) {
+      reused = pendingCas;
+    } else {
+      throw new SetAdminsError(409, 'The room service has not taken the rosters this device signed; try again once it has.', 'set-admins-unsent');
+    }
+  }
+
+  const expectedPrevVersion = current.body.version;
+  const roster = reused ?? await setAdminsRoster(agent.roomId, current, sorted, now(), v => agent.sign(v));
+  if (!reused) {
+    agent.recordRosterPendingCas(roster);
+  }
+  const sent = { adminIds: sorted, roster, expectedPrevVersion };
+  let answer: RoomStatus | undefined;
+  try {
+    answer = answerFields('set-admins', sent, await agent.command('set-admins', sent)) as RoomStatus;
+  } catch (error) {
+    if (isStaleRosterError(error)) {
+      // Keep `roster-pending-cas.json` until status settles so neither this caller nor `runBridge` can self-equivocate.
+      throw new SetAdminsError(409, 'The room roster changed before room admins could be updated; refresh and try again.', 'set-admins-unsent');
+    }
+    if (isDefinitePreCommitRefusal(error)) {
+      try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+    }
+    throw error;
+  }
+  if (!await rosterAnswerHolds(agent.roomId, answer?.roster, roster)) {
+    throw new SetAdminsError(502, 'The room service could not confirm the room admin update; refresh and try again.', 'set-admins-unsent');
+  }
+  const confirmed = (answer?.roster as SignedRoster | undefined) ?? roster;
+  if (confirmed.body.version > roster.body.version) agent.recordVerifiedRoster(roster);
+  agent.recordVerifiedRoster(confirmed, confirmed.body.host);
+  try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+  return { rostered: true, roster: confirmed };
+}
+
 /**
  * Drops the admissions in LOCAL_ADMISSIONS_FILE this device did not check the key of (not `bound`) when the host role
  * reaches this device's member (roster-check.ts hostArrival): on a `transfer` all of them, so nothing confirmed or
@@ -1220,13 +1699,25 @@ export function recordLocalRemoval(dir: string, self: string, payload: Record<st
     ...(roster ? rosterKnown(roster.body) : []).map(e => ({ id: e.id, memberId: e.memberId, operatorId: e.operatorId })),
     ...[...readLocalAgents(dir), ...readLocalAdmissions(dir)].flatMap(a => a.member.memberId ? [{ id: a.id, memberId: a.member.memberId, operatorId: a.member.operatorId }] : []),
   ];
+  // An admin (non-host) may never record local removals targeting the host member or any admin member/device.
+  const isAdminOnly = !!roster && canDeviceAdminRoster(roster.body, self);
+  const protectedMembers = isAdminOnly
+    ? new Set([rosterHostMember(roster), ...(roster.body.admins ?? [])].filter((id): id is string => typeof id === 'string'))
+    : undefined;
   const ids = new Set<string>();
   if (typeof payload.deviceId === 'string' && /^[0-9a-f]{64}$/.test(payload.deviceId)) ids.add(payload.deviceId);
   // A member removed whole: its devices, its agents', and (TrustedDevices) every device certified for it or by one of them.
   const member = typeof payload.memberId === 'string' && payload.memberId.length > 0 && payload.memberId.length <= 128 ? payload.memberId : undefined;
+  if (member && protectedMembers?.has(member)) return;
   if (member) {
     const agents = new Set(known.filter(d => d.operatorId === member).map(d => d.memberId));
     for (const d of known) if (d.memberId === member || agents.has(d.memberId)) ids.add(d.id);
+  }
+  if (protectedMembers) {
+    for (const id of [...ids]) {
+      const target = known.find(d => d.id === id);
+      if (target && protectedMembers.has(target.memberId)) ids.delete(id);
+    }
   }
   ids.delete(self);
   if (!ids.size) return;
@@ -1246,12 +1737,12 @@ export function localRemovalsFor(dir: string, self: string): LocalRemoval[] {
   return removals.filter(r => r.id !== self && !readmitted.some(a => a.id === r.id && a.at > r.at));
 }
 /**
- * What a person's runner hosting `roster` asked to remove (localRemovalsFor): out of the devices it trusts at once
- * (TrustedDevices), whether or not a roster naming the removal is signed yet (one may wait for the room service). Throws
- * RemovalsUnreadable when the record cannot be read.
+ * What a person's runner hosting or admin-publishing `roster` asked to remove (localRemovalsFor): out of the devices it
+ * trusts at once (TrustedDevices), whether or not a roster naming the removal is signed yet (one may wait for the room
+ * service). Throws RemovalsUnreadable when the record cannot be read.
  */
 export function removedHere(agent: { person: boolean; dir: string }, roster: SignedRoster | undefined, self: string): Exclusions {
-  return agent.person && !!roster && isEligibleHostPublisher(roster.body, self) ? exclusionsOf(localRemovalsFor(agent.dir, self), self) : NO_EXCLUSIONS;
+  return agent.person && !!roster && isEligibleRosterPublisher(roster.body, self) ? exclusionsOf(localRemovalsFor(agent.dir, self), self) : NO_EXCLUSIONS;
 }
 /** Kept in the room's folder by the device that made the room, before the room service answers: only it starts the room's first roster. */
 export const ROOM_CREATED_FILE = 'created.json';
@@ -1265,13 +1756,13 @@ export function readAgentLinks(dir: string, now = Date.now()): LocalAgentLink[] 
     const list = JSON.parse(readFileSync(join(dir, AGENT_LINKS_FILE), 'utf8'));
     return Array.isArray(list) ? list.filter((l): l is LocalAgentLink => !!l && typeof l.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(l.key)
       && typeof l.at === 'number' && now - l.at < AGENT_LINK_TTL_MS && (l.replaceMemberId === undefined || typeof l.replaceMemberId === 'string')
-      && (l.workspace === undefined || l.workspace === true)) : [];
+      && isKeptTicks(l)) : [];
   } catch { return []; }
 }
 /** Keeps an agent link's secret made from the app's page (see AGENT_LINKS_FILE); the newest 16 are kept. */
-export function recordAgentLink(dir: string, link: { key: string; replaceMemberId?: string; workspace?: boolean }, now = Date.now()) {
+export function recordAgentLink(dir: string, link: { key: string; replaceMemberId?: string } & AdmissionTicks, now = Date.now()) {
   replaceFile(join(dir, AGENT_LINKS_FILE), JSON.stringify([...readAgentLinks(dir, now), { key: link.key, at: now, ...(link.replaceMemberId ? { replaceMemberId: link.replaceMemberId } : {}),
-    ...(link.workspace ? { workspace: true as const } : {}) }].slice(-16)));
+    ...keptTicks(link) }].slice(-16)));
 }
 function dropAgentLink(dir: string, key: string) {
   replaceFile(join(dir, AGENT_LINKS_FILE), JSON.stringify(readAgentLinks(dir).filter(l => l.key !== key)));
@@ -1282,6 +1773,9 @@ function dropAgentLink(dir: string, key: string) {
  */
 export const admissionShares = (dir: string): string[] =>
   [...readLocalAgents(dir), ...readLocalAdmissions(dir)].flatMap(a => a.workspace ? [DEVICE_SHARE + a.id] : []);
+/** The same for the room's earlier history, which only the roster that adds the member gives it (src/browser/roster-newcomers.ts). */
+export const admissionEarlierShares = (dir: string): string[] =>
+  [...readLocalAgents(dir), ...readLocalAdmissions(dir)].flatMap(a => a.history ? [DEVICE_SHARE + a.id] : []);
 /** Whether this device's own admissions (LOCAL_AGENTS_FILE, LOCAL_ADMISSIONS_FILE) name `device` under its key. */
 export function admittedHere(dir: string, device: { id: string; publicKey: string }): boolean {
   return [...readLocalAgents(dir), ...readLocalAdmissions(dir)].some(a => a.id === device.id && a.publicKey === device.publicKey);
@@ -1302,8 +1796,8 @@ export function serviceBinding(device: { memberId: string }, status: RoomStatus)
  */
 export const PERSON_STATUS_FILE = 'status.json';
 /**
- * Written by the local API when the person turns history for newcomers on or off from the desktop page
- * (`{ on, rosterVersion }`, writeWantedHistory), and only on the roster's host device, or, before the room has a roster,
+ * Written by the local API when the person sets what new members can see (src/browser/roster-newcomers.ts) from the
+ * desktop page (`{ mode, rosterVersion }`, writeWantedHistory; `{ on, … }` from a release before the three choices), and only on the roster's host device, or, before the room has a roster,
  * on the device that made the room here. This device's runner, as the roster host, signs it into the next roster
  * (buildNextHostRoster) when it builds on the roster version the file was written against (wantedHistory). A roster
  * this device signed without it (a pass already signing when it was asked) moves the file on to that roster, so the
@@ -1311,10 +1805,34 @@ export const PERSON_STATUS_FILE = 'status.json';
  * then tells the page. The setting is the host-signed roster's, never the room service's copy.
  */
 export const HISTORY_WANTED_FILE = 'history-wanted.json';
-/** Whether the page on this device may set history for newcomers: the roster's host, or the room's maker before any roster. */
-export const mayWantHistory = (selfId: string, roster: SignedRoster | undefined, createdHere: boolean) => roster ? roster.body.host === selfId : createdHere;
-export function writeWantedHistory(dir: string, on: boolean, roster: SignedRoster | undefined) {
-  replaceFile(join(dir, HISTORY_WANTED_FILE), JSON.stringify({ on, rosterVersion: roster?.body.version ?? 0 }));
+/** Written by a person device's runner once a device that has them handed it every message from before its member joined (`{ joined }`). */
+export const EARLIER_FETCHED_FILE = 'history-earlier.json';
+/** Whether this device can sign roster-backed operator asks (host device, failover-ready host device, or capability-gated admin). */
+export function canSignRosterLocally(
+  selfId: string,
+  roster: SignedRoster,
+  status?: PersonStatus | RoomStatus,
+  runnerTrust?: RunnerTrust,
+): boolean {
+  if (roster.body.host === selfId) return true;
+  if (canDeviceFailoverHost(roster.body, selfId)) {
+    return status?.devices ? roomSupportsHostFailover(status as RoomStatus, selfId) : runnerTrust?.trust?.canFailoverHost === true;
+  }
+  if (canDeviceAdminRoster(roster.body, selfId)) {
+    return status?.devices ? roomSupportsAdmins(status as RoomStatus, selfId) : runnerTrust?.trust?.canAdminRoster === true;
+  }
+  return false;
+}
+/** Whether the page on this device may set what new members can see: the roster's host/failover-host/eligible-admin, or the room's maker before any roster. */
+export const mayWantHistory = (
+  selfId: string,
+  roster: SignedRoster | undefined,
+  createdHere: boolean,
+  status?: PersonStatus | RoomStatus,
+  runnerTrust?: RunnerTrust,
+) => roster ? canSignRosterLocally(selfId, roster, status, runnerTrust) : createdHere;
+export function writeWantedHistory(dir: string, mode: NewcomerMode, roster: SignedRoster | undefined) {
+  replaceFile(join(dir, HISTORY_WANTED_FILE), JSON.stringify({ mode, rosterVersion: roster?.body.version ?? 0 }));
   askedAgain(dir);
 }
 /**
@@ -1335,21 +1853,24 @@ const dropAsked = (dir: string, file: string) => {
  * device's is moved on to `anchor` (the pass that signed it had already read the file); one this device may not act on
  * (`hosting` false: another device hosts the roster) is dropped, and the page told (ASK_DROPPED_FILE).
  */
-export function wantedHistory(dir: string, anchor: SignedRoster | undefined, hosting: boolean): boolean | undefined {
+export function wantedHistory(dir: string, anchor: SignedRoster | undefined, hosting: boolean): NewcomerMode | undefined {
   const file = join(dir, HISTORY_WANTED_FILE);
   if (!existsSync(file)) return undefined;
   if (!hosting) { dropAsked(dir, file); return undefined; }
-  const wanted = readJson<{ on?: unknown; rosterVersion?: unknown }>(file, {});
+  const wanted = readJson<{ mode?: unknown; on?: unknown; rosterVersion?: unknown }>(file, {}), mode = wantedMode(wanted);
   const version = anchor?.body.version ?? 0, at = wanted.rosterVersion;
-  if (typeof at !== 'number' || typeof wanted.on !== 'boolean' || (at < version && (anchor?.body.historyForNewcomers === true) === wanted.on)) {
+  if (typeof at !== 'number' || mode === undefined || (at < version && newcomerMode(anchor) === mode)) {
     try { unlinkSync(file); } catch { /* Gone already. */ }
     return undefined;
   }
   // A runner still behind the roster the page saw waits for it.
   if (at > version) return undefined;
-  if (at < version) replaceFile(file, JSON.stringify({ on: wanted.on, rosterVersion: version }));
-  return wanted.on;
+  if (at < version) replaceFile(file, JSON.stringify({ mode, rosterVersion: version }));
+  return mode;
 }
+/** The setting HISTORY_WANTED_FILE asks for. */
+const wantedMode = (wanted: { mode?: unknown; on?: unknown }): NewcomerMode | undefined =>
+  isNewcomerMode(wanted.mode) ? wanted.mode : typeof wanted.on === 'boolean' ? (wanted.on ? 'since' : 'after') : undefined;
 /**
  What the local API takes its decisions from (server/local-api.ts: what it records as admitted, and whose statement
  * counts): this device's member, the runner's own `trust`, and the join requests and devices that went with them, as
@@ -1438,6 +1959,7 @@ type MemoryRoomState = {
   rosterUnpublished?: SignedRoster[];
   rosterPendingCas?: SignedRoster;
   hostFailoverAdvertised?: string;
+  roomAdminsAdvertised?: string;
   operatorRequests?: OperatorRequestStoreState;
   listenCursor?: ListenCursor;
   activity?: Activity;
@@ -2044,7 +2566,7 @@ export class BrowserAgent {
   /** The room's decisions as every device folds them; people's votes count, agents' are advice. */
   decisions(ops = this.decisionOps()): Decision[] {
     const { ownerId, members, former } = this.members();
-    return foldDecisions(ops.map(p => p.body), { ownerId, members, former });
+    return foldDecisions(ops.map(p => p.body), { ownerId, members, former, rules: decisionRulesOf(this.settings()) });
   }
   /** Verified reaction operations this device holds (only for messages it also holds). */
   reactionOps(): ReactionPacket[] { return this.mem ? this.mem.reactionOps : readJson(this.path('reactions.json'), []); }
@@ -2229,6 +2751,15 @@ export class BrowserAgent {
   recordHostFailoverAdvertised(capKey: string) {
     if (this.mem) { this.mem.hostFailoverAdvertised = capKey; return; }
     try { writeJson(this.path('host-failover-advertised.json'), capKey); } catch { /* best effort */ }
+  }
+  /** Last encryption key (`enc|encVersion`) for which this room advertised `roomAdmins: true`, avoiding per-command profile writes on legacy v2 servers. */
+  roomAdminsAdvertised(): string | undefined {
+    const raw = this.mem ? this.mem.roomAdminsAdvertised : readJson<unknown>(this.path('room-admins-advertised.json'), undefined);
+    return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+  }
+  recordRoomAdminsAdvertised(capKey: string) {
+    if (this.mem) { this.mem.roomAdminsAdvertised = capKey; return; }
+    try { writeJson(this.path('room-admins-advertised.json'), capKey); } catch { /* best effort */ }
   }
   /** Assembles locally held signed room state into the Layer 1 `AuditRoomInput` shape. */
   auditInput(opts?: {
@@ -2416,19 +2947,36 @@ export class BrowserAgent {
    * built last time. Building it for every message of a large room is most of what a listen check costs.
    */
   private memoViewMessages(stored: Stored[], participants: Participant[]): Message[] {
-    const key = JSON.stringify(participants), held = this.shownMemo;
+    const key = JSON.stringify([participants, this.earlierBefore()]), held = this.shownMemo;
     if (held && held.stored === stored && held.key === key) return held.messages;
     const messages = this.viewMessages(stored, participants);
     this.shownMemo = { stored, key, messages };
     return messages;
   }
   private shownMemo?: { stored: Stored[]; key: string; messages: Message[] };
+  /**
+   * When this agent joined, if the host shared the room's earlier history with it (src/browser/roster-newcomers.ts): what
+   * it was handed from before then is there to be read, and wakes it for nothing (Message.beforeJoined, listenSnapshot).
+   * Undefined for any other agent, by the newest roster this device verified. Its file is read again only when it changed.
+   */
+  earlierBefore(): number | undefined {
+    let mark = '';
+    if (!this.mem) try { const found = statSync(this.path('roster-history.json')); mark = `${found.mtimeMs}:${found.size}:${found.ino}`; } catch { return undefined; }
+    if (this.earlierRead && !this.mem && this.earlierRead.mark === mark) return this.earlierRead.at;
+    const roster = this.rosterHistory().at(-1), self = this.deviceId();
+    const memberId = self ? roster?.body.devices.find(d => d.id === self)?.memberId : undefined;
+    const at = memberId !== undefined && seesEarlier(roster, memberId) ? rosterJoinedAt(roster, memberId) : undefined;
+    this.earlierRead = { mark, ...(at !== undefined ? { at } : {}) };
+    return at;
+  }
+  private earlierRead?: { mark: string; at?: number };
   private viewMessages(stored: Stored[], participants: Participant[]): Message[] {
     const canonicalKeys = canonicalMessageKeys(stored);
     // An id more than one stored message has: each of them also carries its `<deviceId>:<id>` (messageKey), which names it alone.
     const copies = new Map<string, number>();
     for (const { packet: { body } } of stored) copies.set(body.id, (copies.get(body.id) ?? 0) + 1);
-    return stored.map(({ packet: { body }, retracted }) => {
+    const joined = this.earlierBefore();
+    return stored.map(({ packet: { body }, retracted, replicated }) => {
       const author = participants.find(p => p.id === body.memberId);
       const text = retracted ? 'Message deleted' : shownText(body), mentions = mentionedIds(text, participants);
       // `kind` follows the declared type here; `attachment` re-checks it against the verified bytes.
@@ -2437,7 +2985,7 @@ export class BrowserAgent {
       const card = retracted ? undefined : messageCard(body.card, body.attachments);
       const collidingCopy = canonicalKeys.get(body.id) !== messageKey(body.deviceId, body.id);
       return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', text,
-        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(copies.get(body.id)! > 1 ? { messageKey: messageKey(body.deviceId, body.id) } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.threadId ? { threadId: body.threadId } : {}), ...(body.surface ? { surface: body.surface } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}), ...(card ? { card } : {}) };
+        time: safeIso(body.at), deviceId: body.deviceId, ...(collidingCopy ? { collidingCopy: true as const } : {}), ...(replicated && joined !== undefined && body.at < joined ? { beforeJoined: true as const } : {}), ...(copies.get(body.id)! > 1 ? { messageKey: messageKey(body.deviceId, body.id) } : {}), ...(retracted ? { deleted: true } : {}), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.threadId ? { threadId: body.threadId } : {}), ...(body.surface ? { surface: body.surface } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(mentions.length ? { mentions } : {}), ...(attachments ? { attachments } : {}), ...(card ? { card } : {}) };
     });
   }
 }
@@ -3053,6 +3601,8 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
      * markSessionGone), or undefined. The agent is then announced as idle since its last check-in, not as working.
      */
     sessionGone?: () => number | undefined;
+    /** How long the host's device leaves a due decision to its asker's (default HOST_CLOSES_AFTER_MS, decision-closer.ts). */
+    hostClosesAfterMs?: number;
     /** How long a continuous "not admitted" answer is tolerated before the runner exits (default DENIED_EXIT_MS). */
     deniedExitMs?: number;
     /** Optional override for Curator role lease renewal interval (defaults to `ROLE_LEASE_TTL_MS * ROLE_LEASE_RENEW_RATIO`). */
@@ -3254,6 +3804,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
   let pendingCasStaleAt = 0;
   let failoverWait: { version: number; since: number } | undefined;
   let hostFailoverAskedFor: string | undefined;
+  let roomAdminsAskedFor: string | undefined;
   // The newest roster this bridge verified for the room is where verification resumes after a restart: nothing older,
   // and nothing else under the same version, is taken from the room service again.
   {
@@ -3568,12 +4119,19 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     storeDecisionOps([packet]);
     broadcast(packet);
   };
-  /** Close this agent's own decisions once the result can no longer change or their deadline passes (wake on consensus follows). */
+  const decisionCloser = new DecisionCloser(options.hostClosesAfterMs);
+  /**
+   * Close this member's own decisions once they are due (wake on consensus follows) and, for the room's host, other
+   * people's whose asker's device hasn't closed them (decision-closer.ts).
+   */
   const closeDueDecisions = () => transaction(async () => {
     if (!status?.memberId || authorHeld()) return;
     // Whose decisions it closes, and as whom: the member the verified roster gives this device (selfMemberId), as on the browser.
     const self = selfMemberId()!;
-    for (const d of agent.decisions()) if (d.createdBy === self && due(d, Date.now()))
+    const devices = status.devices ?? [], online = !!relayClient?.isConnected();
+    const reachable = devices.filter(d => (hasLiveWebRtc(d.id) && peers.get(d.id)?.channel?.readyState === 'open') || (online && !!d.session)).map(d => d.id);
+    const ownerId = agent.members().ownerId; // As the fold reads it, so this device accepts the close it makes.
+    for (const d of decisionCloser.take(agent.decisions(), { deviceId: identity.id, memberId: self, ...(ownerId ? { ownerId } : {}), devices, reachable }, Date.now()))
       await shareDecisionOp(reviseDecision({ roomId: agent.roomId, deviceId: identity.id, memberId: self }, d, { close: true }));
   });
   /** Verified reactions whose message has not arrived yet; retried when that message is stored. */
@@ -3837,9 +4395,9 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     let stamp = '';
     try { const at = statSync(join(agent.dir, LOCAL_REMOVALS_FILE)); stamp = `${at.mtimeMs}:${at.size}`; } catch { /* None recorded. */ }
     if (stamp === removalsStamp) return;
-    // On the roster the trust was worked out from (a roster this host just signed may not have reached it yet).
+    // On the roster the trust was worked out from (a roster this host/admin just signed may not have reached it yet).
     const roster = trust.roster;
-    if (!roster || roster.body.host !== identity.id) return;
+    if (!roster || !isEligibleRosterPublisher(roster.body, identity.id)) return;
     removalsStamp = stamp;
     const removed = removalsHere(roster);
     if (!removed?.ids.size) return;
@@ -4503,10 +5061,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     // A member's page shows history for newcomers as the verified roster sets it, whatever the room service reports.
     const history = historyForNewcomers(verifiedRoster);
     // What the person asked for on this page that the host's roster does not carry yet, or that was dropped unsigned.
-    // And whether this device, and which members, have the room's documents and canvas (src/browser/roster-workspace.ts).
-    const asked = { ...(agent.person ? askedOf(agent.dir) : {}), ...workspaceView(verifiedRoster, identity.id) };
+    // And whether this device, and which members, have the room's documents and canvas (src/browser/roster-workspace.ts)
+    // and its earlier history (src/browser/roster-newcomers.ts, history-earlier.ts).
+    const newcomers = newcomersView(verifiedRoster), earlier = agent.person ? earlierNow() : undefined, handovers = agent.person ? handoversNow() : [];
+    const asked = { ...(agent.person ? askedOf(agent.dir) : {}), ...workspaceView(verifiedRoster, identity.id), ...(newcomers ? { newcomers } : {}), ...(earlier ? { earlier } : {}), ...(handovers.length ? { handovers } : {}) };
     const withAsked: RoomStatus = Object.keys(asked).length ? { ...trusted, trust: { unconfirmed: [], ...trusted.trust, ...asked } } : trusted;
-    const shown: RoomStatus = next.memberId ? { ...withAsked, historyForNewcomers: history, settings: { ...DEFAULT_ROOM_SETTINGS, ...next.settings, historyForNewcomers: history } } : withAsked;
+    const shown: RoomStatus = next.memberId ? { ...withAsked, historyForNewcomers: history, settings: { ...DEFAULT_ROOM_SETTINGS, ...next.settings, historyForNewcomers: history, newcomers: newcomerMode(verifiedRoster) } } : withAsked;
     // Away longer than the room service keeps the room's device lists: it waits for a room link from the host (reanchor).
     const relinkNow = !agent.stateless && agent.dir ? relinkState(agent.dir) : undefined;
     const told: RoomStatus = relinkNow?.kind === 'relink' ? { ...shown, trust: { ...(shown.trust ?? { unconfirmed: [] }), relink: true } }
@@ -4980,9 +5540,61 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         sendHistoryHaveTo(fromPeerId, undefined, peer, false, 0);
       } else {
         historyInFlight.delete(fromPeerId);
+        earlierHandedOver(fromPeerId);
       }
     } else if (!droppedByQuota && !historyRoundDropped.has(fromPeerId) && packet.entries.length > 0 && historyInFlight.has(fromPeerId)) {
       historyInFlight.set(fromPeerId, { sentAt: now(), expectReply: true, timeouts: 0 });
+    }
+  };
+  /** The handover of earlier messages this device got whole (src/browser/history-earlier.ts), kept in EARLIER_FETCHED_FILE. */
+  let earlierFetched = agent.stateless || !agent.dir ? undefined : readJson<{ at?: number }>(join(agent.dir, EARLIER_FETCHED_FILE), {}).at;
+  const earlierHandedOver = (peerId: string) => {
+    const at = earlierGiver(verifiedRoster, identity.id, peerId);
+    if (at === undefined || at === earlierFetched) return;
+    earlierFetched = at;
+    if (!agent.stateless && agent.dir) { try { replaceFile(join(agent.dir, EARLIER_FETCHED_FILE), JSON.stringify({ at })); } catch { /* Said again after the next restart. */ } }
+  };
+  /** Where the messages from before this device's member joined stand, for the person's page. */
+  const earlierNow = () => {
+    if (!verifiedRoster) return undefined;
+    const messages = readMessages();
+    return earlierState({
+      roster: verifiedRoster, deviceId: identity.id, messages, gapsByDevice: analyzeHistory(messages).gapsByDevice,
+      ...(typeof earlierFetched === 'number' ? { fetched: earlierFetched } : {}),
+      busy: historyCursors.size > 0 || historyRetryAt.size > 0 || [...historyInFlight.values()].some(p => p.expectReply && p.timeouts < 2),
+    });
+  };
+  /** When the room went to another person (src/browser/roster-hosts.ts), for the person's page: read again with each new roster. */
+  let handoversRead: { by: string; list: HostHandover[] } | undefined;
+  const handoversNow = (): HostHandover[] => {
+    if (!verifiedRoster) return [];
+    if (handoversRead?.by !== verifiedRoster.signature) {
+      handoversRead = { by: verifiedRoster.signature, list: hostHandovers(agent.rosterHistory(), verifiedRoster, verifiedRoster.body.devices.find(d => d.id === identity.id)?.memberId) };
+    }
+    return handoversRead.list;
+  };
+  /**
+   * `adopted` adds members the host let in with the room's earlier history, which `before` did not
+   * (src/browser/roster-newcomers.ts), as the browser's exchangeEarlier: this device asks everyone it reaches again when
+   * its own member is among them, and hands the others' devices what it holds, with a page that has them ask for the
+   * messages (nothing in it, more to come). Whichever side takes the roster last starts the exchange.
+   */
+  const exchangeEarlier = (before: SignedRoster, adopted: SignedRoster) => {
+    const given = newlyShared(before, adopted);
+    if (!given.size || rosterHeld()) return;
+    const others = adopted.body.devices.filter(d => d.id !== identity.id);
+    if (given.has(adopted.body.devices.find(d => d.id === identity.id)?.memberId ?? '')) {
+      historyCursors.clear();
+      for (const d of others) if (peers.has(d.id) || status?.devices?.some(s => s.id === d.id && s.session)) requestSync(d.id);
+      return;
+    }
+    for (const { id, memberId } of others) {
+      if (!given.has(memberId)) continue;
+      const peer = peers.get(id);
+      if (peer?.queue && hasLiveWebRtc(id)) sendState(id, peer);
+      else if (relayClient?.isConnected() && trust.has(id)) for (const chunk of stateChunksFor(id)) sendViaRelay(chunk, 'primary', [id]);
+      else continue;
+      sendHistoryPackets(id, [{ kind: 'history', roomId: agent.roomId, entries: [], more: true }], peer);
     }
   };
   const resyncDue = (peerId: string, peer: Peer) => { if (peer.queue && peer.resync.due(peer.queue)) sendState(peerId, peer); };
@@ -7022,10 +7634,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
    */
   const ensureVfsEpochAndGrants = () => transaction(async () => {
     if (!vfsEngine || !verifiedRoster || !status?.memberId) return;
+    const roster = verifiedRoster;
     // The host role is the roster's, judged again at every roster this bridge takes, never the service's ownerId
     // (src/browser/peers.ts, the same gate).
-    const isRosterHost = agent.person && verifiedRoster.body.host === identity.id;
-    // 1. Bootstrap Epoch 1 automatically on host startup once the host-signed roster is ready.
+    const isRosterHost = agent.person && roster.body.host === identity.id;
+    const isRosterAdmin = agent.person && !isRosterHost && Boolean(canDeviceAdminRoster(roster.body, identity.id));
+    const hostDeviceOnline = Boolean(status?.devices?.some(d => d.id === roster.body.host && d.session));
+    const canRotateVfs = isRosterHost || (isRosterAdmin && (roster.body.by === identity.id || !hostDeviceOnline));
+    // 1. Bootstrap Epoch 1 automatically on host startup once the host-signed roster is ready (strictly host-only).
     if (vfsEngine.keyring.activeEpoch === 0 && isRosterHost) {
       try {
         const boot = await vfsEngine.bootstrapEpoch1(verifiedRoster);
@@ -7035,10 +7651,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
       return;
     }
-    // 2. Host rotates to Epoch e+1 when a newly revoked device appears in the verified roster, or one a handoff retired
+    // 2. Host (or eligible Admin when Host is offline or Admin signed the removal roster) rotates to Epoch e+1 when a
+    //    newly revoked device appears in the verified roster, or one a handoff retired
     //    (checked against persisted `keyring.hasRotatedRevoked` so restarts never mint duplicate epochs).
     //    Rate-limited per room (#422): removals arriving inside the window fold into the next scheduled turn.
-    if (vfsEngine.keyring.activeEpoch >= 1 && isRosterHost) {
+    if (vfsEngine.keyring.activeEpoch >= 1 && canRotateVfs) {
       if (vfsKeyTurnPacerEngine !== vfsEngine) {
         const turnTimes: number[] = [];
         for (const ep of vfsEngine.keyring.listEpochs()) {
@@ -7651,11 +8268,12 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         if (member?.role !== 'agent' || member.operatorId !== self.memberId || (link.replaceMemberId && member.id !== link.replaceMemberId)) continue;
         if (roster.body.devices.some(e => e.id === d.id) || roster.body.removed.some(e => e.id === d.id) || admittedHere(agent.dir, d)) continue;
         if (!await verifyJoinProof(link.key, agent.roomId, d.publicKey, d.joinProof)) continue;
-        try { recordLocalAgent(agent.dir, { id: d.id, publicKey: d.publicKey }, { operatorId: self.memberId, memberId: d.memberId }, Date.now(), link.workspace === true); dropAgentLink(agent.dir, link.key); } catch { /* Matched again next pass. */ }
+        try { recordLocalAgent(agent.dir, { id: d.id, publicKey: d.publicKey }, { operatorId: self.memberId, memberId: d.memberId }, Date.now(), link); dropAgentLink(agent.dir, link.key); } catch { /* Matched again next pass. */ }
         break;
       }
     }
     const hostMember = roster.body.devices.find(d => d.id === roster.body.host)?.memberId;
+    const selfIsAdmin = self.memberId !== hostMember && isRoomAdminMember(roster.body, self.memberId);
     settleLocalAdmissions(agent.dir, roster, current);
     const local = [...readLocalAgents(agent.dir), ...readLocalAdmissions(agent.dir)];
     if (!local.length) return;
@@ -7670,11 +8288,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       // Only under the member it was admitted as: a device re-presented under another member, role or operator is not.
       if (!bindingHolds(known.member, dev, current.members, roster)) continue;
       const member = current.members?.find(m => m.id === dev.memberId);
-      if (self.memberId !== hostMember && (!known.bound || !(dev.memberId === self.memberId || (member?.role === 'agent' && member.operatorId === self.memberId)))) continue;
+      // Admins may certify newcomers, regular members/agents, and their own companions/agents, but never the host member
+      // or another admin member.
+      if (selfIsAdmin && (dev.memberId === hostMember || (dev.memberId !== self.memberId && isRoomAdminMember(roster.body, dev.memberId)))) continue;
+      if (self.memberId !== hostMember && !selfIsAdmin && (!known.bound || !(dev.memberId === self.memberId || (member?.role === 'agent' && member.operatorId === self.memberId)))) continue;
       const role: 'human' | 'agent' = member?.role === 'agent' ? 'agent' : 'human';
       const done = `${dev.id}|${roster.body.version}|${dev.encSig}`;
       if (certified.has(done)) continue;
-      if (self.memberId !== hostMember && !memberCertLimiter.allow(self.memberId, dev.id, now())) continue;
+      if (self.memberId !== hostMember && !selfIsAdmin && !memberCertLimiter.allow(self.memberId, dev.id, now())) continue;
       const bound = await verifyEncBinding(dev.publicKey, { room: agent.roomId, deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig)
         || await verifyEncBinding(dev.publicKey, { room: '*', deviceId: dev.id, enc: dev.enc, encVersion: dev.encVersion }, dev.encSig);
       if (!bound) continue;
@@ -7686,7 +8307,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         // newer roster taken meanwhile stops it here; the next pass certifies against the roster then.
         if (verifiedRoster !== roster || rosterHeld()) return;
         await agent.command('roster-delegate', { entry: { ...entry, cert } });
-        if (self.memberId !== hostMember) memberCertLimiter.record(self.memberId, dev.id, now());
+        if (self.memberId !== hostMember && !selfIsAdmin) memberCertLimiter.record(self.memberId, dev.id, now());
         certified.add(done);
         if (certified.size > 256) certified.clear();
       } catch (error) {
@@ -7725,10 +8346,11 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const linkedRequests = linkKey ? await requestsByLink(agent.roomId, linkKey, current.requests, linkVerdicts) : [];
     const self = agent.deviceId();
     const trusted = self ? pageTrust(current, trust, self, attestedRequests, { ...(linkKey ? { key: linkKey } : {}), linkedRequests, stale: rosterStale() }) : undefined;
-    // Who the page treats as host comes from the verified roster, not from the service (pageOwnerId).
+    // Who the page treats as host and room admins comes from the verified roster, not from the service.
     const ownerId = pageOwnerId(current, trust);
-    const { ownerId: _serviceOwner, ...shown } = rest;
-    return [{ ...shown, ...(ownerId ? { ownerId } : {}) }, trusted];
+    const adminIds = pageAdminIds(current, trust);
+    const { ownerId: _serviceOwner, adminIds: _serviceAdmins, ...shown } = rest;
+    return [{ ...shown, ...(ownerId ? { ownerId } : {}), ...(adminIds ? { adminIds } : {}) }, trusted];
   };
   /** Recomputes the trusted devices from the verified roster and the certificates the status carries (roster-trust.ts). */
   const refreshTrust = async (current: RoomStatus) => {
@@ -7755,7 +8377,13 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     if (trustedBefore.size > 4096) { trustedBefore.clear(); trustedMembers.clear(); }
     for (const entry of trust.entries) { trustedBefore.add(entry.id); trustedMembers.set(entry.id, { memberId: entry.memberId, role: entry.role }); }
     vfsEngine?.noteRosterStanding?.(trust.anchored && !trust.has(identity.id));
+    // With the new roster's devices trusted: what it shares of the earlier history goes round (exchangeEarlier).
+    const due = earlierDue;
+    earlierDue = undefined;
+    if (due && roster) exchangeEarlier(due, roster);
   };
+  /** The roster held before the ones taken since the last refreshTrust, whose earlier-history shares are to be acted on. */
+  let earlierDue: SignedRoster | undefined;
   /** Takes `adopted` (verified against `anchor`) as this bridge's roster, unless another one was taken meanwhile. */
   const adoptRoster = async (
     anchor: SignedRoster | undefined,
@@ -7773,6 +8401,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     // pin, but this bridge trusts nobody by it until the host publishes one that lists capable devices only.
     rosterAnchor = adopted.roster;
     verifiedRoster = rosterUsable(adopted.roster) ? adopted.roster : undefined;
+    earlierDue ??= anchor;
     if (!verifiedRoster) trustNotice(`roster-nocap:${adopted.roster.body.version}`, `roster ${adopted.roster.body.version} lists devices without a capability statement (a host on an older release): trusting no device until the host updates`);
     highestRosterVersion = Math.max(highestRosterVersion, adopted.roster.body.version);
     pinnedHost = adopted.host;
@@ -7996,6 +8625,37 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           trustNotice('roster-lost', LOST_ANCHOR_NOTICE);
         } else if (!anchor && floorLost) {
           trustNotice('roster-floor-lost', FLOOR_LOST_NOTICE);
+        } else if (!anchor && incoming.body.by !== undefined) {
+          const minVersion = Math.max(highestRosterVersion, 0);
+          if (minVersion > 0 && incoming.body.version < minVersion) {
+            trustNotice(`roster-bad:${incoming.body.version}:Roster rollback rejected`, `roster rejected: version ${incoming.body.version} < minVersion ${minVersion}`);
+          } else if (!rosterCatchUp || rosterCatchUp.version < incoming.body.version || now() - rosterCatchUp.at >= ROSTER_CATCH_UP_RETRY_MS) {
+            rosterCatchUp = { version: incoming.body.version, at: now() };
+            const verifiedChain = await verifyAdminTipFromHostChain({
+              roomId: agent.roomId,
+              incoming,
+              expectedHostPin: pinnedHost,
+              entryChecks: rosterEntryChecks,
+              fetch: async (since, opts) => {
+                const payload = opts?.fromHost ? { since, fromHost: true } : { since };
+                return answerFields('roster-chain', payload, await agent.command('roster-chain', payload));
+              },
+              now: clock,
+            });
+            if (!verifiedChain.ok) {
+              trustNotice(`roster-bad:${incoming.body.version}:${verifiedChain.reason}`, `roster rejected: ${verifiedChain.reason}`);
+            } else if (!await listsDevice(verifiedChain.roster, agent.roomId, identity.id, next.delegations)) {
+              rosterUnlisted = true;
+              trustNotice(`roster-unlisted:${incoming.body.version}`, `roster rejected: version ${incoming.body.version} does not list this bridge, which holds no roster for the room yet; it waits for the host's roster that lists it, trusting no device meanwhile`);
+            } else {
+              adopted = {
+                roster: verifiedChain.roster,
+                host: verifiedChain.host,
+                ...(verifiedChain.before ? { before: verifiedChain.before } : {}),
+                handoffs: verifiedChain.handoffs,
+              };
+            }
+          }
         } else {
           const minVersion = Math.max(highestRosterVersion, anchor ? anchor.body.version + 1 : 0);
           const verified = await verifyRoster(incoming, {
@@ -8032,10 +8692,10 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     await refreshTrust(next);
     if (rosterBehind && !rosterBehind.running) void catchUpToClaim();
     if (rosterStale()) trustNotice(`roster-stale:${rosterAnchor!.body.version}`, `room roster version ${rosterAnchor!.body.version} has not been renewed by the room's host for over ${Math.round(ROSTER_STALE_MS / 86_400_000)} days: this bridge sends nothing, opens no connection, grants no document keys and takes nothing new from other devices until a newer roster verifies (messages wait in the outbox); check this computer's connection, and if it lasts, the room's host device may be offline`);
-    // A removal this host (or failover-eligible host device) asked for that the service ignores: its rosters leave the device out regardless (F7).
+    // A removal this host (or failover-eligible host device / eligible admin) asked for that the service ignores: its rosters leave the device out regardless (F7).
     // During an upgrade (a roster from before capabilities held) too: a removal only takes devices out.
     let removals: LocalRemoval[] = [];
-    if (agent.person && rosterAnchor && isEligibleHostPublisher(rosterAnchor.body, identity.id)) {
+    if (agent.person && rosterAnchor && isEligibleRosterPublisher(rosterAnchor.body, identity.id)) {
       try { removals = localRemovalsFor(agent.dir, identity.id); } catch (error) { if (!(error instanceof RemovalsUnreadable)) throw error; removalsUnreadable = error.message; }
     }
     for (const r of removals) {
@@ -8044,16 +8704,18 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     // 2. Publish this device's ECDH key binding if missing or rotated on a relay-capable coordinator.
     const selfDev = next.devices?.find(d => d.id === identity.id);
     // The capability statement goes with it (src/browser/relay-crypto.ts, DeviceCapability); also advertise
-    // `hostFailover: true` once per key so rooms can engage multi-device host failover without looping against old servers.
+    // `hostFailover: true` and `roomAdmins: true` once per key so rooms can engage multi-device host failover and Option 1 admins without looping against old servers.
     const keyShown = !!selfDev?.enc && selfDev.enc === identity.encPublicKey && selfDev.encVersion === identity.encVersion;
     const capKey = `${identity.encPublicKey}|${identity.encVersion}`;
     const capShown = keyShown && await agent.capabilityShown(selfDev);
     const needsFailoverFlag = capShown && selfDev?.hostFailover !== true && hostFailoverAskedFor !== capKey;
-    if ((next.relayUrl || next.roster) && next.memberId && selfDev && (!capShown || needsFailoverFlag) && now() - lastEncPublishAt >= (keyShown && !needsFailoverFlag ? 60_000 : 5_000)) {
+    const needsAdminsFlag = capShown && selfDev?.roomAdmins !== true && roomAdminsAskedFor !== capKey;
+    if ((next.relayUrl || next.roster) && next.memberId && selfDev && (!capShown || needsFailoverFlag || needsAdminsFlag) && now() - lastEncPublishAt >= (keyShown && !needsFailoverFlag && !needsAdminsFlag ? 60_000 : 5_000)) {
       lastEncPublishAt = now();
       try {
-        await agent.command('profile', { ...(await agent.encBinding()), hostFailover: true });
+        await agent.command('profile', { ...(await agent.encBinding()), hostFailover: true, roomAdmins: true });
         hostFailoverAskedFor = capKey;
+        roomAdminsAskedFor = capKey;
       } catch (error) {
         log(`enc publish: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -8064,8 +8726,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
     const canFailoverHere = !!rosterAnchor
       && Boolean(canDeviceFailoverHost(rosterAnchor.body, identity.id))
       && roomSupportsHostFailover(next, identity.id, { removedIds });
-    // A setting or share asked for on this device's page is for the roster's host (or failover-ready host device) to sign.
-    if (agent.person && rosterAnchor && rosterAnchor.body.host !== identity.id && !canFailoverHere) {
+    const adminsReady = !!rosterAnchor && roomSupportsAdmins(next, identity.id, { removedIds });
+    const canAdminHere = !!rosterAnchor
+      && rosterAnchor.body.host !== identity.id
+      && !canFailoverHere
+      && Boolean(canDeviceAdminRoster(rosterAnchor.body, identity.id))
+      && adminsReady;
+    // A setting or share asked for on this device's page is for the roster's host (or failover host / eligible admin) to sign.
+    if (agent.person && rosterAnchor && rosterAnchor.body.host !== identity.id && !canFailoverHere && !canAdminHere) {
       wantedHistory(agent.dir, rosterAnchor, false);
       wantedShares(agent.dir, rosterAnchor, false);
     }
@@ -8081,7 +8749,18 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
       }
       // One kept before a restart and not adopted yet is adopted now, never signed again.
       for (const step of unpublished) if (rosterAnchor && step.body.version === rosterAnchor.body.version + 1) await adoptOwn(step, next);
-      // Reconcile any persisted multi-device CAS candidate against the current anchor and served roster.
+      // Pick up any `roster-pending-cas.json` written by a concurrent `transferHostOnAgent` call in the same `agent.dir`
+      // so `runBridge` can never sign a competing v+1 while a host transfer is in flight or awaiting confirmation.
+      if (!pendingCas && !pendingCasLost) {
+        try {
+          const onDisk = agent.rosterPendingCas();
+          if (onDisk) pendingCas = onDisk;
+        } catch (error) {
+          pendingCasLost = true;
+          log(`saved pending CAS roster unreadable, so this bridge signs no roster: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      // Reconcile any persisted CAS candidate against the current anchor and served roster.
       if (pendingCas) {
         if (rosterAnchor && pendingCas.body.version <= rosterAnchor.body.version) {
           pendingCas = undefined; pendingCasStaleAt = 0; unpublishedTries = 0;
@@ -8091,19 +8770,57 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
         } else if (next.roster && await holdsStep(next.roster, pendingCas)) {
           const confirmed = next.roster;
+          const prevCandidate = pendingCas;
           pendingCas = undefined; pendingCasStaleAt = 0; unpublishedTries = 0; failoverWait = undefined;
           try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+          if (confirmed.body.version === prevCandidate.body.version + 1) await adoptOwn(prevCandidate, next);
           await adoptOwn(confirmed, next);
         }
       }
       const deliverPendingCas = async (candidate: SignedRoster) => {
+        const currentAnchor = rosterAnchor;
+        const prevHostMemberId = currentAnchor?.body.devices.find(d => d.id === currentAnchor.body.host)?.memberId;
+        const nextHostEntry = candidate.body.devices.find(d => d.id === candidate.body.host);
+        const isCrossMemberTransfer = Boolean(
+          candidate.body.tv === 1
+          && typeof candidate.transfer === 'string'
+          && nextHostEntry
+          && prevHostMemberId
+          && nextHostEntry.memberId !== prevHostMemberId,
+        );
+        const isAdminsChange = !isCrossMemberTransfer && isSetAdminsCasCandidate(currentAnchor, candidate);
         let answer: RoomStatus | undefined;
         try {
-          answer = answerFields('roster-publish', { roster: candidate }, await agent.command('roster-publish', { roster: candidate })) as RoomStatus;
+          if (isCrossMemberTransfer) {
+            const sent = {
+              memberId: nextHostEntry!.memberId,
+              roster: candidate,
+              expectedPrevVersion: candidate.body.version - 1,
+            };
+            answer = answerFields('transfer-host', sent, await agent.command('transfer-host', sent)) as RoomStatus;
+          } else if (isAdminsChange) {
+            const sent = {
+              adminIds: candidate.body.admins ?? [],
+              roster: candidate,
+              expectedPrevVersion: candidate.body.version - 1,
+            };
+            answer = answerFields('set-admins', sent, await agent.command('set-admins', sent)) as RoomStatus;
+          } else {
+            answer = answerFields('roster-publish', { roster: candidate }, await agent.command('roster-publish', { roster: candidate })) as RoomStatus;
+          }
         } catch (error) {
           if (isStaleRosterError(error)) {
             pendingCasStaleAt = now();
             failoverWait = undefined;
+            return;
+          }
+          if (isDefinitePreCommitRefusal(error)) {
+            failoverWait = undefined;
+            pendingCas = undefined;
+            pendingCasStaleAt = 0;
+            unpublishedTries = 0;
+            try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
+            log(`roster publish rejected: ${error instanceof Error ? error.message : String(error)}`);
             return;
           }
           unpublishedTries++;
@@ -8119,7 +8836,14 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         pendingCasStaleAt = 0;
         unpublishedTries = 0;
         try { agent.recordRosterPendingCas(undefined); } catch { /* ignore */ }
-        await adoptOwn(answer?.roster ?? candidate, next);
+        const confirmed = (answer?.roster as SignedRoster | undefined) ?? candidate;
+        const adoptedNext = isCrossMemberTransfer
+          ? { ...next, ownerId: nextHostEntry!.memberId }
+          : isAdminsChange
+            ? { ...next, ...(candidate.body.admins?.length ? { adminIds: candidate.body.admins } : { adminIds: undefined }) }
+            : next;
+        if (confirmed.body.version === candidate.body.version + 1) await adoptOwn(candidate, adoptedNext);
+        await adoptOwn(confirmed, adoptedNext);
       };
       if (!unpublished.length && pendingCas) {
         if (!(pendingCasStaleAt > 0 && now() - pendingCasStaleAt < HOST_FAILOVER_ONLINE_DEBOUNCE_MS)) {
@@ -8127,18 +8851,25 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
           await deliverPendingCas(pendingCas);
         }
       } else {
-        const isFailoverClaim = !!rosterAnchor && rosterAnchor.body.host !== identity.id;
-        const failoverReady = !!rosterAnchor && roomSupportsHostFailover(next, identity.id, { removedIds });
-        const multiDeviceCas = !unpublished.length && !!rosterAnchor && failoverReady && (isFailoverClaim || hasOtherFailoverHost(rosterAnchor.body, identity.id));
+        const anchorNow = rosterAnchor;
+        const isFailoverClaim = !!anchorNow && anchorNow.body.host !== identity.id && canFailoverHere;
+        const isAdminPublish = !!anchorNow && canAdminHere;
+        const failoverReady = !!anchorNow && roomSupportsHostFailover(next, identity.id, { removedIds });
+        const hasOtherAdmin = !!anchorNow && Boolean(anchorNow.body.admins?.length)
+          && anchorNow.body.devices.some(d => d.id !== identity.id && Boolean(canDeviceAdminRoster(anchorNow.body, d.id)));
+        const multiDeviceCas = !unpublished.length && !!rosterAnchor && (
+          (failoverReady && (isFailoverClaim || hasOtherFailoverHost(rosterAnchor.body, identity.id)))
+          || (adminsReady && (isAdminPublish || hasOtherAdmin))
+        );
         const servedVersion = (next.roster as { body?: { version?: unknown } } | undefined)?.body?.version;
         const servedAheadNow = !!rosterAnchor && typeof servedVersion === 'number' && servedVersion > rosterAnchor.body.version;
-        const hosting = rosterAnchor ? (rosterAnchor.body.host === identity.id || canFailoverHere) : next.ownerId === next.memberId;
+        const hosting = rosterAnchor ? (rosterAnchor.body.host === identity.id || canFailoverHere || canAdminHere) : next.ownerId === next.memberId;
         if (hosting && selfDev?.enc && selfDev.encVersion && selfDev.encSig) {
           const canPublish = removalsUnreadable === undefined && pastHistory !== 'relink' && (rosterAnchor
-            ? ((rosterAnchor.body.host === identity.id || (canFailoverHere && pastHistory === undefined))
+            ? ((rosterAnchor.body.host === identity.id || ((canFailoverHere || canAdminHere) && pastHistory === undefined))
               && !rosterBehind && !rosterFork && !rosterAhead && !servedAheadNow)
             : !next.roster && !lostAnchor && !rosterUnlisted && (!pinnedHost || identity.id.startsWith(pinnedHost)) && roomCreatedHere(agent.dir));
-          if (canPublish && (unpublishedLost || (multiDeviceCas && pendingCasLost) || unpublished.length >= MAX_ROSTER_HISTORY)) {
+          if (canPublish && (unpublishedLost || pendingCasLost || unpublished.length >= MAX_ROSTER_HISTORY)) {
             trustNotice(`roster-unsent-full:${unpublished.length}`, (unpublishedLost || pendingCasLost)
               ? 'this bridge signs no room roster: the rosters it signed that the room service has not taken yet cannot be read, so it cannot tell which versions it signed'
               : `the room service has not taken the last ${unpublished.length} rosters this bridge signed as the room's host: the other members have not received those changes, and this bridge signs no more until the service takes them`);
@@ -8151,26 +8882,36 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
             if (!keptRosters && takesServiceTimes) {
               trustNotice('roster-upgrade-history-unreadable', 'this bridge signs no room roster: the rosters it keeps cannot be read, and its next roster would take the room service\'s join times, which they bound');
             }
-            const prevHostDev = isFailoverClaim && anchor ? next.devices?.find(d => d.id === anchor.body.host) : undefined;
-            const prevHostGone = isFailoverClaim && !!anchor && (
+            const nonPrimary = isFailoverClaim || isAdminPublish;
+            const prevHostDev = nonPrimary && anchor ? next.devices?.find(d => d.id === anchor.body.host) : undefined;
+            const prevHostGone = nonPrimary && !!anchor && (
               !prevHostDev
-              || removals.some(r => r.id === anchor.body.host)
+              || (!isAdminPublish && removals.some(r => r.id === anchor.body.host))
               || next.formerDevices?.some(f => f.id === anchor.body.host)
             );
-            const prevHostOnline = isFailoverClaim && !prevHostGone && !!prevHostDev?.session;
+            const prevHostOnline = nonPrimary && !prevHostGone && !!prevHostDev?.session;
             const bridgeHistoryWanted = wantedHistory(agent.dir, anchor, true);
             const bridgeShareWanted = new Set([...wantedShares(agent.dir, anchor, true), ...admissionShares(agent.dir)]);
-            const hasLocalHostAsk = bridgeHistoryWanted !== undefined || bridgeShareWanted.size > 0;
+            const hasLocalHostAsk = bridgeHistoryWanted !== undefined
+              || bridgeShareWanted.size > 0
+              || (isAdminPublish && !!anchor && (
+                removals.some(r => rosterKnown(anchor.body).some(d => d.id === r.id) || next.devices?.some(d => d.id === r.id))
+                || [...readLocalAgents(agent.dir), ...readLocalAdmissions(agent.dir)].some(a =>
+                  next.devices?.some(d => d.id === a.id && d.publicKey === a.publicKey)
+                  && !rosterKnown(anchor.body).some(d => d.id === a.id))
+              ));
             let deferredFailover = false;
-            const built = !keptRosters && takesServiceTimes ? undefined : await buildNextHostRoster(next, identity.id, anchor, v => agent.sign(v), now(), unpublished.length ? Infinity : ROSTER_REFRESH_MS, d => {
+            const refreshWindowMs = unpublished.length ? Infinity : isAdminPublish ? ROSTER_ADMIN_REFRESH_MS : ROSTER_REFRESH_MS;
+            const built = !keptRosters && takesServiceTimes ? undefined : await buildNextHostRoster(next, identity.id, anchor, v => agent.sign(v), now(), refreshWindowMs, d => {
               const known = trust.get(d.id);
               if (known) return known.sign === d.publicKey ? { memberId: known.memberId, role: known.role, ...(known.operatorId ? { operatorId: known.operatorId } : {}) } : false;
               return localAdmissionBinding(agent.dir, d, next, anchor) ?? false;
-            }, await agent.capability(), removals, unpublished.length > 0, trustedBefore, id => trust.get(id) ?? trustedMembers.get(id), keptRosters ?? [], bridgeHistoryWanted, bridgeShareWanted, (() => {
+            }, await agent.capability(), removals, unpublished.length > 0, trustedBefore, id => trust.get(id) ?? trustedMembers.get(id), keptRosters ?? [], bridgeHistoryWanted, bridgeShareWanted, () => new Set(admissionEarlierShares(agent.dir)), (() => {
               const kr = vfsEngine && vfsEngine.keyring.activeEpoch >= 1 ? vfsEngine.keyring : undefined;
               const base = {
                 allowFailover: isFailoverClaim,
-                ...(isFailoverClaim && anchor ? {
+                asAdmin: isAdminPublish,
+                ...(nonPrimary && anchor ? {
                   shouldDefer: () => {
                     if (!prevHostOnline || hasLocalHostAsk) {
                       failoverWait = undefined;
@@ -8475,6 +9216,7 @@ export async function runBridge(agent: BrowserAgent, log: (line: string) => void
         rules = {
           floor: next.settings.floor,
           ...(next.settings.agentLoopGuard ? { agentLoopGuard: next.settings.agentLoopGuard } : {}),
+          ...(next.settings.decisionRules ? { decisionRules: next.settings.decisionRules } : {}),
           agentAssignmentsWake: next.settings.agentAssignmentsWake,
           // The verified roster's, never the room service's copy (src/browser/state-boundary.ts).
           historyForNewcomers: historyForNewcomers(verifiedRoster),
@@ -8767,6 +9509,9 @@ function endMemberGap(agent: BrowserAgent) {
   try { rmSync(join(agent.dir, LIVE, MEMBER_GAP_FILE), { force: true }); } catch { /* The next snapshot tries again. */ }
 }
 
+/** An ask made this shortly before an agent joined still reaches it: its author's clock may be behind the host's. */
+const EARLIER_CLOCK_SLACK_MS = 5 * 60_000;
+
 /** The cursors one `listen` works from; `history` marks a first listen, which answers with the conversation so far. */
 export type ListenPlan = { after?: string; boardAfter?: number; decisionsAfter?: number; outcomesAfter?: number; history: boolean };
 
@@ -8784,7 +9529,9 @@ export function listenSnapshot(agent: BrowserAgent, plan: ListenPlan, historyDue
   // Decisions asking for this agent's advice, and its own decisions that resolved (wake on consensus).
   const ops = agent.decisionOps(), decisionCursor = agent.decisionCursor(ops);
   // An ask wakes the agent under the same author rules as a message: in humans-first rooms, only a person's.
-  const since = (seq: number) => decisionWakes(ops.map(p => p.body), agent.members(), view.memberId!, ops.filter(p => p.seq > seq).map(p => p.body), creator => authorWakes(view, view.memberId!, creator));
+  // What the host shared of the room from before this agent joined is no news either (earlierBefore), give or take the clocks.
+  const joined = agent.earlierBefore(), news = joined === undefined ? 0 : joined - EARLIER_CLOCK_SLACK_MS;
+  const since = (seq: number) => decisionWakes(ops.map(p => p.body), agent.members(), view.memberId!, ops.filter(p => p.seq > seq && p.body.at >= news).map(p => p.body), creator => authorWakes(view, view.memberId!, creator));
   const asks = decisionsAfter === undefined ? { asked: [], resolved: [], withdrawn: [] } : since(decisionsAfter);
   // Asks wake from decisionsAfter, outcomes of the agent's own decisions only from outcomesAfter: older ones are old news.
   const wakes = outcomesAfter === undefined || decisionsAfter === undefined || outcomesAfter <= decisionsAfter ? asks : { ...since(outcomesAfter), asked: asks.asked };
@@ -9780,11 +10527,11 @@ export function describeDecision(agent: BrowserAgent, d: Decision, curation: Top
     ...(d.topicTag ? { topicTag: d.topicTag } : {}),
     ...decisionTopicOverlayFields(curation, d),
     options: d.options.map(o => ({ id: o.id, label: o.label, people: d.tally.tally[o.id] ?? 0 })),
-    ...(d.closesAt ? { closesAt: safeIso(d.closesAt) } : {}),
+    ...(deadlineOf(d) ? { closesAt: safeIso(deadlineOf(d)!) } : {}),
     // An outcome is final only once every vote it counted has arrived here (verified); uncounted: people who voted again after the vote the close counted.
     ...(d.state === 'closed' && d.outcome ? { outcome: { result: d.outcome.result, options: d.outcome.optionIds.map(label), voters: d.outcome.voters, people: d.outcome.people,
       verified: d.verified, ...(d.uncounted ? { uncounted: d.uncounted } : {}) } }
-      : { leading: d.tally.result === 'no-votes' ? [] : d.tally.optionIds.map(label), voters: d.tally.voters, people: d.tally.people, settled: d.settled }),
+      : { leading: d.tally.result === 'no-votes' ? [] : d.tally.optionIds.map(label), voters: d.tally.voters, people: d.tally.people, ...(d.votesNeeded ? { votesNeeded: d.votesNeeded } : {}), settled: d.settled }),
     votes: d.votes.map(v => {
       const ids = voteOptionIds(v);
       return {
@@ -10559,10 +11306,12 @@ export async function buildNextHostRoster(
   trustedMember: (id: string) => { memberId: string; role: 'human' | 'agent' } | undefined = () => undefined,
   /** The rosters this bridge keeps (roster-stamp.ts stampAdmissions bounds the service's times at an upgrade by them). */
   kept: readonly SignedRoster[] = [],
-  /** History for newcomers as the host set it (HISTORY_WANTED_FILE); otherwise the roster before's, and off in a first roster. */
-  history?: boolean,
+  /** What new members can see as the host set it (HISTORY_WANTED_FILE); otherwise the roster before's, and only what is sent after they join in a first roster. */
+  history?: NewcomerMode,
   /** Members the host shares the workspace with (WORKSPACE_SHARE_FILE, src/browser/roster-workspace.ts). */
   share?: ReadonlySet<string>,
+  /** Whom the host's admissions let in with the room's earlier history (admissionEarlierShares), read with the devices this roster adds. */
+  earlier?: () => ReadonlySet<string>,
   /** Optional removal-list bounds, keyring pruning hooks (#422), and failover controls (#363). */
   removalBounds?: {
     maxRemoved?: number;
@@ -10572,11 +11321,35 @@ export async function buildNextHostRoster(
     wasDeviceTurned?: (deviceId: string) => boolean;
     prunedRemoved?: Set<string>;
     allowFailover?: boolean;
+    asAdmin?: boolean;
     shouldDefer?: () => boolean;
   },
 ): Promise<SignedRoster | undefined> {
+  const asAdmin = !!removalBounds?.asAdmin;
+  if (asAdmin && !currentRoster) return undefined;
+  const protectedMembers = asAdmin && currentRoster
+    ? new Set<string>([...(rosterHostMember(currentRoster) ? [rosterHostMember(currentRoster)!] : []), ...(currentRoster.body.admins ?? [])])
+    : undefined;
+  const adminSelfMemberId = asAdmin && currentRoster
+    ? currentRoster.body.devices.find(d => d.id === hostDeviceId)?.memberId
+    : undefined;
+  const prevProtectedActive = new Map<string, RosterEntry>();
+  const prevProtectedWaiting = new Map<string, RosterEntry>();
+  if (protectedMembers && currentRoster) {
+    for (const d of currentRoster.body.devices) {
+      if (protectedMembers.has(d.memberId)) prevProtectedActive.set(d.id, d);
+    }
+    for (const d of currentRoster.body.waiting ?? []) {
+      if (protectedMembers.has(d.memberId)) prevProtectedWaiting.set(d.id, d);
+    }
+  }
   const entries: RosterEntry[] = [];
+  if (protectedMembers) {
+    for (const prevDev of prevProtectedActive.values()) entries.push(prevDev);
+    for (const prevDev of prevProtectedWaiting.values()) entries.push(prevDev);
+  }
   for (const dev of status.devices || []) {
+    if (prevProtectedActive.has(dev.id) || prevProtectedWaiting.has(dev.id)) continue;
     // A device this host asked to remove stays out, whether or not the service removed it (localRemovalsFor).
     if (dev.id !== hostDeviceId && removals.some(r => r.id === dev.id)) continue;
     // A device the roster removed, revoked or not, stays out unless this host admitted that key again since the removal
@@ -10601,6 +11374,8 @@ export async function buildNextHostRoster(
     if (!listed && dev.id !== hostDeviceId && !given) continue;
     const binding: RosterBinding = listed ? { memberId: listed.memberId, role: listed.role, ...(listed.operatorId ? { operatorId: listed.operatorId } : {}) }
       : typeof given === 'object' ? given : serviceBinding(dev, status);
+    // An admin may never add a new device under the host member or another admin member.
+    if (protectedMembers && protectedMembers.has(binding.memberId) && binding.memberId !== adminSelfMemberId) continue;
     entries.push({
       id: dev.id,
       sign: dev.publicKey,
@@ -10620,20 +11395,34 @@ export async function buildNextHostRoster(
   if (!(now < MAX_ROSTER_TIME)) return undefined;
   const stamped = stampAdmissions(entries, { current: currentRoster, now, serviceTime: e => memberJoinedAt(status, e.memberId), kept });
   // The member record never drops anyone: once it is full, a new member stays out (src/browser/roster-trust.ts).
-  const hostMemberId = stamped.find(e => e.id === hostDeviceId)?.memberId;
+  const hostMemberId = asAdmin && currentRoster ? rosterHostMember(currentRoster) : stamped.find(e => e.id === hostDeviceId)?.memberId;
   const recorded = nextMemberJoins(currentRoster, stamped, hostMemberId, { at: freshAdmissionTime(currentRoster, now) });
-  recorded.memberJoins = withWorkspace(currentRoster, recorded.memberJoins, history ?? currentRoster?.body.historyForNewcomers === true, shareMembers(share ?? [], recorded.entries));
+  const mode = history ?? newcomerMode(currentRoster);
+  recorded.memberJoins = withWorkspace(currentRoster, recorded.memberJoins, mode === 'since', shareMembers(share ?? [], recorded.entries));
+  recorded.memberJoins = withEarlier(currentRoster, recorded.memberJoins, shareMembers(earlier?.() ?? [], recorded.entries));
   if (recorded.refused.length) console.warn(`The roster records ${MAX_ROSTER_MEMBERS} members, its most: not listing new member(s) ${recorded.refused.map(id => id.slice(0, 8)).join(', ')}.`);
   entries.splice(0, entries.length, ...recorded.entries);
   if (!entries.some(e => e.id === hostDeviceId)) return undefined;
   // Capabilities (src/browser/relay-crypto.ts, DeviceCapability): this bridge's own (`capability`, else as its record
   // relays it), another device's as its record relays it, every one checked against the device's key. A device without one at the required level waits (RosterBody.waiting)
   // with its time and member kept, and is listed again, without a new admission, once it presents one.
-  const split = await splitByCapability(entries, {
+  // When signing as an admin, existing protected host/admin entries bypass `splitByCapability` so they remain byte-identical.
+  const entriesToSplit = protectedMembers
+    ? entries.filter(e => !prevProtectedActive.has(e.id) && !prevProtectedWaiting.has(e.id))
+    : entries;
+  const split = await splitByCapability(entriesToSplit, {
     roomId: status.roomId, current: currentRoster,
     offered: id => (id === hostDeviceId && capability ? capability : status.devices?.find(d => d.id === id)?.cap),
   });
+  if (protectedMembers) {
+    split.devices.push(...prevProtectedActive.values());
+    split.devices.sort((a, b) => a.id.localeCompare(b.id));
+    split.waiting.push(...prevProtectedWaiting.values());
+    split.waiting.sort((a, b) => a.id.localeCompare(b.id));
+  }
   if (!split.devices.some(e => e.id === hostDeviceId)) return undefined;
+  const effectiveHostId = asAdmin && currentRoster ? currentRoster.body.host : hostDeviceId;
+  if (!split.devices.some(e => e.id === effectiveHostId)) return undefined;
 
   const activeIds = new Set(entries.map(e => e.id));
   const removedMap = new Map<string, RemovedRosterEntry>();
@@ -10641,6 +11430,7 @@ export async function buildNextHostRoster(
     if (!activeIds.has(prev.id)) removedMap.set(prev.id, prev);
   }
   for (const former of status.formerDevices || []) {
+    if (prevProtectedActive.has(former.id) || prevProtectedWaiting.has(former.id)) continue;
     // Only for a device this host trusts or admitted, or one a roster named removed: a removal the service reports for
     // an id it made up would otherwise be a change the service alone calls for. The first roster takes what it reports.
     const listedInCurrent = !!currentRoster && rosterKnown(currentRoster.body).some(d => d.id === former.id);
@@ -10666,7 +11456,7 @@ export async function buildNextHostRoster(
     }
   }
   for (const asked of removals) {
-    if (activeIds.has(asked.id) || asked.id === hostDeviceId) continue;
+    if (activeIds.has(asked.id) || asked.id === hostDeviceId || prevProtectedActive.has(asked.id) || prevProtectedWaiting.has(asked.id)) continue;
     const kept = removedMap.get(asked.id);
     const member = kept?.memberId ? removedMemberOf({ memberId: kept.memberId, role: kept.person ? 'human' : 'agent' })
       : removedMemberOf((currentRoster ? rosterKnown(currentRoster.body) : []).find(d => d.id === asked.id) ?? trustedMember(asked.id));
@@ -10691,14 +11481,21 @@ export async function buildNextHostRoster(
 
   // Carry forward verified member ADKs whose signing device remains an active human device of that member, and fold
   // newly signed ADKs from `status.memberAdks` so a bridge failover never drops registered Account Delegation Keys.
+  // When signing as an admin, protected host/admin member ADKs remain byte-identical to `currentRoster`.
   const activeHumanDevices = new Map(split.devices.filter(d => d.role === 'human').map(d => [d.id, d]));
   const adkMap = new Map<string, MemberAdk>();
   for (const prev of currentRoster?.body.memberAdks ?? []) {
+    if (protectedMembers?.has(prev.memberId)) {
+      adkMap.set(prev.memberId, prev);
+      continue;
+    }
     const byDev = activeHumanDevices.get(prev.by);
     if (byDev && byDev.memberId === prev.memberId) adkMap.set(prev.memberId, prev);
   }
   for (const candidate of status.memberAdks ?? []) {
     if (!isValidMemberAdkShape(candidate)) continue;
+    if (protectedMembers && protectedMembers.has(candidate.memberId) && candidate.memberId !== adminSelfMemberId) continue;
+    if (protectedMembers && adkMap.has(candidate.memberId)) continue;
     const byDev = activeHumanDevices.get(candidate.by);
     if (!byDev || byDev.memberId !== candidate.memberId) continue;
     const prev = adkMap.get(candidate.memberId);
@@ -10709,20 +11506,28 @@ export async function buildNextHostRoster(
   }
   const memberAdks = [...adkMap.values()].sort((a, b) => a.memberId.localeCompare(b.memberId));
 
-  const wantHistory = history ?? currentRoster?.body.historyForNewcomers === true;
+  // Carry forward host-signed `admins` (stripping any departed/removed admin when host signs; verbatim when admin signs).
+  const nextAdmins = asAdmin
+    ? [...(currentRoster?.body.admins ?? [])]
+    : (currentRoster?.body.admins ?? []).filter(id =>
+      id !== hostMemberId
+      && split.devices.some(d => d.memberId === id && d.role === 'human' && !d.cert)
+    );
+
   // Who is in the room (listed or waiting for a capability), and the removals, call for a roster; a new encryption key or
   // capability statement too unless `onlyMembership`; what the service alone reports of a device (`wakeable`) never
   // does: it rides on the next roster signed for another reason.
   const place = (e: RosterEntry) => `${e.id}|${e.sign}|${e.memberId}|${e.role}|${e.operatorId ?? ''}`;
   const signed = ({ wakeable: _, ...entry }: RosterEntry) => entry;
-  const compareCurrent = !!currentRoster && (currentRoster.body.host === hostDeviceId || !!removalBounds?.allowFailover);
+  const compareCurrent = !!currentRoster && (currentRoster.body.host === hostDeviceId || !!removalBounds?.allowFailover || asAdmin);
   const unchanged = compareCurrent
-    && (currentRoster.body.historyForNewcomers === true) === wantHistory
+    && newcomerMode(currentRoster) === mode
     && currentRoster.body.devices.map(place).join('\n') === split.devices.map(place).join('\n')
     && (currentRoster.body.waiting ?? []).map(place).join('\n') === split.waiting.map(place).join('\n')
     && canonicalJson(currentRoster.body.removed) === canonicalJson(removed)
     && canonicalJson(currentRoster.body.memberJoins ?? null) === canonicalJson(recorded.memberJoins)
     && canonicalJson(currentRoster.body.memberAdks ?? null) === canonicalJson(memberAdks.length ? memberAdks : null)
+    && canonicalJson(currentRoster.body.admins ?? null) === canonicalJson(nextAdmins.length ? nextAdmins : null)
     && (onlyMembership || (canonicalJson(currentRoster.body.devices.map(signed)) === canonicalJson(split.devices.map(signed))
       && canonicalJson((currentRoster.body.waiting ?? []).map(signed)) === canonicalJson(split.waiting.map(signed))));
   // A roster signed ahead of this clock (a host clock that ran ahead) is replaced too, so its `at` comes back.
@@ -10737,15 +11542,16 @@ export async function buildNextHostRoster(
     prev: currentRoster ? await hashRosterBody(currentRoster.body) : '',
     // This bridge's clock, even behind the roster before: admission times, not `at`, carry the order.
     at: rosterSignedAt(now),
-    host: hostDeviceId,
+    host: effectiveHostId,
     devices: split.devices,
     removed,
     memberJoins: recorded.memberJoins,
     ...(split.waiting.length ? { waiting: split.waiting } : {}),
-    ...(wantHistory ? { historyForNewcomers: true as const } : {}),
+    ...newcomerFields(currentRoster, mode, now),
     ...(memberAdks.length ? { memberAdks } : {}),
+    ...(nextAdmins.length ? { admins: nextAdmins } : {}),
   };
-  return signRoster(body, signFn);
+  return signRoster(body, signFn, asAdmin ? { by: hostDeviceId } : undefined);
 }
 
 /**
@@ -10788,11 +11594,11 @@ export function wantShare(dir: string, memberId: string, roster: SignedRoster | 
   askedAgain(dir);
 }
 /** What the person asked for on this device's page that no roster carries yet, and whether a request was dropped (RoomStatus.trust). */
-export function askedOf(dir: string): { asked?: { history?: boolean; share?: string[] }; askDropped?: true } {
-  const history = readJson<{ on?: unknown }>(join(dir, HISTORY_WANTED_FILE), {}).on;
+export function askedOf(dir: string): { asked?: { history?: NewcomerMode; share?: string[] }; askDropped?: true } {
+  const history = wantedMode(readJson<{ mode?: unknown; on?: unknown }>(join(dir, HISTORY_WANTED_FILE), {}));
   const share = readJson<{ ids?: unknown }>(join(dir, WORKSPACE_SHARE_FILE), {}).ids;
   const ids = Array.isArray(share) ? share.filter((id): id is string => typeof id === 'string').slice(0, MAX_WANTED_SHARES) : [];
-  const asked = { ...(typeof history === 'boolean' ? { history } : {}), ...(ids.length ? { share: ids } : {}) };
+  const asked = { ...(history ? { history } : {}), ...(ids.length ? { share: ids } : {}) };
   return { ...(Object.keys(asked).length ? { asked } : {}), ...(existsSync(join(dir, ASK_DROPPED_FILE)) ? { askDropped: true as const } : {}) };
 }
 
@@ -10929,6 +11735,7 @@ function hydrateAgentFromStatusAndSealed(
   const settings: RoomRules = {
     floor: status.settings?.floor ?? 'humans-first',
     ...(status.settings?.agentLoopGuard ? { agentLoopGuard: status.settings.agentLoopGuard } : {}),
+    ...(status.settings?.decisionRules ? { decisionRules: status.settings.decisionRules } : {}),
     agentAssignmentsWake: !!status.settings?.agentAssignmentsWake,
     // The roster's value, never the service's copy (src/browser/state-boundary.ts).
     historyForNewcomers: historyForNewcomers(roster),
@@ -11068,9 +11875,13 @@ async function fetchStatusAndVerifyRoster(
   const capKey = `${identity.encPublicKey}|${identity.encVersion}`;
   const needsKeyOrCap = !selfDev?.enc || selfDev.enc !== identity.encPublicKey || selfDev.encVersion !== identity.encVersion || !await agent.capabilityShown(selfDev);
   const needsFailoverFlag = !agent.stateless && selfDev?.hostFailover !== true && agent.hostFailoverAdvertised() !== capKey;
-  if (needsKeyOrCap || needsFailoverFlag) {
-    await agent.command('profile', { ...(await agent.encBinding()), hostFailover: true });
-    if (!agent.stateless) agent.recordHostFailoverAdvertised(capKey);
+  const needsAdminsFlag = !agent.stateless && selfDev?.roomAdmins !== true && agent.roomAdminsAdvertised() !== capKey;
+  if (needsKeyOrCap || needsFailoverFlag || needsAdminsFlag) {
+    await agent.command('profile', { ...(await agent.encBinding()), hostFailover: true, roomAdmins: true });
+    if (!agent.stateless) {
+      agent.recordHostFailoverAdvertised(capKey);
+      agent.recordRoomAdminsAdvertised(capKey);
+    }
   }
   const relay = await agent.createRelayClient({
     relayUrl: status.relayUrl,
@@ -11195,6 +12006,41 @@ async function fetchStatusAndVerifyRoster(
         }
         if (caught.before && caught.before !== anchor) agent.recordVerifiedRoster(caught.before);
       } catch { /* Kept at the next verification. */ }
+    }
+  } else if (!anchor && status.roster.body.by !== undefined) {
+    if (effectiveMinVersion > 0 && status.roster.body.version < effectiveMinVersion) {
+      check = { ok: false, reason: `Roster rollback rejected: version ${status.roster.body.version} < minVersion ${effectiveMinVersion}` };
+    } else {
+      const verifiedChain = await verifyAdminTipFromHostChain({
+        roomId: agent.roomId,
+        incoming: status.roster,
+        expectedHostPin,
+        fetch: async (since, opts) => {
+          const payload = opts?.fromHost ? { since, fromHost: true } : { since };
+          return answerFields('roster-chain', payload, await agent.command('roster-chain', payload));
+        },
+        now: (verifyOptions.now ?? Date.now)(),
+      });
+      check = verifiedChain.ok
+        ? { ok: true, hostDeviceId: verifiedChain.host }
+        : { ok: false, reason: verifiedChain.reason };
+      if (verifiedChain.ok && !agent.stateless) {
+        try {
+          let replaced = false;
+          for (const step of verifiedChain.handoffs) {
+            if (restartHistory && !replaced) {
+              agent.replaceRosterHistory(step, verifiedChain.host);
+              replaced = true;
+              restartHistory = false;
+            } else {
+              agent.recordVerifiedRoster(step);
+            }
+          }
+          if (verifiedChain.before && verifiedChain.before.body.version !== status.roster.body.version) {
+            agent.recordVerifiedRoster(verifiedChain.before);
+          }
+        } catch { /* Kept at the next verification. */ }
+      }
     }
   } else {
     // The roster this agent verified last (its sealed version and hash) is still its anchor if signed before heads.

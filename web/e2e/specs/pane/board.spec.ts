@@ -45,7 +45,18 @@ test.describe('M3 Task board, mr-select filters, Done fold, and ResizeHandle @F2
     }
     await expect(board.root()).toBeHidden();
     if (!isMobile) {
-      await expect(room.tasksToggle()).toBeFocused();
+      await expect(room.workToggle()).toBeFocused();
+
+      // Escape closes the board like every other section, but an open list inside it takes the key first.
+      await room.openTasks();
+      await board.root().getByRole('combobox').first().click();
+      await expect(page.getByRole('listbox')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('listbox')).toBeHidden();
+      await expect(board.root()).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(board.root()).toBeHidden();
+      await expect(room.workToggle()).toBeFocused();
     }
     await guards.assertClean();
   });

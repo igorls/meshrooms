@@ -50,7 +50,7 @@ function render(view) {
   else if (view.stage === 'confirm') {
     if (view.titled !== true) text('Join this room?', `Reading the room’s name from ${view.origin}…`);
     else text('Join this room?', `A link asks this computer to join ${room} at ${view.origin}, as ${view.name}. The host decides who comes in.`,
-      'The name and address come from the link and that room service, not from Meshrooms: only join a room you meant to open. If you are already in this room from your browser, pair it instead (Room details, then Use the desktop app), so this computer joins as you rather than as a new member.');
+      'The name and address come from the link and that room service, not from Meshrooms: only join a room you meant to open. If you are already in this room from your browser, pair it instead (Room settings, then You in this room, then Use the desktop app), so this computer joins as you rather than as a new member.');
   }
   else if (view.stage === 'sending') text('Asking to join…', `Sending the request to ${view.origin}.`);
   else if (view.stage === 'waiting') text('Waiting for the host to let you in', `Your request is with ${room} at ${view.origin}. Meshrooms opens the room in your browser once you’re in.`,

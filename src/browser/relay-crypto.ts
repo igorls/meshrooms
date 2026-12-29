@@ -183,6 +183,17 @@ export type RosterBody = {
    */
   historyForNewcomers?: true;
   /**
+   * When the host turned `historyForNewcomers` on, on its clock (roster-newcomers.ts): only for showing "everything
+   * since". Absent when it was turned on before this field existed.
+   */
+  historySince?: number;
+  /**
+   * New members see everything, earlier messages included (roster-newcomers.ts, mode `all`): since when, on the host's
+   * clock. Never together with `historyForNewcomers`. Serving never follows it: it is what the host's page fills in when
+   * it admits a person, whose own record then carries the share (MemberJoin.history).
+   */
+  newcomersSeeAll?: number;
+  /**
    * The head mark: 1 on every roster signed with a head (signRoster), under the host's signature with the rest, so the
    * room service cannot strip a head the body says is there. Absent on rosters signed before heads (legacy rosters).
    */
@@ -197,6 +208,18 @@ export type RosterBody = {
    * Each entry carries a signature from a trusted human device of that member, folded into the host's signed roster.
    */
   memberAdks?: MemberAdk[];
+  /**
+   * Human member IDs promoted by the host to room admins (Option 1 Multi-Admin): strictly sorted, unique, capped at
+   * `MAX_ROOM_ADMINS`, strictly excluding the host member and agents. Omitted when empty so rooms without admins
+   * produce byte-identical v2 rosters. Only the host may change this list.
+   */
+  admins?: string[];
+  /**
+   * Signing device ID (64-hex) when an eligible non-delegated human device of a member in `prevBody.admins` co-signs
+   * roster `v+1` while keeping `body.host` pointing strictly to the host device. Strictly omitted when signed by the
+   * host (`body.host`, or `prevBody.host` on transfer) for v2 wire compatibility.
+   */
+  by?: string;
 };
 
 /**
@@ -208,11 +231,17 @@ export type RosterBody = {
  * A member the roster records (RosterBody.memberJoins). `workspace`: the host shared the room's workspace (documents,
  * files, the folder tree and the canvas) with this member, so it has it even with history for newcomers off
  * (roster-workspace.ts). Present only when set; never cleared while the membership lasts.
+ * `history`: the host let this member in with the room's earlier messages, tasks and decisions (roster-newcomers.ts):
+ * devices serve it all they hold. Set only by the roster that adds the member and never on one already recorded
+ * (roster-crypto.ts, memberStepError); peers from before it ignore it and serve the member from its join time on.
  */
-export type MemberJoin = { id: string; at: number; left?: { version: number; at: number }; workspace?: true };
+export type MemberJoin = { id: string; at: number; left?: { version: number; at: number }; workspace?: true; history?: true };
 
 /** Most members a roster records in `memberJoins`. A host keeps a new member out once it is full (roster-stamp.ts). */
 export const MAX_ROSTER_MEMBERS = 4096;
+
+/** Most room admins a host-signed roster may name in `RosterBody.admins` (excluding the host). */
+export const MAX_ROOM_ADMINS = 16;
 
 /** Most removal entries a roster carries in `removed`. Once full, the host prunes oldest turned entries first (roster-bounds.ts). */
 export const MAX_ROSTER_REMOVED = 1024;
@@ -328,6 +357,12 @@ export type VerifyRosterOptions = {
    * catch-up step before the chain's first marked roster, never after a marked `previous` (no way back).
    */
   legacy?: boolean;
+  /**
+   * Internal resume-only authority: a locally stored, already-verified host-signed roster (`by === undefined`) pinned
+   * before a history compaction gap, used solely by `resumeRosterAnchor` to verify an admin-signed tail after >64
+   * admin publishes while the host was offline. Never passed on untrusted network verification paths.
+   */
+  adminAuthority?: SignedRoster;
 };
 
 export type VerifyRosterResult =
@@ -563,9 +598,32 @@ export async function hashRosterBody(body: RosterBody): Promise<string> {
   return sha256Hex(canonicalEncode(body));
 }
 
-/** Signs a roster, its head mark and its head (rosterHead) with the same key: the host's, or the host before it for a handoff. */
-export async function signRoster(body: RosterBody, signFn: SignFn, options?: { transfer?: boolean }): Promise<SignedRoster> {
-  const canonicalBody = canonicalize({ ...body, hv: 1 as const, ...(options?.transfer ? { tv: 1 as const } : {}) });
+/**
+ * Signs a roster, its head mark and its head (rosterHead) with the same key: the host's, the host before it for a
+ * handoff (`transfer: true`), or an eligible room admin device (`by`, omitted when equal to `body.host`).
+ */
+export async function signRoster(
+  body: RosterBody,
+  signFn: SignFn,
+  options?: { transfer?: boolean; by?: string },
+): Promise<SignedRoster> {
+  const effectiveBy = options?.by !== undefined ? options.by : body.by;
+  if (effectiveBy !== undefined && options?.transfer) {
+    throw new Error('Admin signer cannot sign a host-transfer roster');
+  }
+  const { by: _droppedBy, admins: rawAdmins, ...rest } = body;
+  const normalizedBy = effectiveBy !== undefined && effectiveBy !== body.host ? effectiveBy : undefined;
+  if (normalizedBy !== undefined && !HEX_64.test(normalizedBy)) {
+    throw new Error('Invalid admin signer device id');
+  }
+  const normalizedAdmins = rawAdmins && rawAdmins.length > 0 ? rawAdmins : undefined;
+  const canonicalBody = canonicalize({
+    ...rest,
+    ...(normalizedAdmins ? { admins: normalizedAdmins } : {}),
+    ...(normalizedBy !== undefined ? { by: normalizedBy } : {}),
+    hv: 1 as const,
+    ...(options?.transfer ? { tv: 1 as const } : {}),
+  });
   const signature = await signFn(canonicalBody);
   const hash = await hashRosterBody(canonicalBody);
   const head = await signFn(rosterHead(canonicalBody.room, canonicalBody.version, hash));

@@ -1,4 +1,3 @@
-import { CdkOverlayOrigin } from '@angular/cdk/overlay';
 import { DOCUMENT } from '@angular/common';
 import {
   Component,
@@ -10,10 +9,10 @@ import {
   inject,
   input,
   output,
-  signal,
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import type { NewcomerMode } from '@domain/browser/protocol';
 import type { UnreadCount } from '@domain/browser/unread';
 import { DeferError } from '../../../boot/defer-error';
 import { Copy } from '../../../platform/i18n/copy';
@@ -21,31 +20,31 @@ import { LayoutState } from '../../../platform/layout-state';
 import { RoomTones } from '../../../state/prefs/room-tones';
 import { SidePanelStore } from '../../../state/prefs/side-panel-store';
 import { RoomsStore } from '../../../state/rooms/rooms-store';
+import type { MemberView } from '../../../ui/avatar/avatar';
+import { AvatarStack } from '../../../ui/avatar-stack/avatar-stack';
 import { Button } from '../../../ui/button/button';
+import { Count } from '../../../ui/count/count';
 import { Icon } from '../../../ui/icon/icon';
-import { Popover } from '../../../ui/popover/popover';
 import { RoomGlyph } from '../../../ui/room-glyph/room-glyph';
 import { RoomBadges } from '../../shell/room-badges';
-import { Inbox, RoomTonePicker } from '../../shell/shell';
+import { Inbox } from '../../shell/shell';
 import { RoomActionsMenu, type RoomMenuAction } from './room-actions-menu';
-import { RoomTitle } from './room-title';
+import type { RoomSettingsPage } from '../room-settings/room-settings-dialog';
 import { RoomViews } from './room-views';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
 
 @Component({
   selector: 'mr-room-header',
   imports: [
-    CdkOverlayOrigin,
     RouterLink,
+    AvatarStack,
     Button,
+    Count,
     Icon,
     Inbox,
-    Popover,
     RoomActionsMenu,
     RoomBadges,
     RoomGlyph,
-    RoomTitle,
-    RoomTonePicker,
     RoomViews,
     Tooltip,
     DeferError,
@@ -77,28 +76,26 @@ export class RoomHeader {
   protected readonly text = this.copy.select('room');
   protected readonly common = this.copy.select('common');
 
-  private readonly decisionsBtn = viewChild<ElementRef<HTMLButtonElement>>('decisionsBtn');
-  private readonly tasksBtn = viewChild<ElementRef<HTMLButtonElement>>('tasksBtn');
-  private readonly documentsBtn = viewChild<ElementRef<HTMLButtonElement>>('documentsBtn');
-  private readonly canvasBtn = viewChild<ElementRef<HTMLButtonElement>>('canvasBtn');
-  private readonly detailsBtn = viewChild<ElementRef<HTMLButtonElement>>('detailsBtn');
-  private readonly toneBtn = viewChild<ElementRef<HTMLButtonElement>>('toneBtn');
-  private readonly tonePicker = viewChild<RoomTonePicker>('tonePicker');
+  private readonly workBtn = viewChild<string, ElementRef<HTMLButtonElement>>('workBtn', { read: ElementRef });
 
   readonly roomId = input.required<string>();
   readonly title = input<string>('');
   readonly peopleCount = input<number>(0);
   readonly agentsCount = input<number>(0);
   readonly workingCount = input<number>(0);
-  readonly historyForNewcomers = input<boolean>(false);
+  /** The first of the room's members to show on the Members button. */
+  readonly faces = input<readonly MemberView[]>([]);
+  /** How many things in the room wait for this person: on the Work button while the panel is closed. */
+  readonly needsYou = input<number>(0);
+  /** The element id of the open panel, which the Work button controls. */
+  readonly panelId = input<string>('');
+  readonly newcomers = input<NewcomerMode>('after');
   readonly openDecisions = input<number>(0);
   readonly openTasks = input<number>(0);
   /** Find is open: its button shows it, and pressing it again closes Find. */
   readonly findOpen = input<boolean>(false);
   readonly isLocal = input<boolean>(false);
   readonly appPaired = input<boolean>(false);
-  /** Whether the room's shared documents are offered here (the data plane runs them). */
-  readonly documentsAvailable = input<boolean>(false);
   /** Whether the room's shared Canvas is offered here (data plane provides a canvas adapter). */
   readonly canvasAvailable = input<boolean>(false);
   /** Whether the paired app is in this room: Open in desktop app if so, else Add to desktop app. */
@@ -106,6 +103,8 @@ export class RoomHeader {
   readonly addingToApp = input<boolean>(false);
 
   readonly inviteRequested = output<'person'>();
+  /** Room settings: from the room's name on its own page, from Members on the members'. */
+  readonly settingsRequested = output<RoomSettingsPage>();
   readonly connectPhoneRequested = output();
   readonly meshRequested = output();
   readonly findButton = viewChild<ElementRef<HTMLButtonElement>>('findButton');
@@ -119,9 +118,7 @@ export class RoomHeader {
   readonly openThread = output<string>();
   readonly openDecision = output<string>();
   protected readonly wide = this.layout.paneBeside;
-  readonly overviewOpen = input(false);
   readonly history = input(false);
-  readonly overviewRequested = output();
   readonly inboxRequested = output();
   readonly openTask = output<string>();
 
@@ -143,35 +140,9 @@ export class RoomHeader {
   private readonly rooms = inject(RoomsStore);
   private readonly tones = inject(RoomTones);
 
-  /** The room's cap beside its name: the color the room list shows it in. Pressing it opens the six to choose from. */
+  /** The room's cap beside its name: the color the room list shows it in. */
   protected readonly tone = computed(() => this.tones.tone(this.roomId()));
-  protected readonly toneOpen = signal(false);
 
-  protected toggleTone(): void {
-    this.toneOpen.update(open => !open);
-  }
-
-  /**
-   * Close; the focus goes back to the cap unless something outside the panel already took it. Safari leaves the
-   * focus on the page when a radio is clicked, so "nothing has it" counts as the panel's too.
-   */
-  protected closeTone(): void {
-    if (!this.toneOpen()) return;
-    const active = this.doc.activeElement;
-    const elsewhere = !!active && active !== this.doc.body && !active.closest('.mr-room-header__tone-panel');
-    this.toneOpen.set(false);
-    if (!elsewhere) this.toneBtn()?.nativeElement.focus({ preventScroll: true });
-  }
-
-  /** The panel is on the page: the keyboard starts on the room's current color. */
-  protected onToneAttached(): void {
-    afterNextRender(
-      () => {
-        this.tonePicker()?.focus();
-      },
-      { injector: this.injector }
-    );
-  }
   /** What waits in the other rooms, on the phone's back link: inside a room the rooms bar is not shown. */
   protected readonly otherRooms = computed<UnreadCount>(() => {
     const openId = this.roomId();
@@ -181,16 +152,11 @@ export class RoomHeader {
     return { unread: this.rooms.otherUnread(), mentions: this.rooms.otherMentions(), waiting };
   });
 
-  protected readonly decisionsOpen = computed(
-    () => this.sidePanel.kind() === 'decisions'
-  );
-  protected readonly workOpen = computed(() => this.sidePanel.kind() === 'work');
-  protected readonly tasksOpen = computed(() => this.sidePanel.kind() === 'tasks');
-  protected readonly documentsOpen = computed(() => this.sidePanel.kind() === 'documents');
-  protected readonly canvasOpen = computed(() => this.sidePanel.kind() === 'canvas');
-  protected readonly detailsOpen = computed(
-    () => this.sidePanel.kind() === 'details'
-  );
+  /** The Work panel is open, on whichever of its parts. */
+  protected readonly workOpen = this.sidePanel.isOpen;
+
+  /** What waits for the person, in words, after the Work button's name. */
+  protected readonly needsYouLabel = computed(() => this.copy.plural(this.text().header.workNeedsYou, this.needsYou()));
 
   protected readonly fullSubtitle = computed(() => {
     const h = this.text().header;
@@ -205,8 +171,8 @@ export class RoomHeader {
       working > 0
         ? ` \u00b7 ${this.copy.format(h.workingCount, { n: working })}`
         : '';
-    const historyPart = this.historyForNewcomers()
-      ? ` \u00b7 ${h.historyNewcomersOn}`
+    const historyPart = this.newcomers() !== 'after'
+      ? ` \u00b7 ${h.newcomersOpen}`
       : '';
     return `${base}${workingPart}${historyPart}`;
   });
@@ -222,14 +188,13 @@ export class RoomHeader {
       working > 0
         ? ` \u00b7 ${this.copy.format(h.workingCount, { n: working })}`
         : '';
-    const historyPart = this.historyForNewcomers()
-      ? ` \u00b7 ${h.historyOnShort}`
+    const historyPart = this.newcomers() !== 'after'
+      ? ` \u00b7 ${h.newcomersOpenShort}`
       : '';
     return `${people}${agentsPart}${workingPart}${historyPart}`;
   });
 
   private wasPanelOpen = false;
-  private lastOpener: string | undefined;
 
   constructor() {
     // The actions menu has arrived: what was done to its placeholder's button carries over to the menu's own.
@@ -250,40 +215,26 @@ export class RoomHeader {
       );
     });
 
+    // The panel closed: the focus goes back to the Work button, unless it is already somewhere else on the page.
     effect(() => {
-      const panel = this.sidePanel.panel();
-      const open = panel.kind !== 'none';
-      if (open) {
-        this.lastOpener = panel.opener;
-      } else if (this.wasPanelOpen && this.lastOpener) {
-        const target = this.lastOpener;
-        this.lastOpener = undefined;
-        afterNextRender(() => {
-          const btn =
-            target === 'decisions' ? this.decisionsBtn()
-            : target === 'tasks' ? this.tasksBtn()
-            : target === 'documents' ? this.documentsBtn()
-            : target === 'canvas' ? this.canvasBtn()
-            : target === 'details' ? this.detailsBtn()
-            : undefined;
-          btn?.nativeElement.focus({ preventScroll: true });
-        }, { injector: this.injector });
+      const open = this.sidePanel.isOpen();
+      if (this.wasPanelOpen && !open) {
+        afterNextRender(
+          () => {
+            const active = this.doc.activeElement;
+            if (active && active !== this.doc.body && active.isConnected && !active.closest('[hidden], [inert]')) return;
+            this.workBtn()?.nativeElement.focus({ preventScroll: true });
+          },
+          { injector: this.injector }
+        );
       }
       this.wasPanelOpen = open;
     });
   }
 
-  protected togglePanel(kind: 'decisions' | 'documents' | 'canvas' | 'tasks' | 'details' | 'work'): void {
-    if (this.sidePanel.kind() === kind) {
-      this.sidePanel.close();
-      return;
-    }
-    if (kind === 'decisions') this.sidePanel.openDecisions('decisions');
-    else if (kind === 'documents') this.sidePanel.openDocuments('documents');
-    else if (kind === 'canvas') this.sidePanel.openCanvas(undefined, 'canvas');
-    else if (kind === 'tasks') this.sidePanel.openTasks('tasks');
-    else if (kind === 'details') this.sidePanel.openDetails('members', 'details');
-    else this.sidePanel.openWork(undefined, 'work');
+  protected toggleWork(): void {
+    if (this.sidePanel.isOpen()) this.sidePanel.close();
+    else this.sidePanel.openHome('work');
   }
 
   /** The view beside the one shown, for a sideways swipe across the room on a phone. */
@@ -298,7 +249,9 @@ export class RoomHeader {
     else if (action === 'mesh') this.meshRequested.emit();
     else if (action === 'add-to-app') this.addToApp.emit();
     else if (action === 'desktop') this.desktopApp.emit();
-    else this.togglePanel(action);
+    else if (action === 'members') this.settingsRequested.emit('members');
+    else if (action === 'settings') this.settingsRequested.emit('general');
+    else this.toggleWork();
   }
 
   /**

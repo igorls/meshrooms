@@ -1,0 +1,124 @@
+@let rs = t().roomSettings;
+@let current = page();
+
+<div class="mr-room-settings">
+  <aside class="mr-room-settings__rail">
+    <div class="mr-room-settings__room">
+      <mr-room-glyph class="mr-room-settings__cap" [tone]="tone()" />
+      <h2 class="mr-room-settings__id" [id]="titleId">
+        <span class="mr-room-settings__name mr-truncate" dir="auto">{{ data.title() }}</span>
+        <span class="mr-room-settings__what">{{ rs.title }}</span>
+      </h2>
+      <button
+        mrButton
+        variant="close"
+        type="button"
+        class="mr-room-settings__close mr-room-settings__close--sheet"
+        [attr.aria-label]="rs.close"
+        (click)="close()"
+      >
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </div>
+
+    <div class="mr-room-settings__pages mr-scroll-x" role="tablist" [attr.aria-label]="rs.pagesLabel">
+      @for (item of pages(); track item.value) {
+        <button
+          type="button"
+          role="tab"
+          class="mr-room-settings__page mr-focus-ring"
+          [class.is-active]="item === current"
+          [attr.aria-selected]="item === current"
+          [attr.tabindex]="item === current ? 0 : -1"
+          [attr.data-room-settings-tab]="item.value"
+          (click)="show(item.value)"
+          (keydown)="onTabKey($event)"
+        >
+          <svg mrIcon [name]="item.icon" [size]="16" />
+          <span>{{ item.label }}</span>
+          @if (item.value === 'members') {
+            <span class="mr-room-settings__count mr-tabular">{{ membersCount() }}</span>
+          }
+        </button>
+      }
+    </div>
+  </aside>
+
+  <section class="mr-room-settings__pane" role="tabpanel" [attr.aria-label]="current.label">
+    <div class="mr-room-settings__head">
+      <h3 class="mr-room-settings__heading">{{ current.label }}</h3>
+      <button mrButton variant="close" type="button" class="mr-room-settings__close" [attr.aria-label]="rs.close" (click)="close()">
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </div>
+
+    <div #pane class="mr-room-settings__body" [attr.data-room-settings-page]="current.value">
+      @if (error(); as message) {
+        <div mrNotice tone="error" live="alert" class="mr-room-settings__feedback">
+          <p>{{ message }}</p>
+          <button mrButton variant="text" size="compact" type="button" (click)="dismissFeedback()">{{ common().actions.dismiss }}</button>
+        </div>
+      } @else if (notice(); as message) {
+        <div mrNotice tone="success" live="status" class="mr-room-settings__feedback">
+          <p>{{ message }}</p>
+          <button mrButton variant="text" size="compact" type="button" (click)="dismissFeedback()">{{ common().actions.dismiss }}</button>
+        </div>
+      }
+
+      @switch (current.value) {
+        @case ('general') {
+          <mr-room-general [roomId]="data.roomId" [title]="data.title()" />
+        }
+        @case ('members') {
+          <section
+            mrMembersTab
+            [roomIdInput]="data.roomId"
+            [avatarUrls]="data.avatarUrls()"
+            [replyAuthorsByMember]="data.replyAuthorsByMember()"
+            (invitePerson)="leaveFor({ kind: 'invite', tab: 'person' })"
+            (connectAgent)="leaveFor({ kind: 'invite', tab: 'agent' })"
+            (replaceAgent)="leaveFor({ kind: 'replace', member: $event })"
+            (openTask)="leaveFor({ kind: 'task', key: $event })"
+            (showMessage)="leaveFor({ kind: 'message', key: $event })"
+            (openSessions)="openSessions($event)"
+          >
+            @if (isLocal) {
+              <div localAgents>
+                @defer (on immediate) {
+                  <mr-local-agents
+                    [roomId]="data.roomId"
+                    [selfName]="data.selfName()"
+                    [focusRequest]="data.localAgentFocusRequest()"
+                    [offerShare]="data.offerShare()"
+                    [offerHistory]="data.offerHistory()"
+                    (openAgentApps)="leaveFor({ kind: 'agent-apps' })"
+                    (notice)="say($event)"
+                  />
+                } @error {
+                  <mr-defer-error />
+                }
+              </div>
+            }
+          </section>
+        }
+        @case ('notifications') {
+          <mr-notification-level [roomId]="data.roomId" />
+        }
+        @case ('rules') {
+          <section mrRulesTab [roomIdInput]="data.roomId" (openAudit)="leaveFor({ kind: 'audit' })"></section>
+        }
+      }
+      <!-- Kept once it was shown: a device's code half typed, or waiting for the host, is there on the way back. -->
+      @if (youShown()) {
+        <section
+          mrYouTab
+          [hidden]="current.value !== 'you'"
+          [roomIdInput]="data.roomId"
+          [avatarUrls]="data.avatarUrls()"
+          (connectPhone)="leaveFor({ kind: 'phone' })"
+          (desktopApp)="leaveFor({ kind: 'desktop-app' })"
+        ></section>
+      }
+    </div>
+  </section>
+</div>

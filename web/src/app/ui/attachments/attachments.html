@@ -8,6 +8,7 @@
           [class.is-arrived]="img.arrived"
           [mrAspectRatio]="img.aspectRatio"
           [attr.aria-label]="img.ariaLabel"
+          [attr.data-image]="img.item.ref.id"
           (click)="onOpenImage(img)"
         >
           <img

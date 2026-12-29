@@ -1,14 +1,15 @@
 import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
 import {
-  DECISION_WINDOW_MS,
   MESSAGE_WINDOW_MS,
   TASK_WINDOW_MS,
   decisionMark,
   handedIn,
   handedInOf,
   messageMark,
+  stillAsks,
   taskMark,
 } from '@domain/browser/attention';
+import { deadlineOf } from '@domain/browser/decision-rules';
 import { voteOptionIds, type Decision } from '@domain/browser/decisions';
 import type { Task } from '@domain/collab';
 import { DataBridge } from '../../data-plane/data-bridge';
@@ -94,12 +95,13 @@ export class AttentionStore {
         }
       } else if (item.kind === 'decision') {
         const d = item.decision;
-        const canAsk = viewer?.role === 'human' && !!memberId;
+        // A room's creator has no stored role; a member without one is a person (protocol.ts, BrowserMember).
+        const canAsk = viewer !== undefined && (viewer.role ?? 'human') === 'human';
         if (
           canAsk &&
           d.state === 'open' &&
           !d.votes.some(v => v.memberId === memberId && voteOptionIds(v).length > 0) &&
-          (d.closesAt !== null || now - d.createdAt <= DECISION_WINDOW_MS) &&
+          stillAsks(d, now) &&
           !seen.has(decisionMark(d))
         ) {
           decisions.push(d);
@@ -135,7 +137,7 @@ export class AttentionStore {
       }
     }
 
-    decisions.sort((a, b) => (a.closesAt ?? Infinity) - (b.closesAt ?? Infinity) || a.createdAt - b.createdAt);
+    decisions.sort((a, b) => (deadlineOf(a) ?? Infinity) - (deadlineOf(b) ?? Infinity) || a.createdAt - b.createdAt);
     tasks.sort((a, b) => Date.parse(handedInOf(a).at) - Date.parse(handedInOf(b).at));
 
     return { messages, decisions, tasks, roles };

@@ -1014,13 +1014,13 @@ describe('the browser engine (peers.ts)', () => {
     const devices = [recordOf(me1, me), recordOf(host, them, 1, 's-host')];
     // Another member owns the room: this device signs no first roster, so the wish waits in memory.
     await engine.update(statusWith({ members: members({ [me]: 2000, [them]: 1000 }), devices }));
-    await engine.setHistoryForNewcomers(true);
-    expect(engine.historyWanted).toEqual({ on: true, version: 0 });
+    await engine.setNewcomers('since');
+    expect(engine.historyWanted).toEqual({ mode: 'since', version: 0 });
     const v1 = await rosterBy(host, 1, [entryOf(me1, me, 2000), entryOf(host, them, 1000)], { at: 2000 });
     await engine.update(statusWith({ roster: v1, members: members({ [me]: 2000, [them]: 1000 }), devices }));
     expect(engine.verifiedRoster).toEqual(v1);
     expect(engine.historyWanted).toBeUndefined();
-    await expect(engine.setHistoryForNewcomers(true)).rejects.toMatchObject({ code: 'not-roster-host' });
+    await expect(engine.setNewcomers('since')).rejects.toMatchObject({ code: 'not-roster-host' });
     await engine.close();
   });
 
@@ -1038,10 +1038,10 @@ describe('the browser engine (peers.ts)', () => {
     };
     // The roster says off: the service saying on, or leaving `settings` out, shows off.
     expect((await shown(off, serviceOn)).historyForNewcomers).toBe(false);
-    expect(await shown(off, undefined)).toEqual(DEFAULT_ROOM_SETTINGS);
+    expect(await shown(off, undefined)).toEqual({ ...DEFAULT_ROOM_SETTINGS, newcomers: 'after' });
     // The roster says on: shown on whatever the service sends, with the default rules for the rest when it sends none.
     expect((await shown(on, { ...serviceOn, historyForNewcomers: false })).historyForNewcomers).toBe(true);
-    expect(await shown(on, undefined)).toEqual({ ...DEFAULT_ROOM_SETTINGS, historyForNewcomers: true });
+    expect(await shown(on, undefined)).toEqual({ ...DEFAULT_ROOM_SETTINGS, historyForNewcomers: true, newcomers: 'since' });
     await engine.close();
   });
 });

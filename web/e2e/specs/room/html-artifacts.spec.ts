@@ -14,7 +14,7 @@ test.describe('Sandboxed HTML artifacts under production CSP @documents', () => 
   const createDoc = async (page: Page, path: string, body: string) => {
     await page.locator('[data-documents-new]').click();
     await page.locator('[data-documents-name]').fill(path);
-    await page.locator('mr-documents-panel form button[type="submit"]').click();
+    await page.locator('mr-documents-panel form.mr-documents__new button[type="submit"]').click();
     const editor = page.locator('[data-documents-text]');
     await expect(editor).toBeVisible({ timeout: 15_000 });
     await editor.fill(body);
@@ -54,7 +54,7 @@ test.describe('Sandboxed HTML artifacts under production CSP @documents', () => 
     await home.createRoom('Ada', 'Artifact Room');
     await expect(room.title()).toHaveText('Artifact Room');
 
-    await page.locator('button[aria-controls="browser-documents"]').click();
+    await room.openFiles();
     const panel = page.locator('mr-documents-panel');
     await expect(panel).toContainText('No documents yet', { timeout: 30_000 });
 

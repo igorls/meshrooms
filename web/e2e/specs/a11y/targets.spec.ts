@@ -7,7 +7,7 @@ import { ComposerPage } from '../../pages/composer.page';
 import { DevicesPageObject } from '../../pages/devices.page';
 import { InviteDialogPageObject } from '../../pages/invite.page';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { ROOM_SETTINGS_TABS, RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { TranscriptPage } from '../../pages/transcript.page';
@@ -16,7 +16,7 @@ async function assertNoControlOverlap(page: import('@playwright/test').Page): Pr
   const overlaps = await page.evaluate(() => {
     const openDialogs = Array.from(document.querySelectorAll('dialog[open]'));
     const scope: ParentNode = openDialogs.at(-1) ?? document;
-    const sidePane = openDialogs.length === 0 ? document.querySelector('#browser-room-details') : null;
+    const sidePane = openDialogs.length === 0 ? document.querySelector('.mr-room-workspace aside:not([hidden]), #browser-work:not([hidden])') : null;
     const sidePaneBox =
       sidePane && getComputedStyle(sidePane).position === 'fixed' ? sidePane.getBoundingClientRect() : null;
     const overlays: Array<{ el: Element; box: DOMRect }> = [];
@@ -117,7 +117,7 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
     const room = new RoomPageObject(page);
     const composer = new ComposerPage(page);
     const transcript = new TranscriptPage(page);
-    const details = new RoomDetailsPage(page);
+    const settings = new RoomSettingsPageObject(page);
     const invite = new InviteDialogPageObject(page);
     const mesh = new MeshDialogPageObject(page);
     const devices = new DevicesPageObject(page);
@@ -162,9 +162,7 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
       // 4. Connect agent -> AgentStrip + MeshDialog sheet
       const scripted = agents.create();
       await scripted.connect(match![0]);
-      const meshReady = page
-        .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
-        .first();
+      const meshReady = room.agentHere();
       await expect
         .poll(
           async () => {
@@ -193,14 +191,21 @@ test.describe('M6 A11y coarse touch targets >=44x44 & zero overlap @F1 @F2 @F7 @
       await assertNoControlOverlap(page);
       await mesh.close();
 
-      // 5. Room details 4 tabs
-      await room.openDetails();
-      for (const tabName of ['Members', 'Shared', 'Rules', 'You'] as const) {
-        await details.tab(tabName).click();
+      // 5. The Work panel's pages, then those of Room settings
+      await room.openWork();
+      if (isCoarse) await expectTouchTargets(page, 44);
+      await assertNoControlOverlap(page);
+      await room.openFiles();
+      if (isCoarse) await expectTouchTargets(page, 44);
+      await assertNoControlOverlap(page);
+      await room.closePanel();
+      await room.openSettings();
+      for (const tab of ROOM_SETTINGS_TABS) {
+        await settings.show(tab);
         if (isCoarse) await expectTouchTargets(page, 44);
         await assertNoControlOverlap(page);
       }
-      await room.closePanel();
+      await settings.close();
 
       // 6. /devices + EnrolDialog sheet
       await devices.goto(relayCoordinator.origin);

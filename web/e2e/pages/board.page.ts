@@ -41,6 +41,11 @@ export class BoardPage {
     return this.taskCards().filter({ hasText: new RegExp(escapeRegex(title)) }).first();
   }
 
+  /** The card's button that moves the task to its next status. */
+  advanceButton(title: string): Locator {
+    return this.taskCard(title).locator('.mr-task-card__advance');
+  }
+
   doneFold(): Locator {
     return this.root().locator('button.mr-task-board__disclosure');
   }

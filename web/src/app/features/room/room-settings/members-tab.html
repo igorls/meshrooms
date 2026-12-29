@@ -1,0 +1,194 @@
+@let rs = t().roomSettings;
+@let rm = rs.members;
+
+<input
+  #avatarInput
+  type="file"
+  accept="image/*"
+  class="sr-only"
+  tabindex="-1"
+  aria-hidden="true"
+  (change)="onAvatarFilePicked($event)"
+/>
+
+<ng-template #personRow let-member>
+  <mr-person-row
+    [member]="member"
+    [selfId]="selfId()"
+    [ownerId]="ownerId()"
+    [isHostViewer]="isHostViewer()"
+    [isAdminViewer]="canManageRoom()"
+    [isMemberAdmin]="isAdminMember(member.id)"
+    [canTransferHost]="canTransferTo(member)"
+    [canPromoteAdmin]="canPromoteAdmin(member)"
+    [canDemoteAdmin]="canDemoteAdmin(member)"
+    [canSignAdmin]="canSignAdminActions()"
+    [deviceCount]="deviceCountFor(member.id)"
+    [agentCount]="agentCountFor(member.id)"
+    [deviceAwaitingHost]="awaitingHost().has(member.id)"
+    [awaitingDevices]="awaitingDevicesFor(member)"
+    [busy]="busy()"
+    [avatarUrl]="avatarUrlFor(member.id)"
+    [withoutWorkspace]="withoutWorkspace().has(member.id)"
+    (shareWorkspace)="onShareWorkspace($event)"
+    (transferHost)="onTransferHost($event)"
+    (toggleAdmin)="onToggleAdmin($event)"
+    (removePicture)="onRemovePicture($event)"
+    (removeMember)="onRemoveMember($event)"
+    (confirmDevice)="onConfirmDevice($event)"
+  />
+</ng-template>
+
+<ng-template #agentRow let-agent>
+  <mr-agent-row
+    [member]="agent"
+    [self]="selfMember()"
+    [ownerId]="ownerId()"
+    [isAdminViewer]="canManageRoom()"
+    [canSignAdmin]="canSignAdminActions()"
+    [members]="members()"
+    [reservedNames]="reservedNames()"
+    [tasks]="tasks()"
+    [activity]="activityFor(agent.id)"
+    [now]="now()"
+    [replyAuthors]="replyLinksFor(agent.id)"
+    [managedAgent]="managedFor(agent.id)"
+    [busy]="busy()"
+    [renamingError]="renameErrorFor(agent.id)"
+    [avatarUrl]="avatarUrlFor(agent.id)"
+    [isCurator]="isCurator(agent.id)"
+    [curatorOptedIn]="isCuratorOptedIn(agent.id)"
+    [replacementWaiting]="replacementsWaiting().has(agent.id)"
+    [deviceAwaitingHost]="awaitingHost().has(agent.id)"
+    [awaitingDevices]="awaitingDevicesFor(agent)"
+    [withoutWorkspace]="withoutWorkspace().has(agent.id)"
+    (shareWorkspace)="onShareWorkspace($event)"
+    (renameAgent)="onRenameAgent($event)"
+    (setPicture)="onSetPicture($event)"
+    (removePicture)="onRemovePicture($event)"
+    (removeAgent)="onRemoveMember($event)"
+    (replaceAgent)="replaceAgent.emit($event)"
+    (cancelReplacement)="onCancelReplacement($event)"
+    (confirmDevice)="onConfirmDevice($event)"
+    (toggleCuratorOptIn)="onToggleCuratorOptIn($event)"
+    (openTask)="openTask.emit($event)"
+    (showMessage)="showMessage.emit($event)"
+    (openSessions)="openSessions.emit($event)"
+  />
+</ng-template>
+
+<ng-template #noAgents>
+  <p class="mr-members-tab__empty">{{ isDesktopBridge() ? rm.noAgentsLocal : rm.noAgentsHosted }}</p>
+</ng-template>
+
+<div class="mr-members-tab__tools">
+  @if (searchable()) {
+    <div class="mr-members-tab__search">
+      <svg mrIcon name="search" [size]="15" class="mr-members-tab__search-icon" />
+      <input
+        type="search"
+        class="mr-field-control mr-members-tab__field"
+        dir="auto"
+        autocomplete="off"
+        spellcheck="false"
+        data-member-search
+        [value]="query()"
+        [placeholder]="rs.findMemberPlaceholder"
+        [attr.aria-label]="rs.findMember"
+        (input)="onSearch($event)"
+        (keydown.escape)="onSearchEscape($event)"
+      />
+    </div>
+  }
+  <button mrButton variant="secondary" size="compact" type="button" aria-haspopup="dialog" data-members-invite (click)="invitePerson.emit()">
+    <svg mrIcon name="plus" [size]="14" [stroke]="2.2" />
+    <span>{{ rs.invitePerson }}</span>
+  </button>
+  <!-- The desktop app adds agents from this computer in their own part, further down. -->
+  @if (!isDesktopBridge()) {
+    <button mrButton variant="secondary" size="compact" type="button" aria-haspopup="dialog" data-members-connect (click)="connectAgent.emit()">
+      <svg mrIcon name="plus" [size]="14" [stroke]="2.2" />
+      <span>{{ rm.connectAgent }}</span>
+    </button>
+  }
+</div>
+
+@if (effectiveLoading()) {
+  <div class="mr-members-tab__loading" aria-busy="true">
+    <mr-skeleton [rows]="4" [estimate]="56" kind="list" />
+  </div>
+} @else {
+<div class="mr-members-tab__sections">
+  @if (groups(); as byCompany) {
+    <!-- More than one company is here: people under their company, each followed by the agents they operate. -->
+    @for (group of byCompany; track group.company?.id ?? '') {
+      <section class="mr-members-tab__group" [attr.aria-label]="groupLabel(group)">
+        <h4 class="mr-members-tab__heading">
+          @if (group.company; as company) {
+            <span mrCompanyBadge class="mr-members-tab__company" [name]="company.name"></span>
+            @if (company.id === ownCompanyId()) {
+              <span class="mr-members-tab__note">{{ rm.yourCompany }}</span>
+            }
+          } @else {
+            <span>{{ rm.noCompanyHeading }}</span>
+            <span class="mr-members-tab__note">{{ rm.noCompanyNote }}</span>
+          }
+          <span class="mr-tabular">{{ group.rows.length }}</span>
+        </h4>
+        <div class="mr-members-tab__list">
+          @for (entry of group.rows; track entry.member.id) {
+            <div [class.mr-members-tab__under]="entry.under">
+              <ng-container
+                [ngTemplateOutlet]="entry.member.role === 'agent' ? agentRow : personRow"
+                [ngTemplateOutletContext]="{ $implicit: entry.member }"
+              />
+            </div>
+          }
+        </div>
+      </section>
+    }
+    @if (agents().length === 0) {
+      <ng-container [ngTemplateOutlet]="noAgents" />
+    }
+  } @else {
+  @if (noMatch()) {
+    <p class="mr-members-tab__empty" role="status">{{ rs.noMemberMatch }}</p>
+  }
+  @if (!searching() || people().length > 0) {
+  <section class="mr-members-tab__group" [attr.aria-label]="rm.peopleSectionLabel">
+    <h4 class="mr-members-tab__heading">
+      <span>{{ rm.peopleHeading }}</span>
+      <span class="mr-tabular">{{ people().length }}</span>
+    </h4>
+    <div class="mr-members-tab__list">
+      @for (member of people(); track member.id) {
+        <ng-container [ngTemplateOutlet]="personRow" [ngTemplateOutletContext]="{ $implicit: member }" />
+      }
+    </div>
+  </section>
+
+  }
+  @if (!searching() || agents().length > 0) {
+  <section class="mr-members-tab__group" [attr.aria-label]="rm.agentsSectionLabel">
+    <h4 class="mr-members-tab__heading">
+      <span>{{ rm.agentsHeading }}</span>
+      <span class="mr-tabular">{{ agents().length }}</span>
+    </h4>
+    @if (agents().length === 0) {
+      <ng-container [ngTemplateOutlet]="noAgents" />
+    } @else {
+      <div class="mr-members-tab__list">
+        @for (agent of agents(); track agent.id) {
+          <ng-container [ngTemplateOutlet]="agentRow" [ngTemplateOutletContext]="{ $implicit: agent }" />
+        }
+      </div>
+    }
+  </section>
+  }
+  }
+
+  <div class="mr-members-tab__local" [hidden]="searching()">
+    <ng-content select="[localAgents]" />
+  </div>
+</div>
+}

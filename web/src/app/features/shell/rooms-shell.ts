@@ -114,6 +114,7 @@ export class RoomsShell {
   readonly roomTitle = input<string>('');
   readonly selfMember = input<MemberView | null>(null);
   readonly isHost = input<boolean>(false);
+  readonly isAdmin = input<boolean>(false);
   readonly roomLost = input<boolean>(false);
   readonly hasStatus = input<boolean>(false);
   readonly roomBusy = input<boolean>(false);

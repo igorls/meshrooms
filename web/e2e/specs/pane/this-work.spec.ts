@@ -8,8 +8,8 @@ import { SidePanePage } from '../../pages/side-pane.page';
 import { ThisWorkPage } from '../../pages/this-work.page';
 import { BoardPage } from '../../pages/board.page';
 
-test.describe('M3 This work pane @F18 @F22 @F24 @mobile @i18n @cross', () => {
-  test('renders #175 groups, focus contract across detail/back/close, covering conversation link at 390px, and P-5 move', async ({
+test.describe('Work panel @F18 @F22 @F24 @mobile @i18n @cross', () => {
+  test('its first page keeps to the sections and what is being worked on, opens a task and leads back', async ({
     page,
     coordinator,
   }, testInfo) => {
@@ -24,30 +24,36 @@ test.describe('M3 This work pane @F18 @F22 @F24 @mobile @i18n @cross', () => {
     await home.goto(coordinator.origin);
     await home.createRoom('Ada', 'This Work Suite');
 
-    // Add a task on the board so This work lists it
+    // Nothing going on yet: the first page says so, with the four sections above
+    await room.openWork();
+    await expect(pane.sectionRows()).toHaveCount(4);
+    await expect(pane.home()).toContainText(isPtBr ? 'Nada está esperando por você.' : 'Nothing is waiting for you.');
+
+    // A task somebody works on is on the first page; one still to do is only in Tasks
     await room.openTasks();
     await expect(board.root()).toBeVisible();
     await board.newTaskInput().fill('Audit M3 side pane');
     await board.addTaskButton().click();
     await expect(board.taskCard('Audit M3 side pane')).toBeVisible();
+    await room.openWork();
+    await expect(pane.sectionRow('tasks')).toContainText('1');
+    await expect(pane.workingRow('Audit M3 side pane')).toHaveCount(0);
+    await room.openTasks();
+    await board.advanceButton('Audit M3 side pane').click();
+    await room.openWork();
+    await expect(pane.workingRow('Audit M3 side pane')).toBeVisible();
 
-    await room.openThisWork();
-    await expect(pane.workPanel()).toBeVisible();
-    await expect(work.workRow('Audit M3 side pane')).toBeVisible();
-
-    // Select row -> h3 focused; Back -> row focused
-    await work.workRow('Audit M3 side pane').click();
+    // Select the row -> its heading is focused; the arrow leads back to the first page
+    await pane.workingRow('Audit M3 side pane').click();
     await expect(work.detailTitle()).toBeFocused();
-    await work.statusToggleOption(isPtBr ? 'Em andamento' : 'In progress').click();
-    await expect(work.taskDetail()).toContainText(/In progress|Em andamento/);
-
-    await work.allWorkBackButton().click();
-    await expect(work.workRow('Audit M3 side pane')).toBeFocused();
+    await work.statusToggleOption(isPtBr ? 'Em revisão' : 'In review').click();
+    await expect(work.statusToggleOption(isPtBr ? 'Em revisão' : 'In review')).toHaveAttribute('aria-pressed', 'true');
+    await pane.root().locator('[data-work-back]').click();
+    await expect(pane.home()).toBeVisible();
 
     if (testInfo.project.name.includes('mobile')) {
-      // On a phone the row of room views leads back to the conversation, in place of the pane's own link.
-      await expect(work.coveringBackButton()).toBeHidden();
-      await expect(room.viewTab('work')).toHaveAttribute('aria-selected', 'true');
+      // On a phone the row of room views leads back to the conversation.
+      await expect(room.viewTab('home')).toHaveAttribute('aria-selected', 'true');
       await expect(room.viewTab('chat')).toBeVisible();
       await expectNoHorizontalOverflow(page);
     }

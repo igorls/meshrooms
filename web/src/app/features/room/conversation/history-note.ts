@@ -15,7 +15,11 @@ export class HistoryNoteRow {
 
   readonly row = input.required<HistoryNoteRowData>();
 
-  protected readonly isAlert = computed(() => this.row().noteKind !== 'gap');
+  /** Only what questions the messages themselves is an alert; what is missing or on its way is said quietly. */
+  protected readonly isAlert = computed(() => {
+    const kind = this.row().noteKind;
+    return kind === 'equivocation' || kind === 'collision';
+  });
 
   protected readonly noteText = computed(() => {
     const r = this.text().rows;
@@ -26,6 +30,12 @@ export class HistoryNoteRow {
         return r.historyEquivocation;
       case 'collision':
         return r.historyCollision;
+      case 'unshared':
+        return r.historyUnshared;
+      case 'getting':
+        return r.historyGetting;
+      case 'waiting':
+        return r.historyWaiting;
     }
   });
 }

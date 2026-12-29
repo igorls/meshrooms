@@ -2,19 +2,21 @@ import type { Database } from 'bun:sqlite';
 import { AGENT_LOOP_GUARD_PRESETS, CLAIM_TTL_MS, DEFAULT_AGENT_LOOP_GUARD, FLOORS, NEW_ROOM_FLOOR, type AgentLoopGuardPreset, type Claim, type Floor } from '../../src/collab';
 import { sniff } from '../attachments';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, MAX_HANDOFFS, type AgentHandoff, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type OrgCertAttestation, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer, ROSTER_CHAIN_MAX_BYTES, ROSTER_CHAIN_MAX_STEPS, type RosterChainAnswer, type RosterChainStep, UPGRADE_REQUIRED } from '../../src/browser/protocol';
+import { ACCOUNT_ROOM_ID, AGENT_RUNTIME_FIELDS, MAX_HANDOFFS, type AgentHandoff, CONTROL_ROOM_ID, agentRuntimeLabelError, browserProtocol, cleanAgentRuntimeLabel, cleanDisplayName, confusableSkeleton, deviceId, foldDisplayName, isReservedDisplayName, MAX_REPOSITORIES, MAX_RENAME_NOTICES, MIN_PROTOCOL_VERSION, newcomersOf, validRepository, verify, type BrowserDevice, type BrowserMember, type RenameNotice, type RoomRenameNotice, type Command, type JoinRequest, type NewcomerMode, type OrgCertAttestation, type RoomSettings, type RoomStatus, type Signal, type SignedCommand, type SignedRoster, DEFAULT_ROOM_SETTINGS, PAIR_OFFER_NOT_FOUND, PAIRING_NOT_FOUND, ROOM_CLOSED, type CommandAnswer, type PairingOffer, ROSTER_CHAIN_MAX_BYTES, ROSTER_CHAIN_MAX_STEPS, type RosterChainAnswer, type RosterChainStep, UPGRADE_REQUIRED } from '../../src/browser/protocol';
 import type { OrgTrustVerifier } from './meshguard-org';
 import { curatorSettingOf, isAgentRole, isStrictUuid, ROLE_LEASE_TTL_MS, validCuratorSetting, type AgentRole, type RoleLease, type RoleOptIn } from '../../src/browser/roles';
 import { isVersion } from '../../src/browser/versions';
-import { canonicalJson, importEncPublicKey, verifyEncBinding, type DeviceCapability, type MemberAdk, type RosterEntry } from '../../src/browser/relay-crypto';
-import { canDeviceFailoverHost, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from '../../src/browser/roster-crypto';
+import { NEWCOMER_MODES } from '../../src/browser/roster-newcomers';
+import { decisionRulesOf, nextDecisionRules, validDecisionRules } from '../../src/browser/decision-rules';
+import { canonicalJson, importEncPublicKey, MAX_ROOM_ADMINS, verifyEncBinding, type DeviceCapability, type MemberAdk, type RosterEntry } from '../../src/browser/relay-crypto';
+import { canDeviceAdminRoster, canDeviceFailoverHost, isEligibleRosterPublisher, rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyMemberAdk, verifyRoster } from '../../src/browser/roster-crypto';
 import { OFFER_LOOKUP, OFFER_MAX_ROOMS, OFFER_TTL_MS, PAIRING_PROOF, PAIRING_SECRET, pairingMessage, APP_DEVICE_LABEL, OFFER_VERSION } from '../../src/browser/pairing';
 import { JOIN_PROOF } from '../../src/browser/join-proof';
 import { DEVICE_CODE_LOOKUP, DEVICE_CODE_PROOF, DEVICE_CODE_SALT, MAX_CODE_REQUESTS } from '../../src/browser/device-code';
 import { MAX_ROOM_AUDIT_ENTRIES, type RoomAuditAction, type RoomAuditEntry, type RoomAuditListResult, type RoomAuditMeta } from '../../src/browser/room-audit-chain';
 import { admitBetaDevice, betaDevices, betaPerson, betaRevoked, consumeInvite, inviteMessages } from './invites';
 import { KEEP_ACTIVE_MS, type RoomBilling } from './billing';
-import { appendRoomAuditEntry, buildTerminalRoomAuditEvent, clearRoomDelegations, computeCommandHashSync, deleteRetiredDevice, getRetiredDevice, getRoomRoster, listRetiredDevices, listRoomAuditEntries, listRoomDelegations, pruneRoomDelegations, MAX_FORMER_DEVICES, MAX_HISTORY_FORMER_DEVICES, activityKept, keepRoomsActive, openAdmission, retireRoom, revokeRetiredDevice, ROOM_META_VERSION, roomUsed, saveRoom, saveRoomDelegation, saveRoomRoster, saveRosterHistory, listRosterChain, upsertRetiredDevice, type ClosedReason } from './store';
+import { appendRoomAuditEntry, buildTerminalRoomAuditEvent, clearRoomDelegations, computeCommandHashSync, deleteRetiredDevice, findLastHostRosterVersion, getRetiredDevice, getRoomRoster, listRetiredDevices, listRoomAuditEntries, listRoomDelegations, pruneRoomDelegations, MAX_FORMER_DEVICES, MAX_HISTORY_FORMER_DEVICES, activityKept, keepRoomsActive, openAdmission, retireRoom, revokeRetiredDevice, ROOM_META_VERSION, roomUsed, saveRoom, saveRoomDelegation, saveRoomRoster, saveRosterHistory, listRosterChain, upsertRetiredDevice, type ClosedReason } from './store';
 
 /** Only a hash of an agent link's token is kept; the link itself is shown once to the person who made it. */
 type StoredInvite = { tokenHash: string; operatorId: string; name: string; expiresAt: number;
@@ -22,7 +24,7 @@ type StoredInvite = { tokenHash: string; operatorId: string; name: string; expir
   replaceMemberId?: string };
 /** Cooldown (`until` timestamp) or permanent block (`until: null`) recorded when the host declines a join request. */
 type BlockedDevice = { deviceId: string; until: number | null };
-type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; handoffs?: AgentHandoff[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>>; memberAdks?: MemberAdk[] };
+type Room = { id: string; title: string; ownerId: string; ownerPerson?: string; admins?: string[]; members: BrowserMember[]; devices: BrowserDevice[]; requests: JoinRequest[]; invites?: StoredInvite[]; blocked?: BlockedDevice[]; settings?: Partial<RoomSettings>; historyEverEnabled?: true; repositories?: string[]; renames?: RenameNotice[]; roomRenames?: RoomRenameNotice[]; handoffs?: AgentHandoff[]; claims?: Claim[]; roleLeases?: RoleLease[]; roleOptIns?: RoleOptIn[]; roleEpochs?: Partial<Record<AgentRole, number>>; memberAdks?: MemberAdk[] };
 /** How long a declined device waits before asking to join the same room again. */
 export const DECLINE_COOLDOWN_MS = 5 * 60_000;
 /** Maximum decline cooldown / block entries retained per room. */
@@ -64,6 +66,13 @@ function parseHostFailover(payload: Record<string, unknown>, declared?: number):
   }
   return payload.hostFailover === true || (declared !== undefined && declared >= 3) ? true : undefined;
 }
+/** Parses optional `roomAdmins` capability flag on registration/profile commands (implicitly enabled for protocol >= 3). */
+function parseRoomAdmins(payload: Record<string, unknown>, declared?: number): true | undefined {
+  if (payload.roomAdmins !== undefined && typeof payload.roomAdmins !== 'boolean') {
+    fail(400, 'Invalid room admins capability.');
+  }
+  return payload.roomAdmins === true || (declared !== undefined && declared >= 3) ? true : undefined;
+}
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v);
 function label(v: unknown, max = 80): string {
   if (typeof v !== 'string') return fail(400, 'Enter a valid name.');
@@ -104,6 +113,8 @@ const LEGACY_SETTINGS: Partial<RoomSettings> = { guestAgentApproval: false };
 const liveClaims = (room: Room, now: number) => (room.claims ?? []).filter(k => k.answered ? now - k.at < CLAIM_KEEP_MS : k.until > now && room.members.some(m => m.id === k.memberId) && room.devices.some(d => d.memberId === k.memberId));
 const liveRoleOptIns = (room: Room): RoleOptIn[] => (room.roleOptIns ?? []).filter(o => room.members.some(m => m.id === o.memberId && m.role === 'agent') && room.devices.some(d => d.memberId === o.memberId));
 const settingsOf = (room: Room): RoomSettings => ({ ...DEFAULT_ROOM_SETTINGS, ...LEGACY_SETTINGS, ...room.settings });
+/** What someone outside the room is told beside `historyForNewcomers`, only where on or off does not say it (newcomersOf). */
+const everythingShown = (settings: RoomSettings): { newcomers?: 'all' } => newcomersOf(settings) === 'all' ? { newcomers: 'all' } : {};
 /**
  * `maxRooms` caps rooms service-wide (default 256). `invites: 'required'` gates room creation behind operator invite codes.
  * `idleDays` is how long a room lives without an admitted device opening it (default 30).
@@ -359,9 +370,13 @@ export class BrowserLobby {
     if (!this.isAdmittedDevice(roomId, id)) fail(403, 'Room admission is required.');
     this.touchStatus(roomId, this.now());
   }
-  /** The host's admitted devices in `roomId`. */
+  /** The host's and room admins' admitted devices in `roomId` (all devices that see pending join requests). */
   private hostDevices(roomId: string): string[] {
-    return (this.db.query('SELECT device_id FROM room_devices WHERE room_id = ? AND is_host = 1 AND retired = 0').all(roomId) as { device_id: string }[]).map(r => r.device_id);
+    const row = this.db.query('SELECT body FROM rooms WHERE id = ?').get(roomId) as { body: string } | null;
+    if (!row) return [];
+    const room = JSON.parse(row.body) as Room;
+    const privileged = new Set<string>([room.ownerId, ...(room.admins ?? [])]);
+    return room.devices.filter(d => privileged.has(d.memberId)).map(d => d.id);
   }
   /** Returns the set of currently admitted device ids in `roomId`. */
   admittedDeviceIds(roomId: string): Set<string> {
@@ -409,7 +424,7 @@ export class BrowserLobby {
    * signed by the member's registered Account Delegation Key in the host-signed roster.
    */
   async admitAccountRooms(
-    device: { id: string; publicKey: string; label?: string; enc?: string; encVersion?: number; encSig?: string; cap?: unknown; hostFailover?: true },
+    device: { id: string; publicKey: string; label?: string; enc?: string; encVersion?: number; encSig?: string; cap?: unknown; hostFailover?: true; roomAdmins?: true },
     memberships: readonly { roomId: string; memberId: string }[],
   ): Promise<{ roomId: string; memberId: string; title: string; alreadyInRoom?: boolean; roster?: SignedRoster | null }[]> {
     const results: { roomId: string; memberId: string; title: string; alreadyInRoom?: boolean; roster?: SignedRoster | null }[] = [];
@@ -449,6 +464,10 @@ export class BrowserLobby {
             existing.hostFailover = true;
             updated = true;
           }
+          if (device.roomAdmins === true && !existing.roomAdmins) {
+            existing.roomAdmins = true;
+            updated = true;
+          }
           if (updated) saveRoom(this.db, room, false);
           return { roomId, memberId, title: room.title, alreadyInRoom: true as const, roster: getRoomRoster<SignedRoster>(this.db, roomId) };
         }
@@ -462,6 +481,7 @@ export class BrowserLobby {
           admittedAt: at,
           ...prevalidatedEnc,
           ...(device.hostFailover === true ? { hostFailover: true as const } : {}),
+          ...(device.roomAdmins === true ? { roomAdmins: true as const } : {}),
         });
         deleteRetiredDevice(this.db, roomId, device.id);
         saveRoom(this.db, room, true);
@@ -801,6 +821,7 @@ export class BrowserLobby {
         roomId: row.id,
         title: room?.title ?? row.title ?? '',
         historyForNewcomers: room ? settingsOf(room).historyForNewcomers : DEFAULT_ROOM_SETTINGS.historyForNewcomers,
+        ...(room ? everythingShown(settingsOf(room)) : {}),
       };
     }
     return this.roomUnavailable(id);
@@ -857,16 +878,18 @@ export class BrowserLobby {
     if (!this.relayEnabled) fail(404, 'The relay is not enabled on this server.');
     const room = this.load(roomId);
     if (!room.devices.some(d => d.id === deviceId)) fail(403, 'Room admission is required.');
-    const { since, include } = payload;
-    if (typeof since !== 'number' || !Number.isSafeInteger(since) || since < 0 || (include !== undefined && include !== true)) fail(400, 'Ask for the rosters after a version number.');
+    const { since, include, fromHost } = payload;
+    if (typeof since !== 'number' || !Number.isSafeInteger(since) || since < 0 || (include !== undefined && include !== true) || (fromHost !== undefined && fromHost !== true)) fail(400, 'Ask for the rosters after a version number.');
     const key = `${roomId}:${deviceId}`, now = this.now(), seen = this.rosterChainCalls.get(key);
     const window = seen && now - seen.since < 60_000 ? seen : { since: now, count: 0 };
     if (window.count >= ROSTER_CHAIN_PER_MINUTE) fail(429, 'Too many roster requests. Try again in a minute.');
     this.rosterChainCalls.set(key, { since: window.since, count: window.count + 1 });
     if (this.rosterChainCalls.size > 10_000) for (const [k, v] of this.rosterChainCalls) if (now - v.since >= 60_000) this.rosterChainCalls.delete(k);
     const current = getRoomRoster<SignedRoster>(this.db, roomId)?.body.version ?? 0;
-    const { steps, complete } = listRosterChain(this.db, roomId, since as number, { include: include === true, maxSteps: ROSTER_CHAIN_MAX_STEPS, maxBytes: ROSTER_CHAIN_MAX_BYTES });
-    return { roomId, since: since as number, current, steps: steps as RosterChainStep[], complete };
+    const effectiveSince = fromHost === true ? (findLastHostRosterVersion(this.db, roomId) ?? (since as number)) : (since as number);
+    const effectiveInclude = fromHost === true ? true : include === true;
+    const { steps, complete } = listRosterChain(this.db, roomId, effectiveSince, { include: effectiveInclude, maxSteps: ROSTER_CHAIN_MAX_STEPS, maxBytes: ROSTER_CHAIN_MAX_BYTES });
+    return { roomId, since: effectiveSince, current, steps: steps as RosterChainStep[], complete };
   }
   /** Returns hash-chained metadata audit entries for an admitted human member of `roomId`. */
   private auditList(roomId: string, deviceId: string, payload: Record<string, unknown>): RoomAuditListResult {
@@ -882,10 +905,11 @@ export class BrowserLobby {
       fail(400, 'Invalid audit query parameters.');
     }
     this.touchStatus(room.id, this.now());
+    const isAdmin = actor.memberId === room.ownerId || Boolean(room.admins?.includes(actor.memberId));
     return listRoomAuditEntries(this.db, room.id, {
       afterSeq,
       limit,
-      viewer: { isHost: actor.memberId === room.ownerId, memberId: actor.memberId },
+      viewer: { isHost: isAdmin, memberId: actor.memberId },
     });
   }
   private verifyOrgAdmissionProof(
@@ -975,6 +999,16 @@ export class BrowserLobby {
       // With the relay off these fields are ignored, as they were before the relay existed: no encryption key is stored or advertised.
       if (this.relayEnabled) prevalidatedEnc = await this.parseEncFields(input.publicKey, id, c.roomId, c.payload);
     }
+    // Short-circuit idempotent retries of already-committed signed roster commands before async prevalidation so a
+    // dropped HTTP response whose retry arrives after `room_rosters` advanced still gets its original receipt instead
+    // of a false 409 stale-roster.
+    if (c.action === 'roster-publish' || c.action === 'transfer-host' || c.action === 'set-admins') {
+      const existingReceipt = this.db.query('SELECT body,result FROM receipts WHERE device=? AND id=?').get(id, c.id) as { body: string; result: string } | null;
+      if (existingReceipt) {
+        if (existingReceipt.body !== fingerprint(c)) fail(409, 'That request ID was already used.');
+        return JSON.parse(existingReceipt.result);
+      }
+    }
     let prevalidatedRoster: { roster: SignedRoster; expectedPrevVersion: number } | undefined;
     if (c.action === 'roster-publish') {
       if (!this.relayEnabled) fail(404, 'The relay is not enabled on this server.');
@@ -986,28 +1020,135 @@ export class BrowserLobby {
       // A legacy roster (no head mark) is taken only while the stored one is legacy: once a marked one is stored, never again.
       const verdict = await verifyRoster(c.payload.roster, { roomId: c.roomId, previous: existing ?? undefined, legacy: true });
       if (!verdict.ok) {
-        // When a concurrent authorized co-host publishes a cryptographically valid candidate built on an already-superseded
-        // version, return 409 stale-roster so it catches up and converges cleanly (forged/corrupt payloads, duplicate replays,
-        // self-equivocation, and unauthorized callers still fail with 400).
+        // When a concurrent authorized publisher (host, failover host, or room admin) publishes a cryptographically
+        // valid candidate built on an already-superseded version published by a DIFFERENT device, return 409 stale-roster
+        // so it catches up and converges cleanly (forged/corrupt payloads, duplicate replays, self-equivocation, and
+        // unauthorized callers still fail with 400).
         if (
           existing
           && incoming && typeof incoming === 'object' && !Array.isArray(incoming)
           && incoming.body && typeof incoming.body === 'object' && !Array.isArray(incoming.body)
           && incoming.body.room === c.roomId
           && typeof incoming.body.version === 'number' && Number.isSafeInteger(incoming.body.version)
-          && incoming.body.version >= 1 && incoming.body.version <= existing.body.version
+          && incoming.body.version >= 2 && incoming.body.version <= existing.body.version
           && typeof incoming.signature === 'string' && incoming.signature.length === 88
           && incoming.signature !== existing.signature
-          && typeof incoming.body.host === 'string' && incoming.body.host === id
-          && existing.body.host !== id
-          && Boolean(canDeviceFailoverHost(existing.body, id))
+          && isEligibleRosterPublisher(existing.body, id)
         ) {
-          const standalone = await verifyRoster(incoming, { roomId: c.roomId, legacy: true });
-          if (standalone.ok) fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+          const incomingSigner = incoming.body.by ?? incoming.body.host;
+          const existingAtIncomingVer = incoming.body.version === existing.body.version
+            ? existing
+            : (() => {
+                const s = listRosterChain(this.db, c.roomId, incoming.body.version, { include: true, maxSteps: 1, maxBytes: ROSTER_CHAIN_MAX_BYTES }).steps[0];
+                return s && 'roster' in s ? s.roster as SignedRoster : undefined;
+              })();
+          const existingSignerAtVer = existingAtIncomingVer ? (existingAtIncomingVer.body.by ?? existingAtIncomingVer.body.host) : undefined;
+          if (incomingSigner === id && existingSignerAtVer !== id) {
+            const prevStep = listRosterChain(this.db, c.roomId, incoming.body.version - 1, {
+              include: true, maxSteps: 1, maxBytes: ROSTER_CHAIN_MAX_BYTES,
+            }).steps[0];
+            if (prevStep && 'roster' in prevStep) {
+              const historical = await verifyRoster(incoming, { roomId: c.roomId, previous: prevStep.roster as SignedRoster, legacy: true });
+              if (historical.ok) fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+            } else if (incoming.body.by === undefined && incoming.body.host === id && existing.body.host !== id && Boolean(canDeviceFailoverHost(existing.body, id))) {
+              const standalone = await verifyRoster(incoming, { roomId: c.roomId, legacy: true });
+              if (standalone.ok) fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+            }
+          }
         }
         fail(400, `Invalid roster: ${verdict.reason}`);
       }
       prevalidatedRoster = { roster: c.payload.roster as SignedRoster, expectedPrevVersion: existing?.body.version ?? 0 };
+    }
+    if (c.action === 'set-admins' && c.payload.roster !== undefined) {
+      if (!this.relayEnabled) fail(404, 'The relay is not enabled on this server.');
+      const room = this.load(c.roomId);
+      const actor = room.devices.find(d => d.id === id);
+      if (!actor) fail(403, 'Room admission is required.');
+      if (actor.memberId !== room.ownerId) fail(403, 'Only the host can manage room admins.');
+      const rawExpected = c.payload.expectedPrevVersion;
+      if (rawExpected !== undefined && (typeof rawExpected !== 'number' || !Number.isSafeInteger(rawExpected) || rawExpected < 0)) {
+        fail(400, 'Invalid expected roster version.');
+      }
+      const existing = getRoomRoster<SignedRoster>(this.db, c.roomId);
+      if (!existing) fail(400, 'Cannot set admins with a roster for a room with no roster.');
+      if (rawExpected !== undefined && rawExpected !== existing.body.version) {
+        fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+      }
+      const incoming = c.payload.roster as SignedRoster | undefined;
+      if (
+        rawExpected === undefined
+        && incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+        && incoming.body && typeof incoming.body === 'object' && !Array.isArray(incoming.body)
+        && incoming.body.room === c.roomId
+        && typeof incoming.body.version === 'number' && Number.isSafeInteger(incoming.body.version)
+        && incoming.body.version >= 2 && incoming.body.version <= existing.body.version
+        && incoming.body.by === undefined
+        && typeof incoming.signature === 'string' && incoming.signature.length === 88
+        && incoming.signature !== existing.signature
+      ) {
+        const prevStep = listRosterChain(this.db, c.roomId, incoming.body.version - 1, {
+          include: true, maxSteps: 1, maxBytes: ROSTER_CHAIN_MAX_BYTES,
+        }).steps[0];
+        if (prevStep && 'roster' in prevStep) {
+          const historical = await verifyRoster(incoming, { roomId: c.roomId, previous: prevStep.roster as SignedRoster, legacy: true });
+          if (historical.ok) fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+        }
+      }
+      const verdict = await verifyRoster(c.payload.roster, { roomId: c.roomId, previous: existing, legacy: true });
+      if (!verdict.ok) fail(400, `Invalid roster: ${verdict.reason}`);
+      prevalidatedRoster = { roster: c.payload.roster as SignedRoster, expectedPrevVersion: existing.body.version };
+    }
+    if (c.action === 'transfer-host' && c.payload.roster !== undefined) {
+      if (!this.relayEnabled) fail(404, 'The relay is not enabled on this server.');
+      const room = this.load(c.roomId);
+      const actor = room.devices.find(d => d.id === id);
+      if (!actor) fail(403, 'Room admission is required.');
+      const rawExpected = c.payload.expectedPrevVersion;
+      if (rawExpected !== undefined && (typeof rawExpected !== 'number' || !Number.isSafeInteger(rawExpected) || rawExpected < 0)) {
+        fail(400, 'Invalid expected roster version.');
+      }
+      const existing = getRoomRoster<SignedRoster>(this.db, c.roomId);
+      const existingHostMemberId = existing?.body.devices.find(d => d.id === existing.body.host)?.memberId;
+      const targetId = c.payload.memberId;
+      const splitBrainAllowed = Boolean(
+        existing
+        && uuid(targetId)
+        && room.ownerId === targetId
+        && existingHostMemberId
+        && existingHostMemberId === actor.memberId
+        && existingHostMemberId !== targetId,
+      );
+      if (actor.memberId !== room.ownerId && !splitBrainAllowed) {
+        fail(403, 'Only the host can transfer hosting.');
+      }
+      if (!existing) fail(400, 'Cannot transfer a roster for a room with no roster.');
+      if (rawExpected !== undefined && rawExpected !== existing.body.version) {
+        fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+      }
+      const incoming = c.payload.roster as SignedRoster | undefined;
+      if (
+        rawExpected === undefined
+        && incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+        && incoming.body && typeof incoming.body === 'object' && !Array.isArray(incoming.body)
+        && incoming.body.room === c.roomId
+        && typeof incoming.body.version === 'number' && Number.isSafeInteger(incoming.body.version)
+        && incoming.body.version >= 2 && incoming.body.version <= existing.body.version
+        && incoming.body.tv === 1 && typeof incoming.transfer === 'string'
+        && typeof incoming.signature === 'string' && incoming.signature.length === 88
+        && incoming.signature !== existing.signature
+      ) {
+        const prevStep = listRosterChain(this.db, c.roomId, incoming.body.version - 1, {
+          include: true, maxSteps: 1, maxBytes: ROSTER_CHAIN_MAX_BYTES,
+        }).steps[0];
+        if (prevStep && 'roster' in prevStep) {
+          const historical = await verifyRoster(incoming, { roomId: c.roomId, previous: prevStep.roster as SignedRoster, legacy: true });
+          if (historical.ok) fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+        }
+      }
+      const verdict = await verifyRoster(c.payload.roster, { roomId: c.roomId, previous: existing, legacy: true });
+      if (!verdict.ok) fail(400, `Invalid roster: ${verdict.reason}`);
+      prevalidatedRoster = { roster: c.payload.roster as SignedRoster, expectedPrevVersion: existing.body.version };
     }
     let prevalidatedDelegation: { entry: RosterEntry; rosterVersion: number } | undefined;
     if (c.action === 'roster-delegate') {
@@ -1100,9 +1241,10 @@ export class BrowserLobby {
         const memberId = crypto.randomUUID();
         const createdAt = this.now();
         const hostFailover = parseHostFailover(c.payload, declared);
+        const roomAdmins = parseRoomAdmins(c.payload, declared);
         const room: Room = { id: c.roomId, title: label(c.payload.title), ownerId: memberId,
           members: [{ id: memberId, name: memberName(c.payload.name), joinedAt: createdAt }],
-          devices: [{ id, publicKey: input.publicKey, label: label(c.payload.label), memberId, admittedAt: createdAt, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}) }], requests: [],
+          devices: [{ id, publicKey: input.publicKey, label: label(c.payload.label), memberId, admittedAt: createdAt, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...(roomAdmins ? { roomAdmins } : {}) }], requests: [],
           settings: { guestAgentApproval: DEFAULT_ROOM_SETTINGS.guestAgentApproval, floor: NEW_ROOM_FLOOR } };
         // The account its creator's person is signed in with owns the room (the creator person is the device's own until
         // an invite admits it, under itself). Checked before an invite is used, so a refusal never spends one.
@@ -1148,6 +1290,8 @@ export class BrowserLobby {
         const room = this.load(c.roomId);
         const actor = room.devices.find(d => d.id === id);
         const isHost = actor?.memberId === room.ownerId;
+        const isAdmin = isHost || Boolean(actor && room.admins?.includes(actor.memberId));
+        const isListedAdmin = (memberId: string) => Boolean(room.admins?.includes(memberId));
         if (actor) this.touch(room.id);
         let devicesChanged = false;
         const activeInvites = () => (room.invites || []).filter(i => i.expiresAt > this.now());
@@ -1311,8 +1455,9 @@ export class BrowserLobby {
             // and inflate backups. Host/member decisions (`member.admit`, `member.decline`, `member.block`, `device.link`)
             // record the requester's targetDeviceId once acted upon.
             const hostFailover = parseHostFailover(c.payload, declared);
+            const roomAdmins = parseRoomAdmins(c.payload, declared);
             room.requests.push({ id: c.id, name, kind, state: 'pending', expiresAt: now + 600_000,
-              device: { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...joinProofOf(c.payload) },
+              device: { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...(roomAdmins ? { roomAdmins } : {}), ...joinProofOf(c.payload) },
               ...(kind === 'companion' ? typeof pairing === 'string' ? { pairing, ...(phone === true ? { phone: true as const } : {}) }
                 : { lookup: lookup as string, codeProof: codeProof as string, codeSalt: codeSalt as string, codeAt: codeAt as number } : {}),
               ...(prevalidatedOrgCert ? { orgCert: prevalidatedOrgCert } : {}),
@@ -1436,7 +1581,7 @@ export class BrowserLobby {
             // request is linked to the linker's own member, so a link can only ever add a device to the linker. The host
             // keeps the say over a device it removed (its key stays in `retired_devices`), and over every device with hostApprovesDevices.
             const removedBefore = !!getRetiredDevice(this.db, room.id, r.device.id);
-            if (isHost || (!settingsOf(room).hostApprovesDevices && !removedBefore && isPerson(room, actor.memberId) && r.kind === 'companion' && r.linkedMemberId === actor.memberId)) admit(r);
+            if (isAdmin || (!settingsOf(room).hostApprovesDevices && !removedBefore && isPerson(room, actor.memberId) && r.kind === 'companion' && r.linkedMemberId === actor.memberId)) admit(r);
             // Whether the device is in now, or waits for the host: the browser that paired says which.
             answer.admitted = r.state === 'admitted';
             // Which device, so the device that linked it can certify it (src/browser/roster-trust.ts), with the proof its
@@ -1535,6 +1680,7 @@ export class BrowserLobby {
             // A device the room revoked comes back only by the host's decision, whoever's link it holds: admitting it here
             // would drop its revoked record, and members would take what it signs again.
             const revokedBefore = !!getRetiredDevice(this.db, room.id, id)?.revoked;
+            const operatorIsPrivileged = invite.operatorId === room.ownerId || isListedAdmin(invite.operatorId);
             if (invite.replaceMemberId) {
               // A "Replace agent" link: no name to check and no new agent to count, the place is the agent's already.
               const seat = seatFor(invite.replaceMemberId, invite.operatorId);
@@ -1542,10 +1688,11 @@ export class BrowserLobby {
               room.invites = remainingInvites;
               room.requests = room.requests.filter(r => r.device.id !== id);
               const hostFailover = parseHostFailover(c.payload, declared);
-              const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...joinProofOf(c.payload) };
+              const roomAdmins = parseRoomAdmins(c.payload, declared);
+              const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...(roomAdmins ? { roomAdmins } : {}), ...joinProofOf(c.payload) };
               const redeemedAt = this.now();
-              if (revokedBefore || (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId)) {
-                // As for any guest's agent, the host decides whether this agent app comes in; the agent keeps its place
+              if (revokedBefore || (settingsOf(room).guestAgentApproval && !operatorIsPrivileged)) {
+                // As for any guest's agent, the host/admin decides whether this agent app comes in; the agent keeps its place
                 // (and its device) until then.
                 if (room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now()).length >= WAITING_PER_KIND) fail(429, 'The waiting room is full. Please try again later.');
                 room.requests.push({ id: c.id, name: seat.name, kind: 'agent', state: 'pending', expiresAt: redeemedAt + 600_000, device, operatorId: invite.operatorId, replaceMemberId: seat.id, ...(declared !== undefined ? { protocol: declared } : {}) });
@@ -1565,8 +1712,9 @@ export class BrowserLobby {
             room.invites = remainingInvites;
             room.requests = room.requests.filter(r => r.device.id !== id);
             const hostFailover = parseHostFailover(c.payload, declared);
-            const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...joinProofOf(c.payload) };
-            if (revokedBefore || (settingsOf(room).guestAgentApproval && invite.operatorId !== room.ownerId)) {
+            const roomAdmins = parseRoomAdmins(c.payload, declared);
+            const device = { id, publicKey: input.publicKey, label: label(c.payload.label), memberId: '', admittedAt: 0, ...prevalidatedEnc, ...(hostFailover ? { hostFailover } : {}), ...(roomAdmins ? { roomAdmins } : {}), ...joinProofOf(c.payload) };
+            if (revokedBefore || (settingsOf(room).guestAgentApproval && !operatorIsPrivileged)) {
               // The link was used, but the host decides whether a guest's agent enters (and whether a revoked device does).
               if (room.requests.filter(r => r.kind === 'agent' && r.state === 'pending' && r.expiresAt > this.now()).length >= WAITING_PER_KIND) fail(429, 'The waiting room is full. Please try again later.');
               const redeemedAt = this.now();
@@ -1608,8 +1756,11 @@ export class BrowserLobby {
             break;
           }
           case 'decide': {
-            if (!isHost) fail(403, 'Only the host can admit or decline requests.');
+            if (!isAdmin) fail(403, 'Only the host or a room admin can admit or decline requests.');
             const r = pending(c.payload.requestId);
+            if (!isHost && r.linkedMemberId && (r.linkedMemberId === room.ownerId || (r.linkedMemberId !== actor!.memberId && isListedAdmin(r.linkedMemberId)))) {
+              fail(403, 'Only the host can decide companion device requests for the host or another admin.');
+            }
             const { admit: admitFlag, decision, block } = c.payload;
             if (admitFlag !== undefined && decision !== undefined) fail(400, 'Choose admit or decline.');
             if (block !== undefined && typeof block !== 'boolean') fail(400, 'Choose whether to block this device.');
@@ -1675,7 +1826,8 @@ export class BrowserLobby {
               if (!member || !targetDevices.length) fail(404, 'Member not found.');
               const isSelf = actor.memberId === member.id;
               const operates = member.role === 'agent' && member.operatorId === actor.memberId;
-              if (!isHost && !isSelf && !operates) fail(403, 'You cannot remove this member.');
+              const targetIsHostOrAdmin = member.id === room.ownerId || isListedAdmin(member.id);
+              if (!isHost && !isSelf && !operates && !(isAdmin && !targetIsHostOrAdmin)) fail(403, 'You cannot remove this member.');
               if (member.id === room.ownerId) fail(409, 'Transfer host to another member or delete the room before leaving.');
               const roles = new Map(room.members.map(m => [m.id, m.role ?? 'human'] as const));
               const removed: BrowserDevice[] = [...targetDevices];
@@ -1689,6 +1841,10 @@ export class BrowserLobby {
               }
               for (const gone of room.members.filter(m => !present(m.id))) this.db.query('DELETE FROM avatars WHERE room=? AND member=?').run(room.id, gone.id);
               room.members = room.members.filter(m => present(m.id));
+              if (room.admins?.length) {
+                room.admins = room.admins.filter(a => present(a));
+                if (!room.admins.length) delete room.admins;
+              }
               room.requests = room.requests.filter(r => !removed.some(d => d.id === r.device.id) && !(r.kind === 'agent' && r.operatorId && !present(r.operatorId)) && !(r.replaceMemberId && !present(r.replaceMemberId)));
               if (room.invites) room.invites = room.invites.filter(i => present(i.operatorId) && (!i.replaceMemberId || present(i.replaceMemberId)));
               this.pendingDropDevices.push({ roomId: room.id, deviceIds: new Set(removed.map(d => d.id)) });
@@ -1726,7 +1882,8 @@ export class BrowserLobby {
               // A device that left from itself can be revoked afterwards: a stolen laptop could leave on its own before
               // its owner removes it, and would otherwise stay trusted for whatever it backdates (see signerOf).
               const operator = !!actor && room.members.some(m => m.role === 'agent' && m.id === departed.memberId && m.operatorId === actor.memberId);
-              if (!actor || (!isHost && actor.memberId !== departed.memberId && !operator)) fail(403, 'You cannot remove this device.');
+              const departedIsHostOrAdmin = departed.memberId === room.ownerId || isListedAdmin(departed.memberId);
+              if (!actor || (!isHost && actor.memberId !== departed.memberId && !operator && !(isAdmin && !departedIsHostOrAdmin))) fail(403, 'You cannot remove this device.');
               if (!departed.revoked) {
                 revokeRetiredDevice(this.db, room.id, departed.id);
                 this.recordAudit(
@@ -1743,7 +1900,8 @@ export class BrowserLobby {
             }
             const target = room.devices.find(d => d.id === targetDeviceId) || fail(404, 'Device not found.');
             const operates = !!actor && room.members.some(m => m.id === target.memberId && m.role === 'agent' && m.operatorId === actor.memberId);
-            if (!actor || (!isHost && actor.memberId !== target.memberId && !operates)) fail(403, 'You cannot remove this device.');
+            const targetIsHostOrAdmin = target.memberId === room.ownerId || isListedAdmin(target.memberId);
+            if (!actor || (!isHost && actor.memberId !== target.memberId && !operates && !(isAdmin && !targetIsHostOrAdmin))) fail(403, 'You cannot remove this device.');
             if (target.memberId === room.ownerId && room.devices.filter(d => d.memberId === room.ownerId).length === 1) fail(409, 'Keep at least one host device.');
             const removed = [target];
             const roles = new Map(room.members.map(m => [m.id, m.role ?? 'human'] as const));
@@ -1758,6 +1916,10 @@ export class BrowserLobby {
             }
             for (const gone of room.members.filter(m => !present(m.id))) this.db.query('DELETE FROM avatars WHERE room=? AND member=?').run(room.id, gone.id);
             room.members = room.members.filter(m => present(m.id));
+            if (room.admins?.length) {
+              room.admins = room.admins.filter(a => present(a));
+              if (!room.admins.length) delete room.admins;
+            }
             room.requests = room.requests.filter(r => !removed.some(d => d.id === r.device.id) && !(r.kind === 'agent' && r.operatorId && !present(r.operatorId)) && !(r.replaceMemberId && !present(r.replaceMemberId)));
             if (room.invites) room.invites = room.invites.filter(i => present(i.operatorId) && (!i.replaceMemberId || present(i.replaceMemberId)));
             this.pendingDropDevices.push({ roomId: room.id, deviceIds: new Set(removed.map(d => d.id)) });
@@ -1800,12 +1962,20 @@ export class BrowserLobby {
             const { avatar: encoded } = c.payload;
             const runtimeFields = AGENT_RUNTIME_FIELDS.filter(field => c.payload[field] !== undefined), bridge = c.payload.bridge;
             const rawHostFailover = c.payload.hostFailover;
+            const rawRoomAdmins = c.payload.roomAdmins;
             if (rawHostFailover !== undefined && typeof rawHostFailover !== 'boolean') fail(400, 'Invalid host failover capability.');
-            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc && !prevalidatedAdk && bridge === undefined && rawHostFailover === undefined) fail(400, 'Choose what to change.');
+            if (rawRoomAdmins !== undefined && typeof rawRoomAdmins !== 'boolean') fail(400, 'Invalid room admins capability.');
+            if (encoded === undefined && !runtimeFields.length && !prevalidatedEnc && !prevalidatedAdk && bridge === undefined && rawHostFailover === undefined && rawRoomAdmins === undefined) fail(400, 'Choose what to change.');
             if (rawHostFailover !== undefined) {
               if (!own) fail(403, 'A device can only update its own capabilities.');
               if (rawHostFailover) actor.hostFailover = true;
               else delete actor.hostFailover;
+              devicesChanged = true;
+            }
+            if (rawRoomAdmins !== undefined) {
+              if (!own) fail(403, 'A device can only update its own capabilities.');
+              if (rawRoomAdmins) actor.roomAdmins = true;
+              else delete actor.roomAdmins;
               devicesChanged = true;
             }
             if (prevalidatedAdk) {
@@ -1836,7 +2006,7 @@ export class BrowserLobby {
             if (runtimeFields.length) {
               if (member.role !== 'agent') fail(400, 'Only agents report runtime settings.');
               const clearing = runtimeFields.every(field => c.payload[field] === null);
-              if (!own && !operated && !(clearing && isHost)) fail(403, 'Only the agent or its operator can change this.');
+              if (!own && !operated && !(clearing && isAdmin)) fail(403, 'Only the agent or its operator can change this.');
               for (const field of runtimeFields) {
                 const value = c.payload[field];
                 if (value === null) { delete member[field]; continue; }
@@ -1845,8 +2015,8 @@ export class BrowserLobby {
             }
             if (encoded === undefined) break;
             if (encoded === null) {
-              // The host may clear anyone's picture; setting one is for yourself or the agents you operate.
-              if (!own && !operated && !isHost) fail(403, 'You can only change your own picture or your agents’.');
+              // The host or a room admin may clear anyone's picture; setting one is for yourself or the agents you operate.
+              if (!own && !operated && !isAdmin) fail(403, 'You can only change your own picture or your agents’.');
               delete member.avatar; this.db.query('DELETE FROM avatars WHERE room=? AND member=?').run(room.id, member.id);
               break;
             }
@@ -1869,8 +2039,8 @@ export class BrowserLobby {
             const member = activeMembers(room).find(m => m.id === c.payload.memberId) || fail(404, 'That member is not in this room.');
             if (member.role !== 'agent') {
               if (member.id !== actor.memberId) fail(403, 'Only that person can change their name.');
-            } else if (!isHost && member.operatorId !== actor.memberId) {
-              fail(403, 'Only the host or the agent’s operator can rename it.');
+            } else if (!isAdmin && member.operatorId !== actor.memberId) {
+              fail(403, 'Only the host, a room admin, or the agent’s operator can rename it.');
             }
             const name = memberName(c.payload.name, member.role === 'agent' ? 64 : 80);
             if (name === member.name) fail(400, member.role === 'agent' ? 'That is already its name.' : 'That is already your name.');
@@ -1932,10 +2102,10 @@ export class BrowserLobby {
             if (!member || !room.devices.some(d => d.memberId === member.id)) fail(404, 'That agent is not in this room.');
             const isOperator = member.operatorId === actor.memberId;
             const isSelf = actor.memberId === member.id;
-            if (optedIn ? !isOperator : (!isOperator && !isHost && !isSelf)) {
+            if (optedIn ? !isOperator : (!isOperator && !isAdmin && !isSelf)) {
               fail(403, optedIn
                 ? 'Only the agent’s operator can opt this agent in.'
-                : 'Only the agent’s operator, the host, or the agent itself can opt it out.');
+                : 'Only the agent’s operator, the host, a room admin, or the agent itself can opt it out.');
             }
             const now = this.now();
             const currentOptIns = liveRoleOptIns(room);
@@ -2032,7 +2202,7 @@ export class BrowserLobby {
             break;
           }
           case 'settings': {
-            if (!isHost) fail(403, 'Only the host can change room settings.');
+            if (!isAdmin) fail(403, 'Only the host or a room admin can change room settings.');
             const prevEffective = settingsOf(room);
             const prevCurator = curatorSettingOf(prevEffective);
             const next: Partial<RoomSettings> = { ...room.settings };
@@ -2047,6 +2217,18 @@ export class BrowserLobby {
               if (c.payload[key] === undefined) continue;
               if (typeof c.payload[key] !== 'boolean') fail(400, 'Choose on or off.');
               next[key] = c.payload[key] as boolean;
+            }
+            // What new members can see (NewcomerMode), only for the screens shown before admission: members take it from the
+            // host-signed roster. An app from before the three choices sends on or off alone, which then says it.
+            if (c.payload.newcomers !== undefined) {
+              if (!NEWCOMER_MODES.includes(c.payload.newcomers as NewcomerMode)) fail(400, 'Choose what new members can see.');
+              next.newcomers = c.payload.newcomers as NewcomerMode;
+              next.historyForNewcomers = next.newcomers !== 'after';
+            } else if (c.payload.historyForNewcomers !== undefined) delete next.newcomers;
+            if (c.payload.decisionRules !== undefined) {
+              if (!validDecisionRules(c.payload.decisionRules)) fail(400, 'Choose when decisions close.');
+              const rules = nextDecisionRules(decisionRulesOf(room.settings), c.payload.decisionRules, this.now());
+              if (rules) next.decisionRules = rules; else delete next.decisionRules;
             }
             if (c.payload.curator !== undefined) {
               if (!validCuratorSetting(c.payload.curator)) fail(400, 'Choose a valid Curator mode.');
@@ -2079,13 +2261,16 @@ export class BrowserLobby {
             const curator = curatorSettingOf(effective);
             const prevGuard = prevEffective.agentLoopGuard ?? DEFAULT_AGENT_LOOP_GUARD;
             const nextGuard = effective.agentLoopGuard ?? DEFAULT_AGENT_LOOP_GUARD;
+            const prevRules = decisionRulesOf(prevEffective), rules = decisionRulesOf(effective);
             const settingsChanged =
               prevEffective.floor !== effective.floor
               || prevGuard !== nextGuard
               || prevEffective.agentAssignmentsWake !== effective.agentAssignmentsWake
               || prevEffective.guestAgentApproval !== effective.guestAgentApproval
               || prevEffective.hostApprovesDevices !== effective.hostApprovesDevices
-              || prevEffective.historyForNewcomers !== effective.historyForNewcomers
+              || newcomersOf(prevEffective) !== newcomersOf(effective)
+              || prevRules?.minVotes !== rules?.minVotes
+              || prevRules?.closeAfterHours !== rules?.closeAfterHours
               || prevCurator.mode !== curator.mode
               || prevCurator.memberId !== curator.memberId;
             if (settingsChanged) {
@@ -2101,6 +2286,9 @@ export class BrowserLobby {
                   guestAgentApproval: effective.guestAgentApproval,
                   hostApprovesDevices: effective.hostApprovesDevices,
                   historyForNewcomers: effective.historyForNewcomers,
+                  ...(effective.newcomers ? { newcomers: effective.newcomers } : {}),
+                  ...(rules?.minVotes ? { decisionMinVotes: rules.minVotes } : {}),
+                  ...(rules?.closeAfterHours ? { decisionCloseAfterHours: rules.closeAfterHours } : {}),
                   curatorMode: curator.mode,
                   ...(curator.memberId ? { curatorMemberId: curator.memberId } : {}),
                 },
@@ -2157,14 +2345,99 @@ export class BrowserLobby {
             break;
           }
           case 'transfer-host': {
-            if (!isHost) fail(403, 'Only the host can transfer hosting.');
+            const current = getRoomRoster<SignedRoster>(this.db, room.id);
+            const currentHostMemberId = current
+              ? current.body.devices.find(d => d.id === current.body.host)?.memberId
+              : undefined;
             const targetId = c.payload.memberId;
+            // Safe split-brain completion rule (Path A): if a pre-fix room already had `room.ownerId` flipped to
+            // `targetId` while `room_rosters` still names a device of `actor.memberId` as `body.host`, allow `actor`
+            // to commit the signed `tv: 1` handoff roster atomically so the room converges with zero manual DB edits.
+            const splitBrainCompletion = Boolean(
+              current
+              && actor
+              && uuid(targetId)
+              && room.ownerId === targetId
+              && currentHostMemberId
+              && currentHostMemberId === actor.memberId
+              && currentHostMemberId !== targetId,
+            );
+            if (!isHost && !splitBrainCompletion) fail(403, 'Only the host can transfer hosting.');
             if (!uuid(targetId)) fail(400, 'Choose a person in this room to make host.');
-            if (targetId === room.ownerId) fail(409, 'That person is already the host.');
+            if (targetId === room.ownerId && !splitBrainCompletion) fail(409, 'That person is already the host.');
             const target = room.members.find(m => m.id === targetId);
             if (!target || !room.devices.some(d => d.memberId === targetId)) fail(404, 'That person is not in this room.');
             if ((target.role ?? 'human') !== 'human') fail(400, 'Only a person can host a room, not an agent.');
-            const previousHostMemberId = room.ownerId;
+
+            if (current) {
+              // Never mutate `room.ownerId` on a rostered room without committing a verified host-signed handoff roster.
+              if (!prevalidatedRoster) {
+                fail(426, 'Reload the page or update the app to transfer host.', UPGRADE_REQUIRED);
+              }
+              const { roster, expectedPrevVersion } = prevalidatedRoster;
+              if (current.body.version !== expectedPrevVersion) {
+                fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+              }
+              if (c.payload.expectedPrevVersion !== undefined && c.payload.expectedPrevVersion !== current.body.version) {
+                fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+              }
+              if (roster.body.tv !== 1 || typeof roster.transfer !== 'string') {
+                fail(400, 'Host transfer roster must carry a signed transfer statement.');
+              }
+              if (roster.body.host === current.body.host) {
+                fail(400, 'Host transfer roster must name a new host device.');
+              }
+              const nextHostEntry = roster.body.devices.find(d => d.id === roster.body.host);
+              if (!nextHostEntry || nextHostEntry.memberId !== target.id || nextHostEntry.role !== 'human' || nextHostEntry.cert) {
+                fail(400, 'Host transfer roster must name an active non-delegated human device of the target member.');
+              }
+              const nextHostRoomDevice = room.devices.find(d => d.id === roster.body.host);
+              if (!nextHostRoomDevice || nextHostRoomDevice.memberId !== target.id) {
+                fail(400, 'Host transfer target device is not an admitted device of the target member.');
+              }
+              const expectedAdmins = (current.body.admins ?? []).filter(a =>
+                a !== target.id
+                && roster.body.devices.some(d => d.memberId === a && d.role === 'human' && !d.cert),
+              );
+              if (canonicalJson(roster.body.admins ?? []) !== canonicalJson(expectedAdmins)) {
+                fail(400, 'Use set-admins to change room admins.');
+              }
+              const publishedAt = this.now();
+              saveRoomRoster(this.db, room.id, roster.body.version, roster, publishedAt);
+              answer.roster = roster;
+              saveRosterHistory(this.db, room.id, roster as never, current as never);
+              clearRoomDelegations(this.db, room.id);
+              this.recordAudit(
+                room.id,
+                'roster.publish',
+                actor!.memberId,
+                id,
+                {
+                  version: roster.body.version,
+                  hostDeviceId: roster.body.host,
+                  deviceCount: roster.body.devices.length,
+                  removedCount: roster.body.removed.length,
+                },
+                cmdHash(),
+                {},
+                publishedAt,
+              );
+              if (expectedAdmins.length) room.admins = [...expectedAdmins];
+              else delete room.admins;
+            } else {
+              if (prevalidatedRoster || c.payload.roster !== undefined) {
+                fail(400, 'Cannot transfer a roster for a room with no roster.');
+              }
+              if (this.relayEnabled && (Boolean(this.options.relayUrl) || room.devices.some(d => !!d.enc))) {
+                fail(409, 'Host transfer requires an active member roster. Try again in a moment.', 'roster-required');
+              }
+              if (room.admins?.length) {
+                room.admins = room.admins.filter(a => a !== target.id);
+                if (!room.admins.length) delete room.admins;
+              }
+            }
+
+            const previousHostMemberId = splitBrainCompletion ? currentHostMemberId! : room.ownerId;
             room.ownerId = target.id;
             // The room counts on an admitted person's eight rooms: the new host's, when they are one, else it stays on whoever
             // it counted for (its creator), so handing rooms to people who never redeemed an invite frees no place.
@@ -2175,11 +2448,106 @@ export class BrowserLobby {
               'host.transfer',
               actor!.memberId,
               id,
-              { previousHostMemberId },
+              {
+                previousHostMemberId,
+                ...(splitBrainCompletion ? { splitBrainRecovered: true } : {}),
+                ...(prevalidatedRoster ? { rosterVersion: prevalidatedRoster.roster.body.version, newHostDeviceId: prevalidatedRoster.roster.body.host } : {}),
+              },
               cmdHash(),
               { targetMemberId: target.id },
             );
             devicesChanged = true;
+            break;
+          }
+          case 'set-admins': {
+            if (!isHost) fail(403, 'Only the host can manage room admins.');
+            const rawAdminIds = c.payload.adminIds;
+            if (!Array.isArray(rawAdminIds) || rawAdminIds.length > MAX_ROOM_ADMINS || !rawAdminIds.every(uuid)) {
+              fail(400, `Choose up to ${MAX_ROOM_ADMINS} valid members to be room admins.`);
+            }
+            if (new Set(rawAdminIds).size !== rawAdminIds.length) {
+              fail(400, 'Duplicate member IDs in room admins.');
+            }
+            const nextAdmins = [...(rawAdminIds as string[])].sort();
+            for (const adminId of nextAdmins) {
+              if (adminId === room.ownerId) fail(400, 'The room host cannot also be listed as an admin.');
+              const member = room.members.find(m => m.id === adminId);
+              if (!member || !room.devices.some(d => d.memberId === adminId)) fail(404, 'That person is not in this room.');
+              if ((member.role ?? 'human') !== 'human') fail(400, 'Only people can be room admins, not agents.');
+            }
+            const current = getRoomRoster<SignedRoster>(this.db, room.id);
+            if (current) {
+              if (!prevalidatedRoster) {
+                fail(426, 'Reload the page or update the app to manage room admins.', UPGRADE_REQUIRED);
+              }
+              const { roster, expectedPrevVersion } = prevalidatedRoster;
+              if (current.body.version !== expectedPrevVersion) {
+                fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+              }
+              if (c.payload.expectedPrevVersion !== undefined && c.payload.expectedPrevVersion !== current.body.version) {
+                fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
+              }
+              if (roster.body.by !== undefined) {
+                fail(400, 'Room admin changes must be signed by the host.');
+              }
+              if (roster.body.tv !== undefined || roster.transfer !== undefined) {
+                fail(400, 'Use transfer-host to transfer host ownership.');
+              }
+              const prevHostMemberId = current.body.devices.find(d => d.id === current.body.host)?.memberId;
+              const nextHostMemberId = roster.body.devices.find(d => d.id === roster.body.host)?.memberId;
+              if (!prevHostMemberId || !nextHostMemberId || prevHostMemberId !== nextHostMemberId || nextHostMemberId !== room.ownerId) {
+                fail(400, 'Use transfer-host to transfer host ownership.');
+              }
+              if (canonicalJson(roster.body.admins ?? []) !== canonicalJson(nextAdmins)) {
+                fail(400, 'Roster admins do not match adminIds.');
+              }
+              const publishedAt = this.now();
+              saveRoomRoster(this.db, room.id, roster.body.version, roster, publishedAt);
+              answer.roster = roster;
+              saveRosterHistory(this.db, room.id, roster as never, current as never);
+              clearRoomDelegations(this.db, room.id);
+              this.recordAudit(
+                room.id,
+                'roster.publish',
+                actor!.memberId,
+                id,
+                {
+                  version: roster.body.version,
+                  hostDeviceId: roster.body.host,
+                  deviceCount: roster.body.devices.length,
+                  removedCount: roster.body.removed.length,
+                },
+                cmdHash(),
+                {},
+                publishedAt,
+              );
+            } else {
+              if (prevalidatedRoster || c.payload.roster !== undefined) {
+                fail(400, 'Cannot set admins with a roster for a room with no roster.');
+              }
+              if (this.relayEnabled && (Boolean(this.options.relayUrl) || room.devices.some(d => !!d.enc))) {
+                fail(409, 'Managing room admins requires an active member roster. Try again in a moment.', 'roster-required');
+              }
+            }
+            const prevAdmins = new Set(room.admins ?? []);
+            const nextAdminSet = new Set(nextAdmins);
+            const addedCount = nextAdmins.filter(a => !prevAdmins.has(a)).length;
+            const removedCount = [...prevAdmins].filter(a => !nextAdminSet.has(a)).length;
+            if (nextAdmins.length) room.admins = nextAdmins;
+            else delete room.admins;
+            this.recordAudit(
+              room.id,
+              'admins.update',
+              actor!.memberId,
+              id,
+              {
+                adminCount: nextAdmins.length,
+                addedCount,
+                removedCount,
+                ...(prevalidatedRoster ? { rosterVersion: prevalidatedRoster.roster.body.version } : {}),
+              },
+              cmdHash(),
+            );
             break;
           }
           case 'roster-publish': {
@@ -2191,12 +2559,50 @@ export class BrowserLobby {
               fail(409, 'A newer roster was already published. Refresh and try again.', 'stale-roster');
             }
             // Genesis roster (v1) must be published by the host and name an active host device.
-            // Subsequent versions are already cryptographically chained to the host via verifyRoster.
+            // Subsequent versions are already cryptographically chained to the host (or an eligible admin) via verifyRoster.
             const hostDevice = room.devices.find(d => d.id === roster.body.host);
             if (!hostDevice) fail(400, 'Roster host must be an admitted device in this room.');
             if (!current) {
-              if (!isHost || hostDevice.memberId !== room.ownerId) {
+              if (!isHost || hostDevice.memberId !== room.ownerId || roster.body.by !== undefined) {
                 fail(403, 'Only the host can publish the initial room roster.');
+              }
+              if (canonicalJson(roster.body.admins ?? []) !== canonicalJson(room.admins ?? [])) {
+                fail(400, 'Use set-admins to change room admins.');
+              }
+            } else {
+              // Cross-member host transfers must go through atomic `transfer-host` so `room.ownerId` and `room_rosters`
+              // never diverge (reverse split-brain). Same-member `#363`/`#494` host failover keeps `nextHostMemberId === prevHostMemberId`.
+              const prevHostMemberId = current.body.devices.find(d => d.id === current.body.host)?.memberId;
+              const nextHostMemberId = roster.body.devices.find(d => d.id === roster.body.host)?.memberId;
+              if (!prevHostMemberId || !nextHostMemberId || nextHostMemberId !== prevHostMemberId) {
+                fail(400, 'Use transfer-host to transfer host ownership.');
+              }
+              if (roster.body.by !== undefined) {
+                if (roster.body.by !== id || !canDeviceAdminRoster(current.body, id)) {
+                  fail(403, 'Only an authorized room admin device can publish an admin-signed roster.');
+                }
+              }
+              // Keep `room.admins` and `room_rosters.body.admins` in lockstep: explicit promotions/demotions must go
+              // through atomic `set-admins`. Only allow implicitly dropping an admin who no longer has any active
+              // non-delegated human device in `roster.body.devices` (e.g. departed, removed, or moved to `waiting`),
+              // syncing `room.admins` atomically so DB and roster never drift.
+              const prevAdmins = current.body.admins ?? [];
+              const nextAdmins = roster.body.admins ?? [];
+              if (canonicalJson(prevAdmins) !== canonicalJson(nextAdmins)) {
+                const prevSet = new Set(prevAdmins);
+                const nextSet = new Set(nextAdmins);
+                const added = nextAdmins.some(a => !prevSet.has(a));
+                const droppedActive = prevAdmins.some(
+                  a => !nextSet.has(a) && roster.body.devices.some(d => d.memberId === a && d.role === 'human' && !d.cert),
+                );
+                if (added || droppedActive) {
+                  fail(400, 'Use set-admins to change room admins.');
+                }
+                if (canonicalJson(room.admins ?? []) !== canonicalJson(nextAdmins)) {
+                  if (nextAdmins.length) room.admins = [...nextAdmins];
+                  else delete room.admins;
+                  saveRoom(this.db, room, false);
+                }
               }
             }
             const publishedAt = this.now();
@@ -2216,6 +2622,7 @@ export class BrowserLobby {
               {
                 version: roster.body.version,
                 hostDeviceId: roster.body.host,
+                ...(roster.body.by ? { signerDeviceId: roster.body.by } : {}),
                 deviceCount: roster.body.devices.length,
                 removedCount: roster.body.removed.length,
               },
@@ -2385,7 +2792,7 @@ export class BrowserLobby {
       return p && p.at > now - PRESENCE_MS ? p.session : undefined;
     };
     const settings = settingsOf(room);
-    const result: RoomStatus = { roomId: room.id, title: room.title, epoch: this.epoch, deviceId: id, hostOnline: room.devices.some(d => d.memberId === room.ownerId && !!online(d)), historyForNewcomers: settings.historyForNewcomers };
+    const result: RoomStatus = { roomId: room.id, title: room.title, epoch: this.epoch, deviceId: id, hostOnline: room.devices.some(d => d.memberId === room.ownerId && !!online(d)), historyForNewcomers: settings.historyForNewcomers, ...everythingShown(settings) };
     const actor = room.devices.find(d => d.id === id);
     if (!actor) {
       // A request still waiting under an older protocol than the service takes is not shown, as if gone: it is never
@@ -2411,6 +2818,7 @@ export class BrowserLobby {
     // A device that came online, or came back with a new session: the others can connect to it now.
     if (!seen || seen.session !== payload.session || seen.at <= now - PRESENCE_MS) this.changed(room.id);
     result.memberId = actor.memberId; result.ownerId = room.ownerId;
+    if (room.admins?.length) result.adminIds = [...room.admins];
     result.members = room.members
       .filter(m => room.devices.some(d => d.memberId === m.id))
       .map(m => {
@@ -2426,7 +2834,8 @@ export class BrowserLobby {
     if (handoffs?.length) result.handoffs = handoffs;
     result.devices = room.devices.map(d => ({ ...d, session: online(d) }));
     // One from an app below the service's minimum is not listed: admitting it is refused (run, `outdated`).
-    if (actor.memberId === room.ownerId) result.requests = room.requests.filter(r => r.state === 'pending' && r.expiresAt > now && (r.protocol ?? 1) >= this.minProtocolVersion).map(r => { const { code, lookup, codeProof, codeSalt, codeAt, pairing, protocol, ...rest } = r; return rest; });
+    const actorIsAdmin = actor.memberId === room.ownerId || Boolean(room.admins?.includes(actor.memberId));
+    if (actorIsAdmin) result.requests = room.requests.filter(r => r.state === 'pending' && r.expiresAt > now && (r.protocol ?? 1) >= this.minProtocolVersion).map(r => { const { code, lookup, codeProof, codeSalt, codeAt, pairing, protocol, ...rest } = r; return rest; });
     const keepMoreRetired = settings.historyForNewcomers || !!room.historyEverEnabled;
     const formerDevices = listRetiredDevices(this.db, room.id, keepMoreRetired ? MAX_HISTORY_FORMER_DEVICES : MAX_FORMER_DEVICES);
     if (formerDevices.length) result.formerDevices = formerDevices;

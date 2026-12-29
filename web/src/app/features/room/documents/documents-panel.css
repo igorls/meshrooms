@@ -3,6 +3,19 @@
   min-block-size: 0;
 }
 
+.mr-documents__section {
+  margin: 0;
+  margin-block-end: var(--space-4);
+  font-size: var(--text-ui);
+  font-weight: 750;
+}
+
+.mr-documents__shared {
+  margin-block-start: var(--space-7);
+  padding-block-start: var(--space-7);
+  border-block-start: 1px solid var(--color-border);
+}
+
 .mr-documents__view {
   display: grid;
   align-content: start;

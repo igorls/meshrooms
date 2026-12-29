@@ -81,6 +81,8 @@ function estimateRowHeight(row: TimelineRowView, folded = false): number {
     case 'task-line':
       return row.threadSummary && row.threadSummary.count > 0 ? 62 : 30;
     case 'room-rename-line':
+    case 'history-line':
+    case 'host-line':
     case 'handoff-line':
       return 40;
     case 'rename-line':
@@ -193,7 +195,7 @@ export class Transcript {
   protected readonly busy = this.roomStore.busy;
   protected readonly closed = this.roomStore.closed;
   protected readonly requests = this.roomStore.requests;
-  protected readonly isHost = this.roomStore.isHost;
+  protected readonly canManageRoom = this.roomStore.canManageRoom;
   protected readonly repositories = this.roomStore.repositories;
   protected readonly connectedCount = this.presenceStore.connectedCount;
   protected readonly files = this.filesStore.files;
@@ -394,11 +396,11 @@ export class Transcript {
   );
 
   protected readonly showEmptyState = computed(
-    () => !this.loading() && this.rowEntries().length === 0
+    () => !this.loading() && this.rowEntries().every(e => e.row().kind === 'history-note')
   );
 
   protected readonly emptyVariant = computed<'waiting' | 'members' | 'alone'>(() => {
-    if (this.isHost() && this.requests().length > 0) return 'waiting';
+    if (this.canManageRoom() && this.requests().length > 0) return 'waiting';
     const me = this.viewerId();
     const others = this.members().some(m => m.id !== me);
     return others ? 'members' : 'alone';

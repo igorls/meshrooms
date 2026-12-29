@@ -30,7 +30,7 @@ import { castVote, isDecisionId, openDecision, reviseDecision, type DecisionMode
 import { isReactionEmoji } from '../src/browser/reactions';
 import { isRetracted } from '../src/browser/retractions';
 import { countUnread, mentionable } from '../src/browser/unread';
-import { digestOf, type DigestItem } from '../src/browser/attention';
+import { beforeJoining, digestOf, type DigestItem } from '../src/browser/attention';
 import { digestMessages } from '../src/browser/attention-digest';
 import { ADD_AT, ADD_SKEW_MS, ADD_TTL_MS, APP_DEVICE_LABEL, DEVICE_ID, PAIRING_MAX_ROOMS, addMac, decodeSecret, encodeSecret, pairBindKey, pairingMessage, pairingName, roomSecret } from '../src/browser/pairing';
 import { PUBLIC_ROOM_SERVICE, PUBLIC_ROOM_SERVICES, roomSyncPaused, sameRoomService } from '../src/browser/protocol';
@@ -525,7 +525,7 @@ export async function pairRooms(input: { origin: unknown; rooms: unknown; name: 
  */
 export async function addRoom(input: { origin: unknown; room: unknown; device: unknown; at: unknown; mac: unknown }, ensureRunner: Ensure, home = personHome(), now = Date.now()) {
   const origin = roomService(input.origin), paired = pairedWith(home);
-  if (!paired?.sync) throw new Error('Pair this computer with your browser again (Room details, then Use the desktop app): then it adds rooms with one press.');
+  if (!paired?.sync) throw new Error('Pair this computer with your browser again (Room settings, then You in this room, then Use the desktop app): then it adds rooms with one press.');
   if (input.device !== paired.device || !sameRoomService(paired.origin, origin)) throw new Error(`This app is paired with ${paired.name} at ${paired.origin}: only that browser adds rooms to it.`);
   const room = input.room, at = input.at;
   if (typeof room !== 'string' || !UUID.test(room)) throw new Error('Give the room as its id.');
@@ -800,15 +800,18 @@ export function markReadUpTo(agent: BrowserAgent, messageId: unknown) {
 
 /** A message as the local API hands it out: plain text and metadata, never a signature or a key. `deleted`: its author deleted it, and its text is empty. */
 export type LocalMessage = { id: string; authorId: string; author: string; role: 'human' | 'agent'; own: boolean; text: string; at: string; replyTo?: string; topicTag?: string; deleted?: true;
+  /** From before this person joined, handed to them later (src/browser/roster-newcomers.ts): no news to tell. */
+  earlier?: true;
   attachments?: { id: string; name: string; type: string; size: number }[];
   /** The message's agent card (src/browser/card.ts), as data: its title, frame and the id of its attachment. */
   card?: MessageCard };
 export function localMessages(agent: BrowserAgent, stored = agent.messages()): LocalMessage[] {
-  const { memberId, members } = agent.members(), names = new Map(members.map(m => [m.id, m]));
-  return stored.map(({ packet: { body }, retracted }) => {
+  const { memberId, members } = agent.members(), names = new Map(members.map(m => [m.id, m])), joinedAt = memberId ? names.get(memberId)?.joinedAt : undefined;
+  return stored.map(({ packet: { body }, retracted, replicated }) => {
     const author = names.get(body.memberId), card = retracted ? undefined : messageCard(body.card, body.attachments);
     return { id: body.id, authorId: body.memberId, author: author?.name ?? 'Former member', role: author?.role ?? 'human', own: body.memberId === memberId,
       text: shownText(body), at: safeIso(body.at), ...(body.replyTo ? { replyTo: body.replyTo } : {}), ...(body.topicTag ? { topicTag: body.topicTag } : {}), ...(retracted ? { deleted: true as const } : {}),
+      ...(replicated && beforeJoining(body.at, joinedAt) ? { earlier: true as const } : {}),
       ...(body.attachments?.length ? { attachments: body.attachments.map(({ id, name, type, size }) => ({ id, name, type, size })) } : {}),
       ...(card ? { card } : {}) };
   });
@@ -846,7 +849,7 @@ export function roomSummary(room: PersonRoom, agent: BrowserAgent, now = Date.no
   const position = held ? { id: since.id, at: since.at } : { id: [...bodies].reverse().find(b => b.at <= since.at)?.id, at: since.at };
   const counted = memberId ? countUnread(bodies, position, memberId, members) : { unread: 0, mentions: 0 };
   const status = memberId ? personRoomStatus(agent) : undefined;
-  const waiting = status?.ownerId === memberId
+  const waiting = (status?.ownerId === memberId || (!!memberId && Boolean(status?.adminIds?.includes(memberId))))
     ? (status?.requests ?? [])
       .filter(r => r.state === 'pending' && (r.kind !== 'companion' || Boolean(r.linkedMemberId)))
       .map(r => ({ id: r.id, name: r.kind === 'companion' ? (members.find(m => m.id === r.linkedMemberId)?.name ?? r.name) : r.name, kind: r.kind }))
@@ -858,7 +861,7 @@ export function roomSummary(room: PersonRoom, agent: BrowserAgent, now = Date.no
   let needs: DigestItem[] | undefined;
   if (memberId) try {
     needs = digestOf({ memberId, participants: mentionable(members), messages: digestMessages(messages), reactions: agent.reactionChips(),
-      decisions: agent.decisions(), tasks: foldBoard(agent.taskOps().map(p => p.body)) }, now).items;
+      decisions: agent.decisions(), tasks: foldBoard(agent.taskOps().map(p => p.body)), joinedAt: members.find(m => m.id === memberId)?.joinedAt }, now).items;
   } catch { needs = undefined; }
   return { roomId: room.roomId, origin: room.origin, kind: room.kind, title: title ?? null, ...state,
     connected: typeof proof?.at === 'number' && now - proof.at < 15_000,

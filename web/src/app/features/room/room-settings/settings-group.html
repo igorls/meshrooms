@@ -1,0 +1,7 @@
+<div class="mr-settings-group__head">
+  <h4 class="mr-settings-group__heading" [id]="headingId">{{ heading() }}</h4>
+  @if (hint(); as text) {
+    <p class="mr-settings-group__hint">{{ text }}</p>
+  }
+</div>
+<ng-content />

@@ -1,0 +1,102 @@
+:host {
+  display: block;
+}
+
+/* One column no wider than the tab, so a long name (a company's, say) shortens instead of widening the list. */
+.mr-members-tab__sections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-7);
+}
+
+/* Finding someone, and adding someone, before the list of everyone. */
+.mr-members-tab__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-4) var(--space-6);
+}
+
+.mr-members-tab__search {
+  position: relative;
+  flex: 1 1 180px;
+  min-inline-size: 0;
+}
+
+.mr-members-tab__search-icon {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: var(--space-4);
+  translate: 0 -50%;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.mr-members-tab__field {
+  min-block-size: var(--control-height-compact);
+  padding-block: 0;
+  padding-inline-start: calc(var(--space-4) + 15px + var(--space-3));
+}
+
+.mr-members-tab__local:empty {
+  display: none;
+}
+
+.mr-members-tab__group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.mr-members-tab__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--text-ui);
+  font-weight: 750;
+}
+
+.mr-members-tab__heading > .mr-tabular {
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.mr-members-tab__list {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.mr-members-tab__empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.mr-members-tab__company {
+  font-size: var(--text-meta);
+  color: var(--color-text);
+}
+
+.mr-members-tab__note {
+  font-weight: 500;
+}
+
+/* An agent sits under the person who operates it. */
+.mr-members-tab__under {
+  padding-inline-start: var(--space-8);
+}
+
+/* On the sheet there is no page title above, so the tools stand as far from the strip as other pages' first line. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mr-members-tab__tools {
+    padding-block-start: var(--space-6);
+  }
+}

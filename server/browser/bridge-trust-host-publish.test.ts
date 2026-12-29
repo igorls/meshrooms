@@ -388,7 +388,7 @@ test('a device admitted again without the share box keeps no earlier share, on t
 
   // The bridge host's record follows the newest admission the same way.
   const dir = tempDir();
-  recordLocalAdmission(dir, D, { bound: false, decided: true }, { role: 'human' }, Date.now(), undefined, true);
+  recordLocalAdmission(dir, D, { bound: false, decided: true }, { role: 'human' }, Date.now(), undefined, { workspace: true });
   expect(readLocalAdmissions(dir)[0]!.workspace).toBe(true);
   recordLocalAdmission(dir, D, { bound: false, decided: true }, { role: 'human', memberId: P }, Date.now());
   expect(readLocalAdmissions(dir)).toHaveLength(1);

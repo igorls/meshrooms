@@ -73,6 +73,7 @@ import {
   type RoomNotificationsApi,
   type RoomVfsApi,
   type SessionCall,
+  type ImageMessageView,
   type SharedFileEntryView,
   type SinceYouWereAwaySummary,
   type StartResult,
@@ -197,7 +198,7 @@ interface OpenRoomState {
     away: number;
   };
   lastPresence: { activity: Record<string, ActivityRecord>; connected: string[] } | undefined;
-  lastFiles: { files: Record<string, FileView>; evicted: string[]; sharedFiles: readonly SharedFileEntryView[] } | undefined;
+  lastFiles: { files: Record<string, FileView>; evicted: string[]; sharedFiles: readonly SharedFileEntryView[]; imageMessages: readonly ImageMessageView[] } | undefined;
   lastBoard: { tasks: Task[]; ops: TaskBody[] } | undefined;
   lastAttention: readonly AttentionCandidate[] | undefined;
   lastThreads: ThreadsSnapshot;
@@ -207,6 +208,7 @@ interface OpenRoomState {
   lastPublishedCount: UnreadCount | undefined;
   closingDecisions: Set<string>;
   decisionRetryCounts: Map<string, { attemptKey: string; count: number }>;
+  readonly decisionCloser: InstanceType<ProjectionModule['DecisionCloser']>;
   decisionTimer: (() => void) | undefined;
   readyAt: number | undefined;
   decisionUpdates: number;
@@ -216,7 +218,7 @@ interface OpenRoomState {
 function emptyViewCache() {
   return {
     lastPresence: undefined,
-    lastFiles: { files: {}, evicted: [], sharedFiles: [] },
+    lastFiles: { files: {}, evicted: [], sharedFiles: [], imageMessages: [] },
     lastBoard: undefined,
     lastAttention: undefined,
     lastThreads: { threads: {}, summaries: {} },
@@ -349,7 +351,7 @@ export class InThreadDataPlane implements DataPlane {
         sessions: harness => agents.sessions(harness),
         create: input => agents.create(input),
         remove: id => agents.remove(id),
-        putIntoRoom: (roomId, identityId, shareWorkspace) => agents.putIntoRoom(roomId, identityId, shareWorkspace),
+        putIntoRoom: (roomId, identityId, share) => agents.putIntoRoom(roomId, identityId, share),
         bind: (roomId, member, session) => agents.bind(roomId, member, session),
         unbind: (roomId, member) => agents.unbind(roomId, member),
       };
@@ -599,6 +601,7 @@ export class InThreadDataPlane implements DataPlane {
       lastPublishedCount: undefined,
       closingDecisions: new Set(),
       decisionRetryCounts: new Map(),
+      decisionCloser: new projection.DecisionCloser(),
       decisionTimer: undefined,
       readyAt: undefined,
       decisionUpdates: 0,
@@ -641,6 +644,8 @@ export class InThreadDataPlane implements DataPlane {
         this.clearNetworkIfSet(roomId, state, events);
         const normalized = projection.statusPartsOf(next);
         const changed = projection.diffStatusParts(state.status, normalized);
+        // The conversation says who was given the earlier messages, where the viewer's own stand, and who became host.
+        const rosterChanged = projection.rosterShownChanged(state.status?.trust, changed.trust);
         if (Object.keys(changed).length === 0) {
           if (events.length > 0) this.emit(events);
           return;
@@ -648,7 +653,7 @@ export class InThreadDataPlane implements DataPlane {
         state.status = normalized;
         state.revs.status++;
         events.push({ t: 'room.status', roomId, rev: state.revs.status, parts: changed });
-        if (changed.members !== undefined || changed.claims !== undefined || changed.settings !== undefined || changed.renames !== undefined || changed.roomRenames !== undefined || changed.handoffs !== undefined || changed.repositories !== undefined) {
+        if (changed.members !== undefined || changed.claims !== undefined || changed.settings !== undefined || changed.renames !== undefined || changed.roomRenames !== undefined || changed.handoffs !== undefined || changed.repositories !== undefined || rosterChanged) {
           this.recomputeDecisions(state, events);
           this.recomputeTimeline(state, events);
           this.recomputeAttention(state, events);
@@ -659,7 +664,8 @@ export class InThreadDataPlane implements DataPlane {
           changed.roleLeases !== undefined ||
           changed.roleOptIns !== undefined ||
           changed.memberId !== undefined ||
-          changed.ownerId !== undefined
+          changed.ownerId !== undefined ||
+          changed.adminIds !== undefined
         ) {
           this.recomputeAttention(state, events);
         }
@@ -1538,10 +1544,24 @@ export class InThreadDataPlane implements DataPlane {
 
   private publishRoomCountIfChanged(state: OpenRoomState): void {
     if (state.closed || !state.session || !state.status?.memberId) return;
-    const isHost = state.status.memberId === state.status.ownerId;
+    const memberId = state.status.memberId;
+    const ownerId = state.status.ownerId;
+    const adminIds = state.status.adminIds;
+    const isHost = memberId === ownerId;
+    const isAdmin = isHost || adminIds.includes(memberId);
+    const actionableRequests =
+      !isHost && isAdmin
+        ? state.status.requests.filter(
+            r =>
+              r.kind !== 'companion' ||
+              !r.linkedMemberId ||
+              (r.linkedMemberId !== ownerId &&
+                (r.linkedMemberId === memberId || !adminIds.includes(r.linkedMemberId)))
+          )
+        : state.status.requests;
     const waiting =
-      isHost && state.status.requests.length > 0
-        ? waitingOf({ requests: [...state.status.requests], members: [...state.status.members] })
+      isAdmin && actionableRequests.length > 0
+        ? waitingOf({ requests: [...actionableRequests], members: [...state.status.members] })
         : undefined;
     const app = appOnline({ memberId: state.status.memberId, devices: [...state.status.devices] });
     if (!state.readPosition && !waiting?.length && !app) return;
@@ -1590,11 +1610,10 @@ export class InThreadDataPlane implements DataPlane {
     const evicted = session
       ? Object.keys(state.files).filter(sha => session.evicted(sha))
       : [];
-    const sharedFiles = state.projector.getSharedFiles(
-      state.messages,
-      state.status?.members ?? []
-    );
-    const val = { files: state.files, evicted, sharedFiles };
+    const members = state.status?.members ?? [];
+    const sharedFiles = state.projector.getSharedFiles(state.messages, members);
+    const imageMessages = state.projector.getImageMessages(state.messages, members);
+    const val = { files: state.files, evicted, sharedFiles, imageMessages };
     if (deepEqual(state.lastFiles, val)) return;
     state.lastFiles = val;
     state.revs.files++;
@@ -1607,6 +1626,7 @@ export class InThreadDataPlane implements DataPlane {
       ownerId: state.status?.ownerId,
       members: [...members],
       former: (state.status?.formerDevices ?? []).map(f => ({ id: f.memberId, role: f.role })),
+      rules: state.projection.decisionRulesOf(state.status?.settings),
     });
     if (deepEqual(state.decisions, decisions)) {
       this.closeDueDecisions(state);
@@ -1631,10 +1651,11 @@ export class InThreadDataPlane implements DataPlane {
   }
 
   /**
-   * Closes this person's own open decisions once the result is mathematically settled, everyone voted,
-   * or the deadline passes (mirrors `BrowserRooms.tsx` and the agent bridge; local daemon closes its own).
-   * Deadline-only closes wait briefly after `ready` (or until a peer decision update arrives) so peers can
-   * deliver votes cast while the creator was away. Retries on rejection (e.g. a vote-race) on the next 5 s
+   * Closes this person's open decisions once the result is mathematically settled, everyone voted,
+   * the votes the host asked for are in (decision-rules.ts), or the deadline passes (mirrors `BrowserRooms.tsx` and the agent bridge; local daemon closes its own).
+   * Closes by deadline or by the host's number of votes wait briefly after `ready` (or until a peer decision update arrives) so peers can
+   * deliver votes cast while the creator was away. The host's device also closes other people's, once their asker's
+   * device hasn't for a while (decision-closer.ts). Retries on rejection (e.g. a vote-race) on the next 5 s
    * tick or decision update, capped at 5 attempts per revision.
    */
   private closeDueDecisions(state: OpenRoomState): void {
@@ -1647,12 +1668,19 @@ export class InThreadDataPlane implements DataPlane {
     const deadlineReady =
       state.decisionUpdates >= 2 ||
       (state.readyAt !== undefined && at - state.readyAt >= this.decisionGraceMs);
-    for (const d of state.decisions) {
-      if (d.state !== 'open') {
-        state.decisionRetryCounts.delete(d.key);
-        continue;
-      }
-      if (d.createdBy !== selfId || !state.projection.due(d, at)) continue;
+    for (const d of state.decisions) if (d.state !== 'open') state.decisionRetryCounts.delete(d.key);
+    const devices = state.status.devices;
+    // The relay carries votes too, so a device that is online counts even without a direct connection to it.
+    const reachable = state.lastNetwork
+      ? state.connected
+      : [...state.connected, ...devices.filter(d => d.session).map(d => d.id)];
+    const ownerId = state.status.ownerId;
+    const ready = state.decisionCloser.take(
+      state.decisions,
+      { deviceId: this.deviceId, memberId: selfId, ...(ownerId ? { ownerId } : {}), devices, reachable },
+      at
+    );
+    for (const d of ready) {
       if (!d.settled && !deadlineReady) continue;
       const attemptKey = `${d.key}:${String(d.revision)}:${String(d.votes.length)}`;
       if (state.closingDecisions.has(attemptKey)) continue;
@@ -1698,7 +1726,9 @@ export class InThreadDataPlane implements DataPlane {
     const curatorSetting = state.status?.settings.curator;
     const viewer = members.find(m => m.id === viewerId);
     const viewerIsHuman = viewer !== undefined && (viewer.role ?? 'human') === 'human';
-    const isHost = viewerId === state.status?.ownerId;
+    const isAdmin =
+      viewerId === state.status?.ownerId ||
+      Boolean(state.status?.adminIds.includes(viewerId));
     const now = this.now();
     const curatorLease = (state.status?.roleLeases ?? []).find(l => l.role === 'curator');
     if (curatorLease && curatorLease.epoch > state.lastCuratorLeaseEpoch) {
@@ -1708,9 +1738,9 @@ export class InThreadDataPlane implements DataPlane {
     const curatorMode = curatorSetting?.mode;
     const canActOnVacancy =
       curatorMode === 'auto'
-        ? isHost || members.some(m => m.role === 'agent' && m.operatorId === viewerId)
+        ? isAdmin || members.some(m => m.role === 'agent' && m.operatorId === viewerId)
         : curatorMode === 'manual'
-          ? isHost ||
+          ? isAdmin ||
             (!!curatorSetting?.memberId &&
               members.some(m => m.id === curatorSetting.memberId && m.operatorId === viewerId))
           : false;

@@ -64,7 +64,7 @@ test('a readmission after a clock set back is dated after the removal, and bring
   expect(removalIds(dir)).toEqual([]);
   // After the removal the roster names too, even when the host's own record of it is gone.
   const dir2 = dirOf();
-  recordLocalAdmission(dir2, { id: D, publicKey: 'kd' }, { bound: true, decided: true }, member, T - HOUR, rosterWith('unknown', 'kd', [{ id: D, at: T, revoked: true }]), true);
+  recordLocalAdmission(dir2, { id: D, publicKey: 'kd' }, { bound: true, decided: true }, member, T - HOUR, rosterWith('unknown', 'kd', [{ id: D, at: T, revoked: true }]), { workspace: true });
   expect(readLocalAdmissions(dir2)).toMatchObject([{ at: T + 1, workspace: true }]);
   // A clock that reads later than every removal dates it as it reads.
   const dir3 = dirOf();

@@ -1,6 +1,6 @@
 <p class="sr-only" role="status">{{ liveText() }}</p>
 
-@if (isHost() && visibleRequests().length > 0) {
+@if (canDecide() && visibleRequests().length > 0) {
   <section class="mr-room-requests" [attr.aria-label]="text().requests.sectionLabel">
     <h2 class="mr-room-requests__heading">
       <!-- The signal rings again each time someone new knocks: the count is its key. -->
@@ -27,9 +27,15 @@
                 {{ fromOwnLink(req) ? text().requests.fromYourLink : text().requests.notFromYourLink }}
               </span>
             }
-            @if (newMember(req)) {
-              <label class="mr-room-requests__share">
-                <input type="checkbox" [checked]="shareTicked(req)" (change)="tick(req.id, $any($event.target).checked)" />
+            @if (offers(req, 'history')) {
+              <label class="mr-room-requests__share" data-share-history>
+                <input type="checkbox" [checked]="isTicked(req, 'history')" (change)="tick(req, 'history', $any($event.target).checked)" />
+                <span>{{ req.kind === 'agent' ? text().requests.shareHistoryAgent : text().requests.shareHistory }}</span>
+              </label>
+            }
+            @if (offers(req, 'workspace')) {
+              <label class="mr-room-requests__share" data-share-workspace>
+                <input type="checkbox" [checked]="isTicked(req, 'workspace')" (change)="tick(req, 'workspace', $any($event.target).checked)" />
                 <span>{{ text().requests.shareWorkspace }}</span>
               </label>
             }

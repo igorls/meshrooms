@@ -144,6 +144,12 @@ export class WorkThread {
     () => !this.disabled() && !this.sending() && this.draft().trim().length > 0 && Boolean(this.threadStore)
   );
 
+  /** Whether a reply is written here (or on its way) that leaving the thread would lose. */
+  readonly unsent = computed(() => {
+    const draft = this.draft().trim();
+    return this.sending() || (draft.length > 0 && draft !== this.opening().trim());
+  });
+
   protected onDraftChange(value: string): void {
     this.draft.set(value);
     if (this.sendError()) this.sendError.set(null);

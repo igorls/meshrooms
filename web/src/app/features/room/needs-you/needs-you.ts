@@ -1,5 +1,6 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { handedInOf, messageMark, taskMark } from '@domain/browser/attention';
+import { isTied } from '@domain/browser/decision-rules';
 import type { Decision } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { Task } from '@domain/collab';
@@ -36,6 +37,9 @@ export class NeedsYou {
 
   readonly attention = input<AttentionState | undefined>(undefined);
   readonly members = input<readonly BrowserMember[] | undefined>(undefined);
+
+  /** The Work panel's first page already lists these beside the conversation: only the announcement is left here. */
+  readonly inPanel = input(false);
 
   readonly openMessage = output<string>();
   readonly openThread = output<string>();
@@ -113,12 +117,13 @@ export class NeedsYou {
           title: this.needsYouCopy.format(t.decisionsManyTitle, { n: a.decisions.length }),
         });
       } else {
+        const tied = isTied(firstDecision);
         result.push({
           kind: 'decision',
           icon: 'vote',
-          label: t.decisionSinglePrefix,
+          label: tied ? t.decisionTiedPrefix : t.decisionSinglePrefix,
           quoted: firstDecision.question,
-          title: this.needsYouCopy.format(t.decisionSingle, { question: firstDecision.question }),
+          title: this.needsYouCopy.format(tied ? t.decisionTied : t.decisionSingle, { question: firstDecision.question }),
         });
       }
     }
@@ -150,12 +155,12 @@ export class NeedsYou {
     }
 
     if (a.roles?.length) {
-      const isHost = this.roomStore?.isHost() ?? true;
+      const canManage = this.roomStore?.canManageRoom() ?? true;
       result.push({
         kind: 'role-vacant',
         icon: 'alert',
         label: t.curatorVacant,
-        title: isHost ? t.curatorVacantTitle : t.curatorVacantTitleOperator,
+        title: canManage ? t.curatorVacantTitle : t.curatorVacantTitleOperator,
       });
     }
 

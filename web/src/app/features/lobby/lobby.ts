@@ -4,7 +4,7 @@ import { FormField, form, validate } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import { joinLink } from '@domain/browser/desktop-join';
 import { ENTRY_CONTEXT, linkProofOf } from '../../boot/entry-context';
-import type { JoinRequest } from '@domain/browser/protocol';
+import type { JoinRequest, NewcomerMode } from '@domain/browser/protocol';
 import { Copy } from '../../platform/i18n/copy';
 import { Button } from '../../ui/button/button';
 import { Field } from '../../ui/field/field';
@@ -45,7 +45,7 @@ export class Lobby {
   readonly hasStatus = input<boolean>(false);
   readonly request = input<JoinRequest | undefined>(undefined);
   readonly everJoined = input<boolean>(false);
-  readonly historyForNewcomers = input<boolean>(false);
+  readonly newcomers = input<NewcomerMode>('after');
   readonly isLocal = input<boolean>(false);
   readonly busy = input<boolean>(false);
   readonly initialName = input<string>('');
@@ -83,7 +83,9 @@ export class Lobby {
   protected readonly disclosureNote = computed(() => {
     const l = this.text().lobby;
     const devicePart = this.isLocal() ? l.localDeviceNote : l.browserDeviceNote;
-    const historyPart = this.historyForNewcomers() ? l.historyOnNote : l.historyOffNote;
+    const mode = this.newcomers();
+    const historyPart =
+      mode === 'after' ? l.historyAfterNote : mode === 'all' ? l.historyAllNote : l.historySinceNote;
     return `${devicePart} ${historyPart}`;
   });
 

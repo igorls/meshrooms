@@ -47,6 +47,7 @@ export type StoredRoomProjection = {
   title: string;
   ownerId: string;
   ownerPerson?: string;
+  admins?: string[];
   members: { id: string; role?: 'human' | 'agent' }[];
   devices: { id: string; memberId: string; enc?: string; encVersion?: number; encSig?: string; wakeable?: true }[];
   retired?: FormerDevice[];
@@ -175,7 +176,10 @@ export function saveRosterHistory(db: Database, roomId: string, roster: StoredRo
     db.query('INSERT OR REPLACE INTO room_roster_history (room_id, version, body) VALUES (?,?,?)').run(roomId, previous.body.version, JSON.stringify(previous));
   }
   const step = { version: roster.body.version, at: roster.body.at, signature: roster.signature, ...(roster.head === undefined ? {} : { head: roster.head }) };
-  const repeat = !!previous && previous.body.version + 1 === roster.body.version && canonicalJson(refreshed(previous, step).body) === canonicalJson(roster.body);
+  const repeat = !!previous
+    && !('transfer' in roster && (roster as { transfer?: unknown }).transfer !== undefined)
+    && previous.body.version + 1 === roster.body.version
+    && canonicalJson(refreshed(previous, step).body) === canonicalJson(roster.body);
   db.query('INSERT OR REPLACE INTO room_roster_history (room_id, version, body) VALUES (?,?,?)')
     .run(roomId, roster.body.version, JSON.stringify(repeat ? { refresh: step } : roster));
   const oldest = roster.body.version - ROSTER_HISTORY_KEEP + 1;
@@ -183,6 +187,33 @@ export function saveRosterHistory(db: Database, roomId: string, roster: StoredRo
   const first = materializeRoster(db, roomId, oldest);
   if (first) db.query('UPDATE room_roster_history SET body = ? WHERE room_id = ? AND version = ?').run(JSON.stringify(first), roomId, oldest);
   db.query('DELETE FROM room_roster_history WHERE room_id = ? AND version < ?').run(roomId, oldest);
+}
+
+/**
+ * Finds the newest kept version in `room_roster_history` self-signed directly by the host
+ * (`body.by === undefined && body.tv === undefined`). Used by `roster-chain { fromHost: true }` so newcomers joining
+ * while the host is offline (including after a `tv: 1` cross-member transfer followed by admin publishes) can anchor on
+ * a standalone-verifiable host roster and walk every subsequent transfer and admin step consecutively.
+ */
+export function findLastHostRosterVersion(db: Database, roomId: string): number | undefined {
+  const fullRows = db.query(
+    "SELECT version, body FROM room_roster_history WHERE room_id = ? AND body NOT LIKE '{\"refresh\"%' ORDER BY version DESC",
+  ).all(roomId) as { version: number; body: string }[];
+  let hostBaseVersion: number | undefined;
+  for (const row of fullRows) {
+    const parsed = JSON.parse(row.body) as StoredRoster;
+    if (parsed.body?.by === undefined && parsed.body?.tv === undefined) {
+      hostBaseVersion = row.version;
+      break;
+    }
+  }
+  if (hostBaseVersion === undefined) return undefined;
+  const nextNonRefresh = db.query(
+    "SELECT version FROM room_roster_history WHERE room_id = ? AND version > ? AND body NOT LIKE '{\"refresh\"%' ORDER BY version ASC LIMIT 1",
+  ).get(roomId, hostBaseVersion) as { version: number } | null;
+  if (nextNonRefresh) return nextNonRefresh.version - 1;
+  const latest = db.query('SELECT MAX(version) AS v FROM room_roster_history WHERE room_id = ?').get(roomId) as { v: number | null } | null;
+  return latest?.v ?? hostBaseVersion;
 }
 
 /**

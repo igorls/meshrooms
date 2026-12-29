@@ -134,6 +134,7 @@
         [inRoom]="joined()"
         [canConnectPhone]="rooms.recent().length > 0 && !!rooms.pairingDevice()"
         [isHost]="isHost()"
+        [isAdmin]="isAdmin()"
         [isLocal]="isLocal"
         [collapsed]="railCollapsed()"
         (connectPhone)="connectPhone.emit()"

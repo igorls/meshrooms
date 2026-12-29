@@ -142,12 +142,12 @@ pub fn run(app: &tauri::AppHandle, link: Link) {
         Check::Good => {}
         Check::NoKeys => {
             trace("no sync key");
-            crate::links::notice_limited(app, "This computer can't add rooms from your browser yet. Pair it once more: in a room in your browser, open Room details, then Use the desktop app.");
+            crate::links::notice_limited(app, "This computer can't add rooms from your browser yet. Pair it once more: in a room in your browser, open Room settings, then You in this room, then Use the desktop app.");
             return;
         }
         Check::Stale => {
             trace("no key makes this MAC");
-            crate::links::notice_limited(app, "This computer's pairing with your browser has changed, so it didn't add the room. Pair it once more: in a room in your browser, open Room details, then Use the desktop app.");
+            crate::links::notice_limited(app, "This computer's pairing with your browser has changed, so it didn't add the room. Pair it once more: in a room in your browser, open Room settings, then You in this room, then Use the desktop app.");
             return;
         }
         Check::Refused => {

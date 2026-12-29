@@ -74,10 +74,13 @@ export class LocalAgents {
   readonly selfName = input<string | undefined>(undefined);
   readonly active = input<boolean>(true);
   readonly focusRequest = input<LocalAgentFocusRequest | null>(null);
-  /** The host, with history for newcomers off: one tick shares the room's documents and canvas with the agents it adds. */
+  /** The host: one tick shares the room's documents and canvas with the agents it adds, where not everyone gets them. */
   readonly offerShare = input<boolean>(false);
-  /** Unticked by default. */
+  /** Likewise the room's earlier messages, tasks and decisions. */
+  readonly offerHistory = input<boolean>(false);
+  /** Both unticked by default, whatever the room's setting for people. */
   protected readonly shareWorkspace = signal(false);
+  protected readonly shareHistory = signal(false);
 
   readonly openAgentApps = output();
   readonly notice = output<string>();
@@ -207,7 +210,10 @@ export class LocalAgents {
 
   protected async addToRoom(agent: LocalAgent): Promise<void> {
     await this.runAction(async () => {
-      const res = await this.store.putIntoRoom(this.roomId(), agent.id, this.offerShare() && this.shareWorkspace());
+      const res = await this.store.putIntoRoom(this.roomId(), agent.id, {
+        workspace: this.offerShare() && this.shareWorkspace(),
+        history: this.offerHistory() && this.shareHistory(),
+      });
       if (!res) return;
       const t = this.text().notices;
       this.publishNotice(

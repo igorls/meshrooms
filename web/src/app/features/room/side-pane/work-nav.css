@@ -1,0 +1,78 @@
+:host {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  /* The arrow's own padding hangs into the panel's, so its glyph lines up with what is under it. */
+  margin-inline-start: calc(var(--space-3) * -1);
+}
+
+.mr-work-nav__back {
+  flex: none;
+}
+
+.mr-work-nav__arrow:dir(rtl) {
+  scale: -1 1;
+}
+
+.mr-work-nav__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  min-block-size: var(--control-height-compact);
+  padding-block: 0;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-title);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color var(--dur-feedback) var(--ease-out);
+}
+
+.mr-work-nav__title:hover,
+.mr-work-nav__title[aria-expanded='true'] {
+  background: var(--color-tint-hover);
+}
+
+.mr-work-nav__chevron {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.mr-work-nav__menu {
+  min-inline-size: 200px;
+}
+
+.mr-work-nav__menu [aria-current] {
+  color: var(--color-accent-ink);
+  font-weight: 700;
+}
+
+.mr-work-nav__count {
+  margin-inline-start: auto;
+  color: var(--color-text-muted);
+  font-size: var(--text-label);
+}
+
+/* On a phone the row of views under the room header switches between the sections: only one task, decision or message
+   needs its way back here. */
+:host-context(.mr-room-workspace.is-phone):not(.is-detail) {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .mr-work-nav__title {
+    min-block-size: var(--target-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-work-nav__title {
+    transition: none;
+  }
+}

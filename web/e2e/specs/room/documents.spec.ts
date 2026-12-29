@@ -1,7 +1,7 @@
 import { expect, test } from '../../fixtures/test';
 import { ComposerPage } from '../../pages/composer.page';
 import { LobbyPage } from '../../pages/lobby.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { TranscriptPage } from '../../pages/transcript.page';
@@ -13,7 +13,7 @@ import type { Page } from '@playwright/test';
  */
 test.describe('Room documents between two people @documents', () => {
   const openPanel = async (page: Page) => {
-    await page.locator('button[aria-controls="browser-documents"]').click();
+    await new RoomPageObject(page).openFiles();
     await expect(page.locator('mr-documents-panel')).toBeVisible();
   };
   const panelText = (page: Page) => page.locator('mr-documents-panel');
@@ -50,7 +50,7 @@ test.describe('Room documents between two people @documents', () => {
     await expect(panelText(host.page)).toContainText('No documents yet', { timeout: 30_000 });
     await host.page.locator('[data-documents-new]').click();
     await host.page.locator('[data-documents-name]').fill('notes/plan.md');
-    await host.page.locator('mr-documents-panel form button[type="submit"]').click();
+    await host.page.locator('mr-documents-panel form.mr-documents__new button[type="submit"]').click();
     await editor(host.page).fill('# Plan\n\nFirst line\n');
     await host.page.locator('[data-documents-save]').click();
     await expect(panelText(host.page)).toContainText('Saved', { timeout: 15_000 });
@@ -82,11 +82,8 @@ test.describe('Room documents between two people @documents', () => {
     // Stored in the browser: after a reload the document is still there.
     await host.page.reload();
     await expect(hostRoom.title()).toHaveText('Docs Room', { timeout: 15_000 });
-    // The panel may come back open after the reload; it opens only if it didn't (its button says which), since pressing
-    // the button while it is still appearing would close it.
-    const documentsButton = host.page.locator('button[aria-controls="browser-documents"]');
-    await expect(documentsButton).toBeVisible();
-    if ((await documentsButton.getAttribute('aria-expanded')) !== 'true') await openPanel(host.page);
+    // The panel comes back on Files, as it was left.
+    await expect(panelText(host.page)).toBeVisible({ timeout: 15_000 });
     const hostRow = host.page.locator('[data-documents-row]', { hasText: 'plan.md' });
     await expect(hostRow).toBeVisible({ timeout: 30_000 });
     await hostRow.click();
@@ -114,7 +111,7 @@ test.describe('Room documents between two people @documents', () => {
     await expect(panelText(host.page)).toContainText('No documents yet', { timeout: 30_000 });
     await host.page.locator('[data-documents-new]').click();
     await host.page.locator('[data-documents-name]').fill('notes/plan.md');
-    await host.page.locator('mr-documents-panel form button[type="submit"]').click();
+    await host.page.locator('mr-documents-panel form.mr-documents__new button[type="submit"]').click();
     await editor(host.page).fill('# Plan\n\nWritten before Grace joined\n');
     await host.page.locator('[data-documents-save]').click();
     await expect(panelText(host.page)).toContainText('Saved', { timeout: 15_000 });
@@ -137,12 +134,11 @@ test.describe('Room documents between two people @documents', () => {
     await expect(guest.page.locator('[data-documents-row]')).toHaveCount(0);
 
     // The host sees it on the member and shares from the member list, after a confirmation.
-    await hostRoom.openDetails();
-    const details = new RoomDetailsPage(host.page);
-    await details.tab('Members').click();
-    const graceRow = details.personRows().filter({ hasText: 'Grace' });
+    await hostRoom.openMembers();
+    const settings = new RoomSettingsPageObject(host.page);
+    const graceRow = settings.personRows().filter({ hasText: 'Grace' });
     await expect(graceRow.locator('[data-workspace-not-shared-member]')).toBeVisible({ timeout: 30_000 });
-    await details.memberMenuTrigger('Grace').click();
+    await settings.memberMenuTrigger('Grace').click();
     await host.page.getByRole('menuitem', { name: /^Share documents and canvas$/ }).click();
     await graceRow.getByRole('button', { name: /^Share documents and canvas$/ }).click();
     await expect(graceRow.locator('[data-workspace-not-shared-member]')).toBeHidden({ timeout: 30_000 });

@@ -11,19 +11,20 @@ import { parseMarkdown, type Block } from '@domain/markdown';
 import type { TaskBody, TaskEvent } from '@domain/browser/board';
 import { taskEventKey, taskTimeline } from '@domain/browser/board';
 import {
-  due,
   foldDecisions,
   isSteward,
   type Decision,
   type DecisionBody,
   type VoteBody,
 } from '@domain/browser/decisions';
-export { due, foldDecisions };
+import { decisionRulesOf } from '@domain/browser/decision-rules';
+export { decisionRulesOf, foldDecisions };
+export { DecisionCloser } from '@domain/browser/decision-closer';
 import type { ForYou } from '@domain/browser/attention';
 import { companyOf } from '@domain/browser/company';
 import { messageCard } from '@domain/browser/card';
 import type { AttachmentRef } from '@domain/browser/files';
-import { shownText as attachmentShownText, type AttachmentRef as ShownAttachment } from '@domain/browser/files';
+import { IMAGE_TYPES, shownText as attachmentShownText, type AttachmentRef as ShownAttachment } from '@domain/browser/files';
 import { offerText, type DirectOffer } from '@domain/browser/direct';
 
 /** The text a row shows: not the stand-in older devices see for attachments or direct offers alone. */
@@ -78,10 +79,14 @@ import {
   MAX_STACK_PINS,
   STACK_WINDOW_MS,
   isHandoff,
+  isHistoryNotice,
+  isHostNotice,
   transcriptItemAt,
   type PinnedActionItem,
   type PinnedActionKind,
   type ResponseStack,
+  type HistoryNotice,
+  type HostNotice,
   type RoomNotice,
   type StreamEntry,
   type TranscriptItem,
@@ -94,6 +99,7 @@ import type {
   PinnedActionView,
   ReactionChipView,
   ReplyPreviewView,
+  ImageMessageView,
   SharedFileEntryView,
   SinceYouWereAwaySummary,
   StackJumpChipView,
@@ -156,6 +162,7 @@ export function statusPartsOf(status: RoomStatus): StatusParts {
     hostOnline: status.hostOnline,
     memberId: status.memberId,
     ownerId: status.ownerId,
+    adminIds: status.adminIds ?? [],
     deviceId: status.deviceId,
     request: status.request,
     requests: status.requests ?? [],
@@ -179,6 +186,26 @@ export function statusPartsOf(status: RoomStatus): StatusParts {
     expiresAt: status.expiresAt,
     relayUrl: status.relayUrl,
   };
+}
+
+/** Whether what the conversation shows from the signed device list (RoomTrustView.newcomers, earlier, handovers) differs in `next`. */
+export function rosterShownChanged(prev: StatusParts['trust'] | undefined, next: StatusParts['trust'] | undefined): boolean {
+  return !!next && (prev?.earlier !== next.earlier || !deepEqual(rosterNotices(prev), rosterNotices(next)));
+}
+
+/** The notices the signed device list gives: of the room's earlier history, and of each change of host. */
+function rosterNotices(trust: StatusParts['trust'] | undefined): readonly (HistoryNotice | HostNotice)[] {
+  return [...historyNotices(trust), ...(trust?.handovers ?? []).map(h => ({ id: h.id, at: h.at, madeHost: h.to, ...(h.from ? { by: h.from } : {}) }))];
+}
+
+/** The notices of the room's earlier history: opened to whoever the host admits, and shared with each member it was given to. */
+function historyNotices(trust: StatusParts['trust'] | undefined): readonly HistoryNotice[] {
+  const view = trust?.newcomers;
+  if (!view) return [];
+  return [
+    ...(view.mode === 'all' && view.since !== undefined ? [{ id: `history-opened:${String(view.since)}`, at: view.since, history: 'opened' as const }] : []),
+    ...(view.shared ?? []).map(s => ({ id: `history-shared:${s.id}:${String(s.at)}`, at: s.at, history: 'shared' as const, sharedWith: s.id })),
+  ];
 }
 
 export function diffStatusParts(
@@ -1211,6 +1238,33 @@ export function collectSharedFilesView(
   return out;
 }
 
+/**
+ * The messages with images, oldest first. Retracted messages are left out, and so is a copy that lost its id to the
+ * room's own message: only a message that can be gone to and answered is stepped to.
+ */
+export function collectImageMessagesView(
+  messages: readonly SavedMessage[],
+  memberMap: ReadonlyMap<string, BrowserMember>,
+  canonicalById?: ReadonlyMap<string, SavedMessage>
+): readonly ImageMessageView[] {
+  const out: ImageMessageView[] = [];
+  for (const m of messages) {
+    const body = m.packet.body;
+    if (!body.attachments?.length || isRetracted(m)) continue;
+    if (canonicalById && canonicalById.get(body.id) !== m) continue;
+    const images = body.attachments.filter(ref => IMAGE_TYPES.includes(ref.type));
+    if (images.length === 0) continue;
+    out.push({
+      messageId: body.id,
+      authorId: body.memberId,
+      authorName: memberMap.get(body.memberId)?.name ?? null,
+      at: body.at,
+      images,
+    });
+  }
+  return out;
+}
+
 export function computeMessagesForYou(
   messages: readonly SavedMessage[],
   reactions: readonly ReactionChip[],
@@ -1332,7 +1386,7 @@ export interface ProjectedTimeline {
 
 type TimelineSlot =
   | { readonly kind: 'history-anchor'; readonly key: string; readonly loading: boolean }
-  | { readonly kind: 'history-note'; readonly key: string; readonly noteKind: 'gap' }
+  | { readonly kind: 'history-note'; readonly key: string; readonly noteKind: 'gap' | 'unshared' | 'getting' | 'waiting' }
   | { readonly kind: 'day'; readonly key: string; readonly at: number }
   | {
       readonly kind: 'unread-divider';
@@ -1622,6 +1676,7 @@ export class TimelineProjector {
   private prevMembersForDecisions: readonly BrowserMember[] = [];
   private prevOwnerForDecisions: string | undefined = undefined;
   private prevFormerForDecisions: StatusParts['formerDevices'] = [];
+  private prevRulesForDecisions: RoomSettings['decisionRules'];
   private cachedDecisions: Decision[] = [];
 
   private prevTaskOps: readonly TaskBody[] = [];
@@ -1647,7 +1702,8 @@ export class TimelineProjector {
     readonly RenameNotice[] | undefined,
     readonly RoomRenameNotice[] | undefined,
     readonly AgentHandoff[] | undefined,
-  ] = [undefined, undefined, undefined];
+    readonly (HistoryNotice | HostNotice)[],
+  ] = [undefined, undefined, undefined, []];
   private renamesOut: readonly RoomNotice[] = [];
   private prevZoomForStream: TimelineView['zoom'] | undefined = undefined;
   private prevMembersForStream: readonly BrowserMember[] = [];
@@ -1658,6 +1714,7 @@ export class TimelineProjector {
   private prevMessagesForFiles: readonly SavedMessage[] = [];
   private prevMembersForFiles: readonly BrowserMember[] = [];
   private cachedSharedFiles: readonly SharedFileEntryView[] = [];
+  private cachedImageMessages: readonly ImageMessageView[] = [];
 
   // Messages for you cache
   private prevMessagesForYou: readonly SavedMessage[] = [];
@@ -1747,7 +1804,18 @@ export class TimelineProjector {
     this.prevMessagesForFiles = messages;
     this.prevMembersForFiles = members;
     this.cachedSharedFiles = collectSharedFilesView(messages, members, ctx.memberMap);
+    this.ensureCanonicalKeys(messages);
+    this.cachedImageMessages = collectImageMessagesView(messages, ctx.memberMap, this.canonicalById);
     return this.cachedSharedFiles;
+  }
+
+  /** The room's messages with images, oldest first: kept in step with the shared files, and read from the same pass. */
+  getImageMessages(
+    messages: readonly SavedMessage[],
+    members: readonly BrowserMember[]
+  ): readonly ImageMessageView[] {
+    this.getSharedFiles(messages, members);
+    return this.cachedImageMessages;
   }
 
   getMessagesForYou(
@@ -1922,14 +1990,16 @@ export class TimelineProjector {
     decisionOps: readonly (DecisionBody | VoteBody)[] = [],
     members: readonly BrowserMember[],
     ownerId: string | undefined,
-    formerDevices: StatusParts['formerDevices'] = []
+    formerDevices: StatusParts['formerDevices'] = [],
+    rules?: RoomSettings['decisionRules']
   ): readonly Decision[] {
     if (
       (decisionOps === this.prevDecisionOps ||
         (decisionOps.length === 0 && this.prevDecisionOps.length === 0)) &&
       members === this.prevMembersForDecisions &&
       ownerId === this.prevOwnerForDecisions &&
-      formerDevices === this.prevFormerForDecisions
+      formerDevices === this.prevFormerForDecisions &&
+      rules === this.prevRulesForDecisions
     ) {
       return this.cachedDecisions;
     }
@@ -1937,6 +2007,7 @@ export class TimelineProjector {
     this.prevMembersForDecisions = members;
     this.prevOwnerForDecisions = ownerId;
     this.prevFormerForDecisions = formerDevices;
+    this.prevRulesForDecisions = rules;
     this.cachedDecisions =
       decisionOps.length === 0
         ? []
@@ -1944,6 +2015,7 @@ export class TimelineProjector {
             ownerId,
             members: [...members],
             former: formerDevices.map(f => ({ id: f.memberId, role: f.role })),
+            rules: decisionRulesOf({ decisionRules: rules }),
           });
     return this.cachedDecisions;
   }
@@ -2123,14 +2195,17 @@ export class TimelineProjector {
   private allRenames(
     members: readonly RenameNotice[] | undefined,
     room: readonly RoomRenameNotice[] | undefined,
-    handoffs: readonly AgentHandoff[] | undefined
+    handoffs: readonly AgentHandoff[] | undefined,
+    fromRoster: readonly (HistoryNotice | HostNotice)[]
   ): readonly RoomNotice[] {
-    const [prevMembers, prevRoom, prevHandoffs] = this.renamesIn;
-    if (members === prevMembers && room === prevRoom && handoffs === prevHandoffs) return this.renamesOut;
-    this.renamesIn = [members, room, handoffs];
+    const [prevMembers, prevRoom, prevHandoffs, prevRoster] = this.renamesIn;
+    // The device list says it anew with every status: what it says is compared, not the list it came in.
+    const signed = deepEqual(prevRoster, fromRoster) ? prevRoster : fromRoster;
+    if (members === prevMembers && room === prevRoom && handoffs === prevHandoffs && signed === prevRoster) return this.renamesOut;
+    this.renamesIn = [members, room, handoffs, signed];
     this.renamesOut =
-      room?.length || handoffs?.length
-        ? [...(members ?? []), ...(room ?? []), ...(handoffs ?? [])]
+      room?.length || handoffs?.length || signed.length
+        ? [...(members ?? []), ...(room ?? []), ...(handoffs ?? []), ...signed]
         : members ?? [];
     return this.renamesOut;
   }
@@ -2391,7 +2466,7 @@ export class TimelineProjector {
     const ownerId = status?.ownerId;
     const selfDeviceId = status?.deviceId;
     const formerDevices = status?.formerDevices ?? [];
-    const renames = this.allRenames(status?.renames, status?.roomRenames, status?.handoffs);
+    const renames = this.allRenames(status?.renames, status?.roomRenames, status?.handoffs, rosterNotices(status?.trust));
     const settings = status?.settings ?? DEFAULT_ROOM_SETTINGS;
     const claims = status?.claims ?? [];
     const repos = status?.repositories;
@@ -2402,7 +2477,7 @@ export class TimelineProjector {
     const ctx = this.ensureMentionContext(members, viewerId);
     this.ensureCanonicalKeys(messages);
     const historyMeta = this.ensureHistoryAnalysis(messages, input.retractions);
-    const decisions = this.ensureDecisions(input.decisionOps, members, ownerId, formerDevices);
+    const decisions = this.ensureDecisions(input.decisionOps, members, ownerId, formerDevices, settings.decisionRules);
     const taskEvents = this.ensureTaskEvents(input.taskOps);
     this.ensureLoopGuard(messages, members, settings, ctx);
 
@@ -2823,6 +2898,8 @@ export class TimelineProjector {
           const msg = timelineMessages[i];
           const body = msg.packet.body;
           if (body.memberId === viewerId || isRetracted(msg)) continue;
+          // Nothing read here yet: only what came after the room was first opened is new (as unread.ts countUnread).
+          if (!input.readPosition.id && body.at <= input.readPosition.at) continue;
           if (hiddenMessageIds.has(body.id)) continue;
           if (firstUnreadKey === null) {
             firstUnreadKey = messageKey(body.deviceId, body.id);
@@ -2845,6 +2922,11 @@ export class TimelineProjector {
           key: anchorKey,
           loading: input.loadingOlder,
         });
+      }
+      // Above the first message, so only where the first one held is shown.
+      const earlier = input.hasOlder ? undefined : input.status?.trust.earlier;
+      if (earlier) {
+        pushSlot({ kind: 'history-note', key: `history-note:${earlier}`, noteKind: earlier });
       }
       if (historyMeta.hasVisibleGaps) {
         const gapNoteKind = 'gap' as const;
@@ -3613,6 +3695,29 @@ export class TimelineProjector {
 
         case 'rename-line': {
           const r = slot.rename;
+          if (isHistoryNotice(r)) {
+            return {
+              kind: 'history-line',
+              key: slot.key,
+              history: r.history,
+              sharedName: r.sharedWith ? ctx.memberMap.get(r.sharedWith)?.name ?? null : null,
+              sharedIsSelf: !!viewerId && r.sharedWith === viewerId,
+              at: r.at,
+              estimate: 40,
+            };
+          }
+          if (isHostNotice(r)) {
+            const by = r.by ? ctx.memberMap.get(r.by) : undefined;
+            return {
+              kind: 'host-line',
+              key: slot.key,
+              hostName: ctx.memberMap.get(r.madeHost)?.name ?? null,
+              hostIsSelf: !!viewerId && r.madeHost === viewerId,
+              by: r.by ? { name: by?.name ?? null, isSelf: !!viewerId && r.by === viewerId } : null,
+              at: r.at,
+              estimate: 40,
+            };
+          }
           if (isHandoff(r)) {
             const by = ctx.memberMap.get(r.by);
             return {
@@ -3705,6 +3810,9 @@ export class TimelineProjector {
             options: d.options,
             askAgents: d.askAgents,
             closesAt: d.closesAt,
+            ...(d.roomClosesAt !== undefined ? { roomClosesAt: d.roomClosesAt } : {}),
+            ...(d.votesNeeded !== undefined ? { votesNeeded: d.votesNeeded } : {}),
+            ...(d.settlesAt !== undefined ? { settlesAt: d.settlesAt } : {}),
             createdBy: d.createdBy,
             creatorName: creator?.name ?? null,
             creatorKnown: creator !== undefined,

@@ -23,13 +23,12 @@ describe('ThisWork (browser mode)', () => {
   });
 
   it('passes light & dark axe, enforces focus contracts, keyboard toggles status, and renders P-5 inline error on reject', async () => {
-    let rejectMove = true;
     const plane: DataPlane = {
       isLocal: false,
       label: 'Test plane',
       start: () => Promise.resolve({ deviceId: 'd-1', recent: [], name: 'Ada' }),
       health: () => Promise.resolve({}),
-      roomInfo: () => Promise.resolve({ title: 'Work Room', historyForNewcomers: true }),
+      roomInfo: () => Promise.resolve({ title: 'Work Room', newcomers: 'since' as const }),
       roomOrigin: () => 'http://localhost',
       open: () => Promise.resolve(),
       close: () => Promise.resolve(),
@@ -40,7 +39,7 @@ describe('ThisWork (browser mode)', () => {
         Promise.resolve({ ops: [], window: { hasOlder: false, hasNewer: false, newerUnread: 0 } }),
       command: () => Promise.resolve({}),
       session: (_roomId, call) => {
-        if (call.kind === 'changeTask' && rejectMove) {
+        if (call.kind === 'changeTask') {
           return Promise.reject(new Error(''));
         }
         return Promise.resolve(undefined as never);
@@ -118,7 +117,7 @@ describe('ThisWork (browser mode)', () => {
       revision: 1,
     };
     boardStore.apply(1, { tasks: [t1, t2], ops: [] });
-    TestBed.inject(SidePanelStore).openWork();
+    TestBed.inject(SidePanelStore).openWork({ kind: 'task', key: 't-1' });
 
     const fixture = TestBed.createComponent(ThisWork);
     fixture.detectChanges();
@@ -126,10 +125,7 @@ describe('ThisWork (browser mode)', () => {
 
     const hostEl = fixture.nativeElement as HTMLElement;
 
-    // Open t-1 -> h3 focuses on open
-    (hostEl.querySelector('button[data-work="task:t-1"]') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    await fixture.whenStable();
+    // The task's own heading takes the focus.
     expect(document.activeElement).toBe(hostEl.querySelector('mr-task-detail h3'));
 
     // Light axe
@@ -157,12 +153,5 @@ describe('ThisWork (browser mode)', () => {
     await fixture.whenStable();
     const darkAxe = await axe.run(hostEl);
     expect(darkAxe.violations.filter(v => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
-
-    // Back restores focus to t-1 row
-    rejectMove = false;
-    (hostEl.querySelector('.mr-this-work__back') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    await fixture.whenStable();
-    expect(document.activeElement).toBe(hostEl.querySelector('button[data-work="task:t-1"]'));
   });
 });

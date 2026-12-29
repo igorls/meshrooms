@@ -1,0 +1,31 @@
+:host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  padding-block: var(--space-6);
+}
+
+/* A hairline between one group and the next, not above the first. */
+:host(:not(:first-of-type)) {
+  border-block-start: 1px solid var(--color-border);
+}
+
+.mr-settings-group__head {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.mr-settings-group__heading {
+  margin: 0;
+  font-size: var(--text-ui);
+  font-weight: 750;
+  line-height: 1.4;
+}
+
+.mr-settings-group__hint {
+  margin: 0;
+  max-inline-size: 62ch;
+  color: var(--color-text-secondary);
+  font-size: var(--text-label);
+  line-height: 1.5;
+}

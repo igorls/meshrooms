@@ -7,6 +7,7 @@
     @defer (when deciding()) {
       <mr-decision-form
         [agentsCount]="agentsCount()"
+        [rules]="decisionRules()"
         [busy]="decisionBusy()"
         (submitDecision)="onSubmitDecision($event)"
         (cancelled)="deciding.set(false)"
@@ -157,7 +158,7 @@
       </p>
     } @else if (filesNote()) {
       <p class="mr-composer__draft-files mr-muted">{{ text().composer.draftFilesNote }}</p>
-    } @else if (historyForNewcomers()) {
+    } @else if (openToNewcomers()) {
       <mr-visibility-note [visible]="true" />
     }
 

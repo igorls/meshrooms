@@ -1,0 +1,21 @@
+@let rules = t().roomSettings.rules;
+
+<div class="mr-newcomers-control" role="group" [attr.aria-label]="rules.newcomersLabel">
+  <span class="mr-newcomers-control__label">{{ rules.newcomersLabel }}</span>
+  <div class="mr-newcomers-control__options">
+    @for (option of options(); track option.value) {
+      <button
+        type="button"
+        class="mr-newcomers-control__option mr-focus-ring"
+        [class.is-active]="shown() === option.value"
+        [attr.aria-pressed]="shown() === option.value"
+        [disabled]="disabled()"
+        (click)="select(option.value)"
+      >
+        <strong class="mr-newcomers-control__title">{{ option.label }}</strong>
+        <span class="mr-newcomers-control__detail">{{ option.detail }}</span>
+      </button>
+    }
+  </div>
+  <p class="mr-newcomers-control__note" role="status">{{ asked() ? rules.newcomersPending : (disabledNote() ?? rules.newcomersNote) }}</p>
+</div>

@@ -342,9 +342,5 @@
   }
 }
 
-:host(.roster-only) { container-type: normal; }
-:host(.roster-only) .mr-agent-strip { padding: 0; border: 0; }
-:host(.roster-only) .mr-agent-strip__roster { border-color: transparent; padding: 0; }
-:host(.roster-only) .mr-agent-strip__clusters { pointer-events: none; }
 :host(.header-roster) .mr-agent-strip { padding-block: var(--space-5); border: 0; gap: var(--space-5); }
 .rule { height: 1px; background: var(--color-border); flex: 1; }

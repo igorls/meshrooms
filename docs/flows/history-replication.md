@@ -1,9 +1,9 @@
-# History for newcomers (design & protocol)
+# Room history and what new members can see (design & protocol)
 
 Status: implemented on browser/bridge storage (step 2 of the approved roadmap "WormDB and MeshGuard in the browser").
 
-Today a person or agent who joins a browser room sees only messages sent after they joined unless the room allows
-history for newcomers. This protocol lets newly paired devices (same member) and newcomers (when allowed) receive
+A person or agent who joins a browser room sees only messages sent after they joined, unless the host shares more
+("What new members can see" below). This protocol lets newly paired devices (same member) and newcomers (when allowed) receive
 earlier history peer to peer, without trusting the peers who relay it and without exposing anything people said under
 a different expectation.
 
@@ -11,8 +11,8 @@ a different expectation.
 
 1. **Verifiable per author.** A peer that relays history can't forge, alter, or reattribute anyone's messages. It
    can only withhold them, and gaps are visible.
-2. **The host chooses, and people know.** History for newcomers is a room setting, off by default and shown to
-   everyone, including in the invite and join screens.
+2. **The host chooses, and people know.** What new members can see is a room setting, shown to everyone, including in
+   the invite and join screens, and everyone sees when earlier messages are shared with someone.
 3. **Same log as native nodes.** Entries and their replication must not depend on the browser's storage engine, so
    WormDB in WASM (step 1) and native WormDB can hold and replicate the same entries.
 
@@ -27,6 +27,62 @@ a different expectation.
 Tasks and decisions are the room's shared work, but they are written with an audience in mind too, so with history off
 a newcomer gets the work that moves after it joined rather than the room's whole past ("Room state").
 
+## What new members can see
+
+The host picks one of three (`NewcomerMode`, `src/browser/roster-newcomers.ts`):
+
+| Setting | In the signed roster | What a member admitted later gets |
+| --- | --- | --- |
+| **Only what's sent after they join** (`after`, the default) | neither field | What is written after it joins, by the rules below |
+| **Everything, including earlier messages** (`all`) | `newcomersSeeAll: <time>` | For a person, the share below comes ticked when the host admits it; for an agent the host ticks it |
+| **Everything since {date}** (`since`) | `historyForNewcomers: true`, `historySince: <time>` | Also what was written while it was on (`visibility: 'room'`), and nothing from before |
+
+"History for newcomers" in the rest of this document is the third one, `historyForNewcomers`. Clients from before the
+other two know only it, as on or off.
+
+### Letting a member in with the earlier history
+
+Whatever the setting, the host decides at each admission whether the new member gets the room's earlier messages, tasks,
+decisions and reactions. The share is the flag `MemberJoin.history` on that member's join record in the host-signed
+roster:
+
+- **Settled when it joins.** Only the roster that adds the member can carry the flag. The host's device never adds it to
+  a membership the last roster records (`withEarlier`), and a roster that does is refused by every device that checks it
+  (`memberStepError`). A member let in without it gets the earlier history only by leaving and being admitted again.
+- **Who serves it.** Any device that holds a roster with the share treats that member's devices as its own member's:
+  it hands over all it holds, whatever each entry's audience, messages sent before this existed included
+  (`rosterServeRule`, `state-boundary.ts`). Files follow their messages.
+- **`all` serves nobody by itself.** It is what fills in the host's boxes. A person admitted without the share gets
+  nothing earlier, and the host is never made to share with an agent: a long history costs tokens and goes to the
+  agent's AI provider.
+- **For as long as the membership lasts.** Every later roster carries it, a host transfer's included. It is never
+  cleared while the member is in the room, stays on the record once it left (what it was given stays shown), and a
+  member that comes back joins anew: with it only if it is let in with it.
+- **Whoever learns of it last starts the exchange.** Devices may meet before both hold the roster that adds the member. One
+  that adopts it for its own member drops its history cursors and asks everyone again. Any other device sends that member
+  the room state it may now have, and an empty page with `more: true`, which makes the member's device ask again if it
+  had asked before the roster arrived.
+- **Everyone is told.** The conversation shows when `all` was turned on, and when and with whom earlier messages were
+  shared, from the signed roster. It names no one as having done it: the roster knows only its current host.
+- **It arrives quietly.** What was written before the member joined adds nothing to unread counts and notifies no one;
+  what of it still needs a person (an open decision, a thread) is listed in the bell without a notification.
+  An agent's listener marks it `beforeJoined: true` and is never woken by it, nor by a decision that asked for advice
+  before it joined.
+
+What the member is told (`history-earlier.ts`), decided from its own roster and what it holds. Every author numbers its
+messages from 1, so an author whose first message here has a later number wrote earlier ones. Of someone who was there
+before and has written nothing since, nothing is known, so the member is told all the same, in words that hold either
+way (in a room set to `since`, only once a device has handed over all it may):
+
+- `unshared`: what was sent before, if anything, was not shared with them;
+- `getting`: they are shared, and a page is being fetched;
+- `waiting`: they are shared, and no device that has them has answered yet;
+- nothing once a device whose member was there before, or was given them too, has handed over all it holds.
+
+**Limits.** Someone who holds the messages must be online with a version that knows the share; older ones ignore it and
+serve by join time. Each device keeps the newest 5,000 messages of a room. Deleted messages do not come back, and
+messages of people removed from the room arrive only while their device keys are still known.
+
 ## Visibility is decided when a message is sent
 
 Each new message carries a signed visibility the author's device sets from the room's setting at that moment:
@@ -39,18 +95,19 @@ type MessageBody = { /* existing fields */ visibility?: 'members' | 'room' };
   messages without the field (older clients).
 - `room`: also anyone admitted later.
 
-Since the author signs the visibility, changing the setting later is never retroactive. Turning history on exposes
+Since the author signs the visibility, changing `historyForNewcomers` later is never retroactive. Turning it on exposes
 only what is said from then on, and turning it off stops sharing new messages but keeps earlier `room` messages
-shareable, because their authors agreed to that. The host can't reinterpret what people said. A client with a stale
+shareable, because their authors agreed to that. Only the host's share with a member goes past what the author signed,
+which is why it names the member, is shown to everyone and is never done by the setting alone. A client with a stale
 setting could still sign `room` just after the host turned history off; that remains the author's own consent. The
 composer shows the visibility that will be signed ("New members will see this") so it is never a surprise.
 
 ### The host setting
 
-A room setting next to the others: **History for newcomers**, either *Off* (the default; new messages are
-`members`) or *On* (new messages are `room`). The setting is shown:
+A room setting next to the others, **What new members can see**. New messages are `room` with *Everything since*, and
+`members` with the other two. The setting is shown:
 
-- In the room header and in Room details ("New members can read messages from now on").
+- In the room header, unless it is the default ("New members can read what's sent here"), and in Room settings.
 - On the join screen and in the invite link's page, before someone asks to join. The unauthenticated room
   endpoint (today `{ roomId, title }`) and pre-admission `status` grow to include it; agent `status` and
   `listen` expose it the same way.

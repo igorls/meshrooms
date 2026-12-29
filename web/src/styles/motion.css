@@ -43,6 +43,10 @@
   --dialog-scale: 0.96;
   --dialog-scale-out: 0.98;
 
+  /* A picture grows out of its thumbnail into the whole window, and goes back to it faster. */
+  --dur-viewer-in: 320ms;
+  --dur-viewer-out: 240ms;
+
   /* A side panel slides a short way in from its edge as it fades, and leaves faster than it came. */
   --dur-panel-in: 380ms;
   --dur-panel-fade-in: 220ms;
@@ -131,6 +135,10 @@
     --dialog-rise: 0px;
     --dialog-scale: 1;
     --dialog-scale-out: 1;
+
+    /* The picture viewer only fades. */
+    --dur-viewer-in: 120ms;
+    --dur-viewer-out: 120ms;
 
     /* Side panels only fade. */
     --dur-panel-in: 120ms;

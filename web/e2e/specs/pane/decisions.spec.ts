@@ -31,7 +31,7 @@ test.describe('M3 Decisions panel & cards @F18 @F30 @mobile @i18n @cross', () =>
     await page.keyboard.press('Escape');
     await expect(decisions.panel()).toBeHidden();
     if (!isMobile) {
-      await expect(room.decisionsToggle()).toBeFocused();
+      await expect(room.workToggle()).toBeFocused();
     }
     await guards.assertClean();
   });

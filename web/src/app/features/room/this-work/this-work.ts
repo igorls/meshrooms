@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -8,25 +9,24 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { taskTimeline } from '@domain/browser/board';
-import { decisionTaskTitle, type Decision } from '@domain/browser/decisions';
+import { decisionTaskTitle, voteOptionIds, type Decision } from '@domain/browser/decisions';
 import {
   resolveWork,
   taskFromDecision,
-  workList,
   type WorkRef,
 } from '@domain/browser/work-pane';
 import type { CurationUndoScope } from '@domain/browser/topic-curation';
 import type { TaskStatus } from '@domain/collab';
 import { Clock } from '../../../platform/clock';
-import { LayoutState } from '../../../platform/layout-state';
+import { Delays } from '../../../platform/delays';
 import { SidePanelStore, type SelectedWorkRef } from '../../../state/prefs/side-panel-store';
 import { AttentionStore } from '../../../state/room/attention-store';
 import { BoardStore } from '../../../state/room/board-store';
 import { DecisionsStore } from '../../../state/room/decisions-store';
 import { RoomStore } from '../../../state/room/room-store';
-import { ThreadStore } from '../../../state/room/thread-store';
 import { TopicStore } from '../../../state/room/topic-store';
 import { Skeleton } from '../../../ui/skeleton/skeleton';
 import type { DecisionVoteEvent } from '../decisions/decisions';
@@ -34,16 +34,18 @@ import { PaneCopy } from '../side-pane/shared/shared';
 import { DecisionDetail } from './decision-detail';
 import { MessageThreadDetail } from './message-thread-detail';
 import { TaskDetail, type TaskStatusRequest, type TaskTopicRequest } from './task-detail';
-import { WorkGlyph } from './work-glyph';
-import { WorkList } from './work-list';
 
 export { DecisionDetail } from './decision-detail';
 export { MessageThreadDetail } from './message-thread-detail';
 export { TaskDetail, type TaskStatusRequest } from './task-detail';
 export { WorkGlyph, type WorkGlyphKind } from './work-glyph';
-export { WorkList } from './work-list';
-export { WorkRow, type WorkRowItem } from './work-row';
 export { WorkThread } from './work-thread';
+
+/**
+ * How long a vote stays in view before the next decision takes its place: enough to see it count, and for the second
+ * click of a double click to land on the card that was voted on, not on the next one's options.
+ */
+const NEXT_DECISION_MS = 700;
 
 function toDomainWorkRef(ref: SelectedWorkRef | undefined): WorkRef | undefined {
   if (!ref) return undefined;
@@ -59,22 +61,22 @@ function toPanelWorkRef(ref: WorkRef | undefined): SelectedWorkRef | undefined {
   return { kind: 'decision', key: ref.key };
 }
 
+/** One task, decision or message of the room, with its thread: the Work panel's detail page. */
 @Component({
   selector: 'mr-this-work',
-  imports: [DecisionDetail, MessageThreadDetail, Skeleton, TaskDetail, WorkGlyph, WorkList],
+  imports: [DecisionDetail, MessageThreadDetail, Skeleton, TaskDetail],
   templateUrl: './this-work.html',
   styleUrl: './this-work.css',
 })
 export class ThisWork {
   private readonly paneCopy = inject(PaneCopy);
   private readonly clock = inject(Clock);
-  private readonly layout = inject(LayoutState);
+  private readonly delays = inject(Delays);
   private readonly sidePanel = inject(SidePanelStore, { optional: true });
   private readonly roomStore = inject(RoomStore, { optional: true });
   private readonly boardStore = inject(BoardStore, { optional: true });
   private readonly decisionsStore = inject(DecisionsStore, { optional: true });
   private readonly attentionStore = inject(AttentionStore, { optional: true });
-  private readonly threadStore = inject(ThreadStore, { optional: true });
   private readonly topicStore = inject(TopicStore, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
@@ -84,14 +86,10 @@ export class ThisWork {
   readonly selected = input<SelectedWorkRef | undefined>(undefined);
   readonly disabled = input<boolean>(false);
   readonly avatarUrls = input<Readonly<Record<string, string>>>({});
-  readonly covering = input<boolean | undefined>(undefined);
-  readonly needsYouCount = input<number | undefined>(undefined);
   readonly loading = input<boolean | undefined>(undefined);
 
   readonly workSelected = output<WorkRef | undefined>();
-  readonly openBoard = output<string | undefined>();
   readonly showInConversation = output<string>();
-  readonly backToConversation = output();
 
   protected readonly effectiveLoading = computed(
     () => this.loading() ?? (this.roomStore ? !this.roomStore.hasStatus() : false)
@@ -107,27 +105,6 @@ export class ThisWork {
   protected readonly admitted = computed(() => this.roomStore?.admitted() ?? true);
   protected readonly roomBusy = computed(() => this.roomStore?.busy() ?? false);
 
-  protected readonly showCoveringBack = computed(
-    () => this.covering() ?? !this.layout.paneBeside()
-  );
-
-  protected readonly attentionCount = computed(
-    () => this.needsYouCount() ?? this.attentionStore?.count() ?? 0
-  );
-
-  protected readonly coveringBackLabel = computed(() => {
-    const n = this.attentionCount();
-    const sp = this.t().sidePane;
-    return n > 0
-      ? this.paneCopy.plural(sp.backToConversationNeedsYou, n)
-      : sp.backToConversation;
-  });
-
-  protected readonly viewerIsPerson = computed(() => {
-    const id = this.viewerId();
-    return !!id && this.members().find(m => m.id === id)?.role === 'human';
-  });
-
   protected readonly effectiveDisabled = computed(
     () => this.disabled() || !this.admitted() || this.roomBusy()
   );
@@ -138,10 +115,6 @@ export class ThisWork {
     return toDomainWorkRef(this.sidePanel?.panel().selectedWork);
   });
 
-  protected readonly list = computed(() =>
-    workList([...this.tasks()], [...this.decisions()], this.now())
-  );
-
   protected readonly resolved = computed(() =>
     resolveWork(this.activeRef(), [...this.tasks()], [...this.decisions()])
   );
@@ -150,8 +123,6 @@ export class ThisWork {
     const ref = this.activeRef();
     return ref?.kind === 'message' ? ref.id : null;
   });
-
-  protected readonly threadSummaries = computed(() => this.threadStore?.summaries() ?? {});
 
   protected readonly events = computed(() => taskTimeline([...this.ops()]));
 
@@ -164,17 +135,18 @@ export class ThisWork {
     return msgId ? `message:${msgId}` : undefined;
   });
 
-  protected readonly leftKey = signal<string | undefined>(undefined);
-  protected readonly removalFocusCounter = signal(0);
   protected readonly pendingStatus = signal<TaskStatus | null>(null);
   protected readonly statusError = signal<string | null>(null);
   protected readonly decisionBusy = signal(false);
   protected readonly decisionError = signal<string | null>(null);
+  /** The vote is in and the next decision is about to open; the card takes no clicks meanwhile. */
+  protected readonly movingOn = signal(false);
+  private cancelMoveOn: (() => void) | null = null;
+  private readonly decisionDetail = viewChild(DecisionDetail);
   private readonly createdTaskDecisionKeys = signal<ReadonlySet<string>>(new Set());
   private readonly pendingUndoKeys = signal<ReadonlySet<string>>(new Set());
 
   private previousResolvedKey: string | undefined;
-  private leavingViaBack = false;
 
   protected readonly currentUndoPending = computed(() => {
     const item = this.resolved();
@@ -197,26 +169,22 @@ export class ThisWork {
       const currentKey = this.selectedKey();
       const prev = this.previousResolvedKey;
       this.previousResolvedKey = currentKey;
+      if (currentKey !== prev) untracked(() => { this.stopMovingOn(); });
 
       if (currentKey) {
+        if (currentKey === prev) return;
         untracked(() => {
-          this.leftKey.set(undefined);
           this.statusError.set(null);
           this.decisionError.set(null);
         });
-        this.leavingViaBack = false;
         this.scrollPaneTop();
         return;
       }
 
-      if (prev && !this.leavingViaBack) {
-        untracked(() => {
-          this.leftKey.set(undefined);
-          this.removalFocusCounter.update(c => c + 1);
-        });
-      }
-      this.leavingViaBack = false;
+      // Removed while it was on screen: back to where it was opened.
+      if (prev && this.activeRef() && !this.effectiveLoading()) untracked(() => { this.sidePanel?.back(); });
     });
+    inject(DestroyRef).onDestroy(() => { this.stopMovingOn(); });
   }
 
   protected onSelectWork(ref: WorkRef | undefined): void {
@@ -224,21 +192,7 @@ export class ThisWork {
     this.decisionError.set(null);
     this.workSelected.emit(ref);
     if (this.selected() === undefined && this.sidePanel) {
-      this.sidePanel.openWork(toPanelWorkRef(ref), this.sidePanel.panel().opener);
-    }
-  }
-
-  protected onBackToList(): void {
-    const current = this.selectedKey();
-    this.leavingViaBack = true;
-    this.leftKey.set(current);
-    this.onSelectWork(undefined);
-  }
-
-  protected onBackToConversation(): void {
-    this.backToConversation.emit();
-    if (this.sidePanel && this.sidePanel.kind() === 'work') {
-      this.sidePanel.close();
+      this.sidePanel.openWork(toPanelWorkRef(ref));
     }
   }
 
@@ -305,22 +259,14 @@ export class ThisWork {
     }
   }
 
-  protected onShowOnBoard(taskId: string): void {
-    this.openBoard.emit(taskId);
-    if (this.sidePanel) {
-      this.sidePanel.openTasks(this.sidePanel.panel().opener);
-    }
-  }
-
-  protected onOpenBoardFromList(): void {
-    this.openBoard.emit(undefined);
-    if (this.sidePanel) {
-      this.sidePanel.openTasks(this.sidePanel.panel().opener);
-    }
+  protected onShowOnBoard(): void {
+    this.sidePanel?.openTasks();
   }
 
   protected async onDecisionVote(decision: Decision, vote: DecisionVoteEvent): Promise<void> {
-    if (!this.decisionsStore || this.decisionBusy()) return;
+    if (!this.decisionsStore || this.decisionBusy() || this.movingOn()) return;
+    const viewer = this.viewerId();
+    const firstVote = !decision.votes.some(v => v.memberId === viewer && voteOptionIds(v).length > 0);
     this.decisionBusy.set(true);
     this.decisionError.set(null);
     try {
@@ -328,11 +274,38 @@ export class ThisWork {
         ? (vote.optionIds ?? (vote.optionId ? [vote.optionId] : []))
         : vote.optionId;
       await this.decisionsStore.vote(decision, choice, vote.comment || undefined);
+      // Changing a vote, taking it back or giving it a reason is not an answer the person was asked for: stay here.
+      if (firstVote && choice !== null && choice.length > 0) this.moveOnFrom(decision.key);
     } catch (error) {
       this.decisionError.set(this.paneCopy.errorMessage(error));
     } finally {
       this.decisionBusy.set(false);
     }
+  }
+
+  /** The next decision waiting for this person, in the order the Needs you banner opens them. */
+  private nextDecision(answeredKey: string): Decision | undefined {
+    return this.attentionStore?.attention().decisions.find(d => d.key !== answeredKey);
+  }
+
+  /** After a vote, opens the next decision that needs one, unless the person went elsewhere or is writing here. */
+  private moveOnFrom(answeredKey: string): void {
+    const canMoveOn = () =>
+      this.selectedKey() === `decision:${answeredKey}` && !this.decisionDetail()?.unsent();
+    if (!canMoveOn() || !this.nextDecision(answeredKey)) return;
+    this.stopMovingOn();
+    this.movingOn.set(true);
+    this.cancelMoveOn = this.delays.after(NEXT_DECISION_MS, () => {
+      this.stopMovingOn();
+      const next = this.nextDecision(answeredKey);
+      if (next && canMoveOn()) this.onSelectWork({ kind: 'decision', key: next.key });
+    });
+  }
+
+  private stopMovingOn(): void {
+    this.cancelMoveOn?.();
+    this.cancelMoveOn = null;
+    this.movingOn.set(false);
   }
 
   protected async onDecisionOptionAdded(decision: Decision, option: string): Promise<void> {

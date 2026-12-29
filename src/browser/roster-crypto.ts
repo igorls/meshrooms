@@ -8,16 +8,20 @@
 import { HOST_PIN } from './join-proof';
 import { deviceId, verify } from './protocol';
 import {
-  DEVICE_CAPABILITY_LEVEL, MAX_ROSTER_MEMBERS, MAX_ROSTER_REMOVED, MAX_ROSTER_TIME, RELAY_PROTOCOL_VERSION, canonicalJson, canonicalize, hasCapability, hashRosterBody,
+  DEVICE_CAPABILITY_LEVEL, MAX_ROOM_ADMINS, MAX_ROSTER_MEMBERS, MAX_ROSTER_REMOVED, MAX_ROSTER_TIME, RELAY_PROTOCOL_VERSION, canonicalJson, canonicalize, hasCapability, hashRosterBody,
   importEncPublicKey, rosterHead, rosterTransfer, verifyEncBinding, type DeviceCapability, type MemberAdk, type MemberJoin,
   type RemovedRosterEntry, type RosterBody, type RosterCert, type RosterCertBase, type RosterEntry, type RosterTransfer, type SignFn, type SignedRoster,
   type VerifyRosterOptions, type VerifyRosterResult,
 } from './relay-crypto';
 import {
-  authorizedHostSignKeys, canDeviceFailoverHost, hasOtherFailoverHost, isEligibleHostPublisher, roomSupportsHostFailover,
+  authorizedHostSignKeys, authorizedRosterSignKeys, canDeviceAdminRoster, canDeviceFailoverHost,
+  hasOtherFailoverHost, hasOtherRosterPublisher, isEligibleHostPublisher, isEligibleRosterPublisher,
+  isRoomAdminMember, roomSupportsAdmins, roomSupportsHostFailover, rosterHostMember,
 } from './roster-trust';
 export {
-  authorizedHostSignKeys, canDeviceFailoverHost, hasOtherFailoverHost, isEligibleHostPublisher, roomSupportsHostFailover,
+  authorizedHostSignKeys, authorizedRosterSignKeys, canDeviceAdminRoster, canDeviceFailoverHost,
+  hasOtherFailoverHost, hasOtherRosterPublisher, isEligibleHostPublisher, isEligibleRosterPublisher,
+  isRoomAdminMember, roomSupportsAdmins, roomSupportsHostFailover, rosterHostMember,
 };
 
 /**
@@ -240,11 +244,27 @@ async function verifyEntryCrypto(entry: RosterEntry, room: string): Promise<stri
  * speak as someone else). With `hostMemberId` (the member of the roster's host device), any device of that member, the
  * room's host, may also certify any device: it is the one that admits people to the room.
  */
-function checkCertAuthority(entry: RosterEntry, certifier: RosterEntry, hostMemberId?: string, rosterDevices: readonly RosterEntry[] = []): string | undefined {
+function checkCertAuthority(
+  entry: RosterEntry,
+  certifier: RosterEntry,
+  hostMemberId?: string,
+  rosterDevices: readonly RosterEntry[] = [],
+  adminMemberIds?: readonly string[],
+): string | undefined {
   if (certifier.id === entry.id) return `Device ${entry.id} cannot self-certify`;
   if (certifier.cert) return `Certifier ${certifier.id} is itself delegated (delegation chains forbidden)`;
   if (certifier.role !== 'human') return `Certifier ${certifier.id} must be a human device`;
   if (hostMemberId !== undefined && certifier.memberId === hostMemberId) return undefined;
+  if (adminMemberIds?.includes(certifier.memberId)) {
+    // An admin may certify newcomers and regular members/agents, but never a device claiming the host's or another admin's member.
+    if (hostMemberId !== undefined && entry.memberId === hostMemberId) {
+      return `Admin certifier ${certifier.id} cannot certify a device for the host member`;
+    }
+    if (entry.memberId !== certifier.memberId && adminMemberIds.includes(entry.memberId)) {
+      return `Admin certifier ${certifier.id} cannot certify a device for another admin member`;
+    }
+    return undefined;
+  }
   if (entry.role === 'human') {
     if (certifier.memberId !== entry.memberId) {
       return `Certifier ${certifier.id} cannot certify companion for another member`;
@@ -321,7 +341,7 @@ export async function verifyDelegatedRosterEntry(
   // roster can.
   if (!hasCapability(certifier, options.requiredCapability)) return { ok: false, reason: 'Certifier has not shown a capability statement' };
   const hostMemberId = roster.body.devices.find(d => d.id === roster.body.host)?.memberId;
-  const authErr = checkCertAuthority(entry, certifier, hostMemberId, roster.body.devices);
+  const authErr = checkCertAuthority(entry, certifier, hostMemberId, roster.body.devices, roster.body.admins);
   if (authErr) return { ok: false, reason: authErr };
   const cryptoErr = await verifyEntryCrypto(entry, roomId);
   if (cryptoErr) return { ok: false, reason: cryptoErr };
@@ -382,6 +402,8 @@ function memberStepError(now: MemberJoin, was: MemberJoin, floor: number, versio
   const short = was.id.slice(0, 8);
   // The workspace, once shared, stays shared while the membership lasts: there is no un-share (roster-workspace.ts).
   if (was.workspace && !now.workspace && now.at === was.at) return `Roster takes the workspace from member ${short}`;
+  // Whether it gets the room's earlier history is settled when it joins, never after (roster-newcomers.ts).
+  if (now.history && !was.history && now.at === was.at) return `Roster gives member ${short} the earlier history after it joined`;
   const sameLeft = !!now.left === !!was.left && (!now.left || (now.left.version === was.left!.version && now.left.at === was.left!.at));
   if (now.at === was.at && sameLeft) return undefined;
   if (!was.left) {
@@ -442,6 +464,11 @@ export async function verifyRoster(
   if (body.historyForNewcomers !== undefined && body.historyForNewcomers !== true) {
     return { ok: false, reason: 'Malformed roster history setting' };
   }
+  // Its other fields (roster-newcomers.ts) are times on the host's clock.
+  if ((body.historySince !== undefined && !validAdmittedAt(body.historySince))
+    || (body.newcomersSeeAll !== undefined && (!validAdmittedAt(body.newcomersSeeAll) || body.historyForNewcomers === true))) {
+    return { ok: false, reason: 'Malformed roster history setting' };
+  }
 
   const typedBody = body as unknown as RosterBody;
   if (body.memberJoins !== undefined) {
@@ -458,6 +485,7 @@ export async function verifyRoster(
         return { ok: false, reason: 'Malformed roster member departure' };
       }
       if (j.workspace !== undefined && j.workspace !== true) return { ok: false, reason: 'Malformed roster workspace share' };
+      if (j.history !== undefined && j.history !== true) return { ok: false, reason: 'Malformed roster history share' };
     }
   }
 
@@ -524,6 +552,43 @@ export async function verifyRoster(
     return { ok: false, reason: 'Roster host cannot be a delegated entry' };
   }
 
+  // Validate optional `body.admins`: strictly sorted, unique, bounded, excluding host member and agents/departed.
+  if (body.admins !== undefined) {
+    if (!Array.isArray(body.admins) || body.admins.length === 0 || body.admins.length > MAX_ROOM_ADMINS) {
+      return { ok: false, reason: `Roster admins must be a non-empty array of at most ${MAX_ROOM_ADMINS} member ids` };
+    }
+    let prevAdminId = '';
+    for (const rawId of body.admins as unknown[]) {
+      if (typeof rawId !== 'string' || rawId.length === 0 || rawId.length > 128) {
+        return { ok: false, reason: 'Malformed roster admin member id' };
+      }
+      if (rawId <= prevAdminId) {
+        return { ok: false, reason: 'Roster admins must be strictly sorted and unique' };
+      }
+      if (rawId === newHostEntry.memberId) {
+        return { ok: false, reason: 'Roster admins cannot include the host member' };
+      }
+      if (!typedBody.devices.some(d => d.memberId === rawId && d.role === 'human' && !d.cert)) {
+        return { ok: false, reason: `Roster admin ${rawId.slice(0, 8)} must have an active non-delegated human device` };
+      }
+      prevAdminId = rawId;
+    }
+  }
+
+  // Validate optional `body.by` (admin co-signing device ID). Strictly omitted when signed by host.
+  const hasAdminSigner = body.by !== undefined;
+  if (hasAdminSigner) {
+    if (typeof body.by !== 'string' || !HEX_64.test(body.by)) {
+      return { ok: false, reason: 'Malformed roster signer device id' };
+    }
+    if (body.by === typedBody.host) {
+      return { ok: false, reason: 'Roster by must be omitted when signed by host' };
+    }
+    if (hasTransferMark || signed.transfer !== undefined) {
+      return { ok: false, reason: 'Admin cannot sign a host-transfer roster' };
+    }
+  }
+
   let signerDeviceId = typedBody.host;
   let signerPublicKey = newHostEntry.sign;
 
@@ -552,7 +617,86 @@ export async function verifyRoster(
     const timesErr = admissionStepError(typedBody, prevBody);
     if (timesErr) return { ok: false, reason: timesErr };
 
-    if (typedBody.host !== prevBody.host) {
+    if (hasAdminSigner) {
+      const adminById = typedBody.by!;
+      if (typedBody.host !== prevBody.host) {
+        return { ok: false, reason: 'Admin cannot change roster host' };
+      }
+      if (newHostEntry.sign !== prevHostEntry.sign) {
+        return { ok: false, reason: 'Host signing key mismatch with previous roster' };
+      }
+      if (canonicalJson(typedBody.admins ?? null) !== canonicalJson(prevBody.admins ?? null)) {
+        return { ok: false, reason: 'Admin cannot change room admins' };
+      }
+      const prevAdmin = canDeviceAdminRoster(prevBody, adminById);
+      if (!prevAdmin) {
+        return { ok: false, reason: 'Roster signer is not an authorized admin device' };
+      }
+      const nextAdminEntry = typedBody.devices.find(d => d.id === adminById);
+      if (!nextAdminEntry || nextAdminEntry.cert || nextAdminEntry.role !== 'human'
+        || nextAdminEntry.memberId !== prevAdmin.memberId || nextAdminEntry.sign !== prevAdmin.sign) {
+        return { ok: false, reason: 'Admin signer entry changed or missing' };
+      }
+      // Host-only invariant: an admin cannot remove or modify any device belonging to the host member or any
+      // admin member in `prevBody`, nor add devices under the host member or another admin member.
+      const protectedMembers = new Set<string>([prevHostEntry.memberId, ...(prevBody.admins ?? [])]);
+      const prevKnown = rosterKnown(prevBody);
+      const prevKnownIds = new Set(prevKnown.map(d => d.id));
+      const prevRemovedIds = new Set(prevBody.removed.map(r => r.id));
+      const nextActiveById = new Map(typedBody.devices.map(d => [d.id, d]));
+      const nextWaitingById = new Map((typedBody.waiting ?? []).map(d => [d.id, d]));
+      for (const prevDev of prevBody.devices) {
+        if (!protectedMembers.has(prevDev.memberId)) continue;
+        if (removedIds.has(prevDev.id)) {
+          return { ok: false, reason: 'Admin cannot remove host or admin devices' };
+        }
+        const nextDev = nextActiveById.get(prevDev.id);
+        if (!nextDev || canonicalJson(nextDev) !== canonicalJson(prevDev)) {
+          return { ok: false, reason: 'Admin cannot remove or modify host or admin devices' };
+        }
+      }
+      for (const prevDev of prevBody.waiting ?? []) {
+        if (!protectedMembers.has(prevDev.memberId)) continue;
+        if (removedIds.has(prevDev.id)) {
+          return { ok: false, reason: 'Admin cannot remove host or admin devices' };
+        }
+        const nextDev = nextWaitingById.get(prevDev.id) ?? nextActiveById.get(prevDev.id);
+        if (!nextDev || canonicalJson(nextDev) !== canonicalJson(prevDev)) {
+          return { ok: false, reason: 'Admin cannot remove or modify host or admin devices' };
+        }
+      }
+      for (const nextDev of known) {
+        if (prevKnownIds.has(nextDev.id)) continue;
+        if (nextDev.memberId === prevHostEntry.memberId) {
+          return { ok: false, reason: 'Admin cannot add devices to the host member' };
+        }
+        if (protectedMembers.has(nextDev.memberId) && nextDev.memberId !== prevAdmin.memberId) {
+          return { ok: false, reason: 'Admin cannot add devices to another admin member' };
+        }
+      }
+      for (const rem of typedBody.removed) {
+        if (prevRemovedIds.has(rem.id)) continue;
+        if (rem.memberId !== undefined && protectedMembers.has(rem.memberId)) {
+          return { ok: false, reason: 'Admin cannot remove host or admin devices' };
+        }
+      }
+      const nextAdks = new Map((typedBody.memberAdks ?? []).map(a => [a.memberId, a]));
+      for (const prevAdk of prevBody.memberAdks ?? []) {
+        if (!protectedMembers.has(prevAdk.memberId)) continue;
+        const nextAdk = nextAdks.get(prevAdk.memberId);
+        if (!nextAdk || canonicalJson(nextAdk) !== canonicalJson(prevAdk)) {
+          return { ok: false, reason: 'Admin cannot modify host or admin ADKs' };
+        }
+      }
+      for (const nextAdk of typedBody.memberAdks ?? []) {
+        if (!protectedMembers.has(nextAdk.memberId) || nextAdk.memberId === prevAdmin.memberId) continue;
+        if (!(prevBody.memberAdks ?? []).some(a => a.memberId === nextAdk.memberId)) {
+          return { ok: false, reason: 'Admin cannot add host or other admin ADKs' };
+        }
+      }
+      signerDeviceId = adminById;
+      signerPublicKey = prevAdmin.sign;
+    } else if (typedBody.host !== prevBody.host) {
       // Host change step (N -> N+1):
       // 1) Explicit host transfer: previous host signs version N+1 naming the new host; new host signs N+2+.
       // 2) Same-member multi-device failover (#363): a non-delegated human device of the host member listed in
@@ -568,11 +712,38 @@ export async function verifyRoster(
         return { ok: false, reason: 'Host signing key mismatch with previous roster' };
       }
     }
+  } else if (hasAdminSigner) {
+    // Standalone admin-signed rosters are strictly rejected on all untrusted/network paths. Only `resumeRosterAnchor`
+    // may pass `options.adminAuthority` (a locally verified roster anchored to a self-signed host roster before a
+    // compaction gap).
+    const auth = options.adminAuthority;
+    if (!auth || auth.body.room !== options.roomId || typedBody.version <= auth.body.version) {
+      return { ok: false, reason: 'Admin-signed roster requires previous roster' };
+    }
+    const authHostEntry = auth.body.devices.find(d => d.id === auth.body.host);
+    if (!authHostEntry || typedBody.host !== auth.body.host || newHostEntry.sign !== authHostEntry.sign) {
+      return { ok: false, reason: 'Admin-signed roster host does not match host authority' };
+    }
+    if (canonicalJson(typedBody.admins ?? null) !== canonicalJson(auth.body.admins ?? null)) {
+      return { ok: false, reason: 'Admin-signed roster admins do not match host authority' };
+    }
+    const authAdmin = canDeviceAdminRoster(auth.body, typedBody.by!);
+    if (!authAdmin) {
+      return { ok: false, reason: 'Roster signer is not an authorized admin device' };
+    }
+    const nextAdminEntry = typedBody.devices.find(d => d.id === typedBody.by);
+    if (!nextAdminEntry || nextAdminEntry.cert || nextAdminEntry.role !== 'human'
+      || nextAdminEntry.memberId !== authAdmin.memberId || nextAdminEntry.sign !== authAdmin.sign) {
+      return { ok: false, reason: 'Admin signer entry changed or missing' };
+    }
+    signerDeviceId = typedBody.by!;
+    signerPublicKey = authAdmin.sign;
   }
 
   // When chaining from `options.previous`, `expectedHostPin` pins the previous roster's host (whose verified roster
-  // authorizes either an explicit transfer or a same-member failover); standalone rosters pin `signerDeviceId`.
-  const pinTargetId = options.previous ? options.previous.body.host : signerDeviceId;
+  // authorizes either an explicit transfer, a same-member failover, or an admin co-signature); standalone rosters pin
+  // `typedBody.host` (which equals `signerDeviceId` when host-signed, or `adminAuthority.body.host` on resumed gap).
+  const pinTargetId = options.previous ? options.previous.body.host : typedBody.host;
   if (options.expectedHostPin !== undefined) {
     const pin = options.expectedHostPin;
     if (!HEX_PIN.test(pin)) {

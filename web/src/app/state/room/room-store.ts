@@ -10,7 +10,7 @@ import type {
   RenameNotice,
   RoomSettings,
 } from '@domain/browser/protocol';
-import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
+import { DEFAULT_ROOM_SETTINGS, newcomersOf } from '@domain/browser/protocol';
 import type { RoleLease, RoleOptIn } from '@domain/browser/roles';
 import type { Claim } from '@domain/collab';
 import { DataBridge } from '../../data-plane/data-bridge';
@@ -32,6 +32,7 @@ export class RoomStore {
   private readonly _hostOnline = signal(false);
   private readonly _memberId = signal<string | undefined>(undefined);
   private readonly _ownerId = signal<string | undefined>(undefined);
+  private readonly _adminIds = signal<readonly string[]>([]);
   private readonly _deviceId = signal('');
   private readonly _request = signal<JoinRequest | undefined>(undefined);
   private readonly _requests = signal<readonly JoinRequest[]>([]);
@@ -68,6 +69,8 @@ export class RoomStore {
   readonly hostOnline = this._hostOnline.asReadonly();
   readonly memberId = this._memberId.asReadonly();
   readonly ownerId = this._ownerId.asReadonly();
+  /** Verified room admin member IDs (never includes the host). */
+  readonly adminIds = this._adminIds.asReadonly();
   readonly deviceId = this._deviceId.asReadonly();
   readonly request = this._request.asReadonly();
   readonly requests = this._requests.asReadonly();
@@ -93,12 +96,53 @@ export class RoomStore {
   readonly hasStatus = this._hasStatus.asReadonly();
 
   readonly admitted = computed(() => !!this._memberId());
-  /** Only the device that signs the roster can grant an individual workspace share. */
-  readonly canOfferWorkspace = computed(() => {
-    const host = this._trust().host;
-    return !!host && host === this._deviceId() && !this._historyForNewcomers();
-  });
+  /** What new members can see of the room's past (roster-newcomers.ts). */
+  readonly newcomers = computed(() => newcomersOf(this._settings()));
   readonly isHost = computed(() => !!this._memberId() && this._memberId() === this._ownerId());
+  /** Host OR verified room admin. */
+  readonly isAdmin = computed(() => {
+    const id = this._memberId();
+    return !!id && (id === this._ownerId() || this._adminIds().includes(id));
+  });
+  /** Whether the viewer can manage room settings, join requests, and regular members/agents (Host OR Admin). */
+  readonly canManageRoom = computed(() => this.isAdmin());
+  /** Whether this device can sign cryptographic roster-backed admin actions right now (Host, failover host, or capable Admin). */
+  readonly canAdminSign = computed(() => {
+    if (!this.isAdmin()) return false;
+    const trust = this._trust();
+    if (!this.isTrustHealthy(trust)) return false;
+    if (trust.host) {
+      if (this.isHost()) {
+        return trust.host === this._deviceId() || trust.canFailoverHost === true;
+      }
+      return trust.canAdminRoster === true;
+    }
+    return !this._relayUrl();
+  });
+  /** Only a roster-signing device (host, failover host, or capable admin) can share earlier messages, tasks and decisions. */
+  readonly canOfferHistory = computed(() => {
+    const trust = this._trust();
+    if (!trust.host || !this.isTrustHealthy(trust)) return false;
+    return (
+      trust.host === this._deviceId()
+      || (this.isHost() && trust.canFailoverHost === true)
+      || (this.isAdmin() && trust.canAdminRoster === true)
+    );
+  });
+  /** Likewise its documents and canvas, which everyone gets while new members see all that is sent meanwhile. */
+  readonly canOfferWorkspace = computed(() => this.canOfferHistory() && !this._historyForNewcomers());
+  /** Whether this device can sign and commit a host transfer right now (strictly Host only). */
+  readonly canTransferHost = computed(() => {
+    if (!this.isHost()) return false;
+    const trust = this._trust();
+    if (!this.isTrustHealthy(trust)) return false;
+    if (trust.host) {
+      return trust.host === this._deviceId() || trust.canFailoverHost === true;
+    }
+    return !this._relayUrl();
+  });
+  /** Strictly Host-only: whether this device can promote or demote room admins (`set-admins`). */
+  readonly canManageAdmins = computed(() => this.canTransferHost());
   readonly closed = this._closed.asReadonly();
   readonly lost = this._lost.asReadonly();
   readonly network = this._network.asReadonly();
@@ -117,10 +161,21 @@ export class RoomStore {
     );
   }
 
+  private isTrustHealthy(trust: StatusParts['trust']): boolean {
+    return !(
+      trust.waiting
+      || trust.stale
+      || trust.behind
+      || trust.held
+      || trust.relink
+      || trust.hostChanged
+      || trust.lost
+    );
+  }
+
   private verifiedTrust(roomId: string): StatusParts['trust'] | undefined {
     const trust = this._trust();
-    if (roomId !== this.roomId || this._network() || trust.waiting || trust.stale || trust.behind || trust.held ||
-        trust.relink || trust.hostChanged || trust.lost) return undefined;
+    if (roomId !== this.roomId || this._network() || !this.isTrustHealthy(trust)) return undefined;
     return trust;
   }
 
@@ -200,6 +255,7 @@ export class RoomStore {
     if ('hostOnline' in parts && parts.hostOnline !== undefined) this._hostOnline.set(parts.hostOnline);
     if ('memberId' in parts) this._memberId.set(parts.memberId);
     if ('ownerId' in parts) this._ownerId.set(parts.ownerId);
+    if ('adminIds' in parts && parts.adminIds !== undefined) this._adminIds.set(parts.adminIds);
     if ('deviceId' in parts && parts.deviceId !== undefined) this._deviceId.set(parts.deviceId);
     if ('request' in parts) this._request.set(parts.request);
     if ('requests' in parts && parts.requests !== undefined) this._requests.set(parts.requests);

@@ -52,6 +52,53 @@ export const MAX_LOCAL_ROSTER_HISTORY = 64;
  *    previously recovered older tenures survive reloads (including unpublished-roster merges) and refreshes.
  * 3. Remaining slots pin the most recent handoff boundary pairs from newest to oldest, then newest refreshes.
  */
+/** Whether two sorted admin ID lists are equal. */
+export function adminsEqual(a?: readonly string[], b?: readonly string[]): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether an admin-signed step `prev -> curr` introduced at least one new active non-delegated human device belonging
+ * to an admin member listed in `curr.body.admins`. Preserving such step pairs across catch-up and history compaction
+ * ensures `resumeRosterAnchor` and `verifiedPriorHosts` still verify a tail signed by that companion admin device.
+ */
+export function addedActiveAdminDevice(prev: SignedRoster, curr: SignedRoster): boolean {
+  if (curr.body.by === undefined || !curr.body.admins?.length) return false;
+  const adminSet = new Set(curr.body.admins);
+  const prevActiveAdminIds = new Set(
+    prev.body.devices.filter(d => adminSet.has(d.memberId) && d.role === 'human' && !d.cert).map(d => d.id),
+  );
+  return curr.body.devices.some(
+    d => adminSet.has(d.memberId) && d.role === 'human' && !d.cert && !prevActiveAdminIds.has(d.id),
+  );
+}
+
+/**
+ * Whether a pending CAS roster candidate `candidate` (built on `prev`) represents an explicit host `set-admins`
+ * promotion or demotion and must therefore be delivered via atomic `set-admins` rather than `roster-publish`.
+ * Routine host publishes that only drop an admin who no longer has any active non-delegated human device in
+ * `candidate.body.devices` (departed, removed, or moved to `waiting`) return `false` and route to `roster-publish`.
+ */
+export function isSetAdminsCasCandidate(prev: SignedRoster | undefined, candidate: SignedRoster): boolean {
+  if (!prev || candidate.body.by !== undefined || candidate.body.tv !== undefined || candidate.transfer !== undefined) {
+    return false;
+  }
+  const prevHostMemberId = prev.body.devices.find(d => d.id === prev.body.host)?.memberId;
+  const nextHostMemberId = candidate.body.devices.find(d => d.id === candidate.body.host)?.memberId;
+  if (!prevHostMemberId || nextHostMemberId !== prevHostMemberId) return false;
+  const prevAdmins = prev.body.admins ?? [];
+  const nextAdmins = candidate.body.admins ?? [];
+  if (adminsEqual(prevAdmins, nextAdmins)) return false;
+  return nextAdmins.some(a => !prevAdmins.includes(a))
+    || prevAdmins.some(a => !nextAdmins.includes(a) && candidate.body.devices.some(d => d.memberId === a && d.role === 'human' && !d.cert));
+}
+
 export function trimRosterHistoryPreservingHandoffs(
   sorted: readonly SignedRoster[],
   max = MAX_LOCAL_ROSTER_HISTORY,
@@ -107,6 +154,44 @@ export function trimRosterHistoryPreservingHandoffs(
       pinned.add(prevV);
     }
   }
+  // If the newest roster is admin-signed (`body.by`), also pin the latest self-signed host roster
+  // (`body.by === undefined && body.tv === undefined`) and any admin-signed step pair that first introduced a new
+  // active non-delegated human device for an admin member, so reloading after >64 admin publishes (including across a
+  // `tv: 1` transfer or a newly linked admin companion device signing the tail) still verifies cleanly in `resumeRosterAnchor`.
+  if (sorted[sorted.length - 1]!.body.by !== undefined) {
+    let hostBaseIdx = -1;
+    for (let i = sorted.length - 2; i >= 0; i--) {
+      if (sorted[i]!.body.by === undefined && sorted[i]!.body.tv === undefined) {
+        hostBaseIdx = i;
+        const hostV = sorted[i]!.body.version;
+        if (!pinned.has(hostV) && pinned.size < cap) pinned.add(hostV);
+        break;
+      }
+    }
+    if (hostBaseIdx >= 0) {
+      for (let i = sorted.length - 1; i > hostBaseIdx; i--) {
+        const curr = sorted[i]!, prev = sorted[i - 1]!;
+        if (!addedActiveAdminDevice(prev, curr)) continue;
+        const currV = curr.body.version, prevV = prev.body.version;
+        const add = (pinned.has(currV) ? 0 : 1) + (pinned.has(prevV) ? 0 : 1);
+        if (pinned.size + add > cap) break;
+        pinned.add(currV);
+        pinned.add(prevV);
+      }
+    }
+  }
+  // Also preserve admin list transitions (promotion/demotion boundaries) within remaining cap so `verifiedPriorHosts`
+  // keeps historical admin tenures for VFS epoch verification even past >64 subsequent publishes.
+  for (let i = sorted.length - 1; i >= 1; i--) {
+    if (!adminsEqual(sorted[i]!.body.admins, sorted[i - 1]!.body.admins)) {
+      const currV = sorted[i]!.body.version;
+      const prevV = sorted[i - 1]!.body.version;
+      const add = (pinned.has(currV) ? 0 : 1) + (pinned.has(prevV) ? 0 : 1);
+      if (pinned.size + add > cap) break;
+      pinned.add(currV);
+      pinned.add(prevV);
+    }
+  }
   if (pinned.size === 0) return sorted.slice(-max);
   const kept = new Set<number>();
   for (let i = sorted.length - 1; i >= 0 && kept.size < max; i--) {
@@ -124,11 +209,17 @@ export function trimRosterHistoryPreservingHandoffs(
  */
 export const UNPUBLISHED_NOTICE_AFTER = 3;
 /**
- * Short debounce before a secondary host device claims `body.host` via CAS failover when the current `prev.host` device
- * is visibly online (has an active presence session and is not being removed), avoiding pointless host ping-pong while
- * still allowing immediate takeover whenever `prev.host` is offline or removed.
+ * Short debounce before a secondary host device claims `body.host` via CAS failover or an admin device co-publishes
+ * routine changes when the current `prev.host` device is visibly online (has an active presence session and is not
+ * being removed), avoiding pointless ping-pong while still allowing immediate publishing whenever `prev.host` is
+ * offline or removed.
  */
 export const HOST_FAILOVER_ONLINE_DEBOUNCE_MS = 10_000;
+/**
+ * Keep-alive refresh interval for an eligible admin when the host is offline (6 hours). Keeps the room well inside
+ * `ROSTER_STALE_MS` (7 days) while keeping the last host-signed roster inside the 64-entry local history cache for weeks.
+ */
+export const ROSTER_ADMIN_REFRESH_MS = 6 * 60 * 60_000;
 /**
  * Whether an error from `roster-publish` indicates a CAS conflict (`409 stale-roster`), meaning another authorized host
  * device already published a newer roster and this device should catch up and rebase rather than treat it as an outage.
@@ -170,6 +261,48 @@ export const isEligibleHostPublisher = (body: RosterBody, targetDeviceId: string
 export const hasOtherFailoverHost = (body: RosterBody, selfDeviceId: string): boolean =>
   body.devices.some(d => d.id !== selfDeviceId && isEligibleHostPublisher(body, d.id));
 
+/** The member ID of the roster's cryptographic host device (`body.host`), if listed in `body.devices`. */
+export const rosterHostMember = (body: Pick<RosterBody, 'host' | 'devices'>): string | undefined =>
+  body.devices.find(d => d.id === body.host)?.memberId;
+
+/** Whether `memberId` is cryptographically listed as a room admin in `body.admins` (never the host member). */
+export const isRoomAdminMember = (body: Pick<RosterBody, 'host' | 'devices' | 'admins'>, memberId: string | undefined): boolean => {
+  if (!memberId || !body.admins?.length) return false;
+  const hostMember = rosterHostMember(body);
+  return memberId !== hostMember && body.admins.includes(memberId);
+};
+
+/**
+ * Returns the `prevBody.devices` entry for `targetDeviceId` iff that device is authorized to co-sign roster `N+1`
+ * as a room admin (`by = targetDeviceId`, keeping `body.host === prevBody.host`):
+ * - not `prevBody.host` itself,
+ * - strictly listed in `prevBody.devices` (never `waiting`, never only delegated),
+ * - non-delegated (`!d.cert`), `role === 'human'` (strictly rejects agents),
+ * - not listed in `prevBody.removed`,
+ * - its `memberId` is in `prevBody.admins` and is NOT `rosterHostMember(prevBody)`,
+ * - carries a valid capability at or above `REQUIRED_DEVICE_CAPABILITY` whenever `prevBody.host` carries one.
+ */
+export function canDeviceAdminRoster(prevBody: RosterBody, targetDeviceId: string): RosterEntry | undefined {
+  if (targetDeviceId === prevBody.host || !prevBody.admins?.length) return undefined;
+  const prevHostEntry = prevBody.devices.find(d => d.id === prevBody.host);
+  if (!prevHostEntry || prevHostEntry.cert || prevHostEntry.role !== 'human') return undefined;
+  if (prevBody.removed.some(r => r.id === targetDeviceId)) return undefined;
+  const claimant = prevBody.devices.find(d => d.id === targetDeviceId);
+  if (!claimant || claimant.cert || claimant.role !== 'human') return undefined;
+  if (claimant.memberId === prevHostEntry.memberId) return undefined;
+  if (!prevBody.admins.includes(claimant.memberId)) return undefined;
+  if (prevHostEntry.cap !== undefined && !hasCapability(claimant)) return undefined;
+  return claimant;
+}
+
+/** Whether `targetDeviceId` can sign the next roster as host, failover host, or room admin. */
+export const isEligibleRosterPublisher = (body: RosterBody, targetDeviceId: string): boolean =>
+  isEligibleHostPublisher(body, targetDeviceId) || canDeviceAdminRoster(body, targetDeviceId) !== undefined;
+
+/** Whether `body` lists any other device besides `selfDeviceId` that can sign the next roster (failover host or admin). */
+export const hasOtherRosterPublisher = (body: RosterBody, selfDeviceId: string): boolean =>
+  body.devices.some(d => d.id !== selfDeviceId && isEligibleRosterPublisher(body, d.id));
+
 /**
  * Signing public keys authorized by `roster` to sign the next roster head directly: the current host device plus any
  * non-delegated human device of the same host member eligible for multi-device host failover.
@@ -184,6 +317,43 @@ export function authorizedHostSignKeys(roster: SignedRoster): string[] {
     }
   }
   return keys;
+}
+
+/**
+ * All signing public keys authorized by `roster` to sign the next roster head directly: the host, any eligible
+ * same-member failover host devices, and any eligible non-delegated human devices of `roster.body.admins`.
+ */
+export function authorizedRosterSignKeys(roster: SignedRoster): string[] {
+  const keys = authorizedHostSignKeys(roster);
+  if (!roster.body.admins?.length) return keys;
+  for (const d of roster.body.devices) {
+    if (canDeviceAdminRoster(roster.body, d.id) && !keys.includes(d.sign)) {
+      keys.push(d.sign);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Capability gate for publishing an admin-signed roster (`body.by !== undefined`) in live v2 rooms:
+ * returns true iff `options.force` is set, OR `selfId` itself and every other active admitted device in `status.devices`
+ * not excluded by `options.removedIds` advertise `roomAdmins: true` (preventing legacy v2-only peers from being split).
+ */
+export function roomSupportsAdmins(
+  status: Pick<RoomStatus, 'devices'>,
+  selfId: string,
+  options: { removedIds?: ReadonlySet<string>; force?: boolean } = {},
+): boolean {
+  if (options.force) return true;
+  const devices = status.devices;
+  if (!devices?.length) return false;
+  const selfDev = devices.find(d => d.id === selfId);
+  if (!selfDev?.roomAdmins) return false;
+  for (const d of devices) {
+    if (d.id === selfId || options.removedIds?.has(d.id)) continue;
+    if (!d.roomAdmins) return false;
+  }
+  return true;
 }
 
 /**
@@ -370,10 +540,18 @@ export function packetSender(trust: TrustedDevices, devices: readonly BrowserDev
  * where there is no roster, and for this device's own member while no roster lists it yet (it is trusted by nobody then).
  */
 export function rosterMemberView<M extends { id: string; role?: 'human' | 'agent'; operatorId?: string; unconfirmed?: true }>(
-  input: { memberId?: string; ownerId?: string; members?: M[] }, trust: TrustedDevices, self: string,
-): { memberId?: string; ownerId?: string; members?: M[] } {
+  input: { memberId?: string; ownerId?: string; adminIds?: string[]; members?: M[] }, trust: TrustedDevices, self: string,
+): { memberId?: string; ownerId?: string; adminIds?: string[]; members?: M[] } {
   const roster = trust.roster;
-  if (!roster) return { ...(input.memberId ? { memberId: input.memberId } : {}), ...(input.ownerId ? { ownerId: input.ownerId } : {}), ...(input.members ? { members: input.members } : {}) };
+  if (!roster) {
+    const adminIds = input.adminIds?.length ? [...input.adminIds] : undefined;
+    return {
+      ...(input.memberId ? { memberId: input.memberId } : {}),
+      ...(input.ownerId ? { ownerId: input.ownerId } : {}),
+      ...(adminIds ? { adminIds } : {}),
+      ...(input.members ? { members: input.members } : {}),
+    };
+  }
   const byMember = new Map<string, { role: 'human' | 'agent'; operatorId?: string }>();
   for (const e of trust.entries) {
     const seen = byMember.get(e.memberId);
@@ -391,7 +569,14 @@ export function rosterMemberView<M extends { id: string; role?: 'human' | 'agent
     return { ...rest, role: held.role, ...(held.operatorId ? { operatorId: held.operatorId } : {}) } as unknown as M;
   });
   const ownerId = hostMember ?? input.ownerId, memberId = selfMember ?? input.memberId;
-  return { ...(members ? { members } : {}), ...(ownerId ? { ownerId } : {}), ...(memberId ? { memberId } : {}) };
+  // Cryptographically verified admins come strictly from `roster.body.admins` (never coordinator `input.adminIds`).
+  const adminIds = roster.body.admins?.length ? roster.body.admins.filter(id => id !== hostMember) : undefined;
+  return {
+    ...(members ? { members } : {}),
+    ...(ownerId ? { ownerId } : {}),
+    ...(adminIds?.length ? { adminIds } : {}),
+    ...(memberId ? { memberId } : {}),
+  };
 }
 
 /** The devices `next` removes that `previous` did not (all of its removals without a previous roster). */

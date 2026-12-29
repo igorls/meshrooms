@@ -55,7 +55,7 @@ function service(start: SignedRoster | undefined) {
   const svc = {
     mode: 'fail' as 'fail' | 'old' | 'take', stored: start, published: [] as SignedRoster[], kept: start ? [start] : [] as SignedRoster[],
     api: { command: async (action: string, _room: string, payload: any) => {
-      if (action === 'roster-publish') {
+      if (action === 'roster-publish' || (action === 'transfer-host' && payload.roster)) {
         svc.published.push(payload.roster);
         if (svc.mode === 'fail') throw Object.assign(new Error('Service unavailable'), { status: 503 });
         if (svc.mode === 'old') return { roster: svc.stored };
@@ -176,7 +176,7 @@ describe('the host adopts what it signs, and the room service only delivers it',
     await pass(first.engine, status(svc.stored));
     expect(first.engine.verifiedRoster.signature).toBe(v1.signature);
     // Asked against v1, signed into v2, which the service refuses: adopted at once, and the request is done with.
-    await first.engine.setHistoryForNewcomers(true);
+    await first.engine.setNewcomers('since');
     expect(first.engine.historyWanted === undefined || first.engine.historyWanted.version === 1).toBe(true);
     await pass(first.engine, status(svc.stored));
     const v2 = first.engine.verifiedRoster as SignedRoster;
@@ -185,7 +185,7 @@ describe('the host adopts what it signs, and the room service only delivers it',
     expect(first.engine.historyWanted).toBeUndefined();
     expect(first.engine.unpublished.map((r: SignedRoster) => r.signature)).toEqual([v2.signature]);
     // Turned off again: every member listed keeps the workspace it had while history was on (roster-workspace.ts).
-    await first.engine.setHistoryForNewcomers(false);
+    await first.engine.setNewcomers('after');
     await pass(first.engine, status(svc.stored));
     const v3 = first.engine.verifiedRoster as SignedRoster;
     expect(v3.body.version).toBe(3);
@@ -343,13 +343,13 @@ describe('what the host asks for while a pass is signing lands in the next roste
       svc.mode = 'take';
       const first = await hostEngine(svc.api);
       await pass(first.engine, status(svc.stored));
-      await first.engine.setHistoryForNewcomers(true);
+      await first.engine.setNewcomers('since');
       const v2 = first.engine.verifiedRoster as SignedRoster;
       expect(v2.body).toMatchObject({ version: 2, historyForNewcomers: true });
       expect(flagged(v2, other)).toBe(false);
       // The roster falls due; while the pass signs v3 (a renewal, history still on), the host turns history off.
       first.engine.now = () => Date.now() + ROSTER_REFRESH_MS + 60_000;
-      const hook = askWhileSigning(first.engine, () => first.engine.setHistoryForNewcomers(false), !reload);
+      const hook = askWhileSigning(first.engine, () => first.engine.setNewcomers('after'), !reload);
       await pass(first.engine, status(svc.stored));
       await hook.asked();
       const v3 = svc.published.find(r => r.body.version === 3)!;
@@ -358,11 +358,11 @@ describe('what the host asks for while a pass is signing lands in the next roste
       if (reload) {
         // Not signed yet: the page shows it asked, and keeps it across the reload.
         expect(first.engine.verifiedRoster.body.version).toBe(3);
-        expect((await first.engine.prepareStatus(status(svc.stored))).trust).toMatchObject({ asked: { history: false } });
+        expect((await first.engine.prepareStatus(status(svc.stored))).trust).toMatchObject({ asked: { history: 'after' } });
         await first.engine.close();
         engine = (await hostEngine(svc.api)).engine;
         expect(engine.verifiedRoster.body.version).toBe(3);
-        expect((await engine.prepareStatus(status(svc.stored))).trust).toMatchObject({ asked: { history: false } });
+        expect((await engine.prepareStatus(status(svc.stored))).trust).toMatchObject({ asked: { history: 'after' } });
         engine.now = () => Date.now() + ROSTER_REFRESH_MS + 60_000;
         await pass(engine, status(svc.stored));
       }
@@ -413,9 +413,9 @@ describe('what the host asks for while a pass is signing lands in the next roste
     await pass(host.engine, status(svc.stored));
     // Asked against v1 on this device, and not signed before this device hands the room over.
     host.engine.publishRosterNow = async () => {};
-    await host.engine.setHistoryForNewcomers(true);
+    await host.engine.setNewcomers('since');
     await host.engine.shareWorkspace(other).catch(() => {});
-    expect(host.engine.historyWanted).toEqual({ on: true, version: 1 });
+    expect(host.engine.historyWanted).toEqual({ mode: 'since', version: 1 });
     const v2 = await rosterBy(await self(), 2, [entryOf(await self(), me), entryOf(member, other)], { prev: v1, hostId: member.id });
     svc.mode = 'take';
     svc.stored = v2; svc.kept.push(v2);
@@ -431,7 +431,7 @@ describe('what the host asks for while a pass is signing lands in the next roste
     const again = await hostEngine(svc.api);
     expect((await again.engine.prepareStatus({ ...status(v2), ownerId: other })).trust.askDropped).toBe(true);
     // Asking again (here refused, as this device no longer hosts) is what ends it on the host's own device.
-    await expect(again.engine.setHistoryForNewcomers(false)).rejects.toMatchObject({ code: 'not-roster-host' });
+    await expect(again.engine.setNewcomers('after')).rejects.toMatchObject({ code: 'not-roster-host' });
     await again.engine.close();
   });
 });
@@ -477,7 +477,7 @@ describe('what the other devices make of a roster the host signed and the servic
     await host.engine.close();
   });
 
-  test('a host transfer: the old host adopts the handoff it signed and delivers it after; the new host holds on its claim and signs nothing until the service serves it', async () => {
+  test('a host transfer is strictly CAS-first: on 503 the old host stays intact and retryable; once confirmed both adopt v2, and a new host hearing an unserved claim holds until the service serves it', async () => {
     fakeStorage.records.clear();
     const me1 = await self(), next = await withEnc(await keyPair());
     const v1 = await rosterBy(me1, 1, [entryOf(me1, me), entryOf(next, other)], { at: Date.now() });
@@ -486,32 +486,46 @@ describe('what the other devices make of a roster the host signed and the servic
     const status = (roster: SignedRoster | undefined) => ({ roomId, title: 'Room', epoch: 'e', hostOnline: true, deviceId: local.id, memberId: me, ownerId: me,
       members, roster, devices: [recordOf(me1, me), recordOf(next, other)] });
     await pass(old.engine, status(svc.stored));
+    // While the service returns 503, publishHostTransfer fails cleanly without adopting v2 locally (zero local lockout!),
+    // AND retains the signed v2 in `pendingCas` so background publishes cannot sign a competing v2' and retry re-sends
+    // the exact same signature (zero cryptographic self-equivocation!).
+    await expect(old.engine.publishHostTransfer(next.id)).rejects.toMatchObject({ code: 'host-transfer-unsent' });
+    expect(old.engine.verifiedRoster.signature).toBe(v1.signature);
+    expect(old.engine.verifiedRoster.body.host).toBe(me1.id);
+    const pendingSig = old.engine.pendingCas?.signature;
+    expect(old.engine.pendingCas?.body).toMatchObject({ version: 2, host: next.id, tv: 1 });
+    expect(old.engine.unpublished).toEqual([]);
+
+    // Retry once the service accepts atomic transfer-host: re-sends the exact same v2 signature, commits, and adopts cleanly.
+    svc.mode = 'take';
     const v2 = await old.engine.publishHostTransfer(next.id) as SignedRoster;
-    expect(v2.body).toMatchObject({ version: 2, host: next.id });
+    expect(v2.body).toMatchObject({ version: 2, host: next.id, tv: 1 });
+    expect(v2.signature).toBe(pendingSig);
     expect(old.engine.verifiedRoster.signature).toBe(v2.signature);
-    expect(old.engine.unpublished.map((r: SignedRoster) => r.signature)).toEqual([v2.signature]);
-    // The new host's device, holding v1 from the service, hears the old host's claim to v2.
+    expect(svc.stored!.signature).toBe(v2.signature);
+    expect(old.engine.pendingCas).toBeUndefined();
+    expect(old.engine.unpublished).toEqual([]);
+
+    // The new host's device, still holding v1 while a stale mirror serves v1, hears the old host's claim to v2:
+    // it holds and signs nothing until it receives v2.
     const newApiCalls: string[] = [];
-    const newEngine = new BrowserPeers({ command: async (action: string, room: string, payload: any) => { newApiCalls.push(action); return svc.api.command(action, room, payload); } } as never,
+    const staleSvc = service(v1);
+    const newEngine = new BrowserPeers({ command: async (action: string, room: string, payload: any) => { newApiCalls.push(action); return staleSvc.api.command(action, room, payload); } } as never,
       roomId, next.id, 'next-session', () => {}, () => {}) as any;
     newEngine.fenced(await claimFence(`owner:${next.id}:${roomId}`));
     await newEngine.load();
     const nextStatus = (roster: SignedRoster | undefined) => ({ roomId, title: 'Room', epoch: 'e', hostOnline: true, deviceId: next.id, memberId: other, ownerId: other,
       members, roster, devices: [recordOf(me1, me), recordOf(next, other)] });
-    await newEngine.update(nextStatus(svc.stored));
+    await newEngine.update(nextStatus(v1));
     await newEngine.noteClaim(local.id, await old.engine.rosterClaim());
     await until(() => !!newEngine.rosterBehind?.failed);
     expect(newEngine.rosterHeld()).toBe(true);
     newEngine.lastRosterPublishAt = 0;
-    await newEngine.update(nextStatus(svc.stored));
+    await newEngine.update(nextStatus(v1));
     await until(() => !newEngine.publishingRoster);
     expect(newApiCalls).not.toContain('roster-publish');
-    // The old host, no longer the host, keeps delivering the handoff until the service takes it.
-    svc.mode = 'take';
-    await pass(old.engine, { ...status(svc.stored), ownerId: other });
-    expect(svc.stored!.signature).toBe(v2.signature);
-    expect(old.engine.unpublished).toEqual([]);
-    await newEngine.update({ ...nextStatus(svc.stored), ownerId: me });
+    // Once v2 arrives on status, the new host verifies and adopts v2 cleanly and lifts the hold.
+    await newEngine.update({ ...nextStatus(v2), ownerId: other });
     expect(newEngine.verifiedRoster.signature).toBe(v2.signature);
     expect(newEngine.rosterHeld()).toBe(false);
     await newEngine.close();
@@ -1094,20 +1108,25 @@ describe('a roster counts as delivered only on the roster itself (review round 5
     await engine.close();
   });
 
-  test('served after a handoff: the new host\'s verified successor delivers the handoff; the roster this device holds delivers what came before', async () => {
+  test('served after a handoff: the new host\'s verified successor delivers a persisted handoff; CAS-first transfer rejects on 503 without local lockout', async () => {
     const { me1, g, v1, statusOf } = await removedRoom();
     const api = { command: async (action: string) => {
-      if (action === 'roster-publish') throw Object.assign(new Error('Service unavailable'), { status: 503 });
+      if (action === 'roster-publish' || action === 'transfer-host') throw Object.assign(new Error('Service unavailable'), { status: 503 });
       if (action === 'roster-chain') throw Object.assign(new Error('Not found'), { status: 404 });
       return {};
     } };
     const { engine } = await hostEngine(api);
     const g2 = { ...g };
     await pass(engine, { ...statusOf(v1), devices: [recordOf(me1, me), recordOf(g2, other)] });
-    await engine.publishHostTransfer(g.id).catch(() => {});
-    const handoff = engine.verifiedRoster as SignedRoster;
-    expect(handoff.body.host).toBe(g.id);
-    expect(engine.unpublished.map((r: SignedRoster) => r.signature)).toEqual([handoff.signature]);
+    // Strict CAS-first: 503 on transfer-host leaves old host intact at v1 (zero local adoption/lockout).
+    await expect(engine.publishHostTransfer(g.id)).rejects.toMatchObject({ code: 'host-transfer-unsent' });
+    expect(engine.verifiedRoster.signature).toBe(v1.signature);
+    expect(engine.unpublished).toEqual([]);
+    // If a pre-fix persisted unpublished handoff v2 exists, the new host's verified successor v3 delivers it via holds().
+    const handoff = await rosterBy(me1, 2, v1.body.devices, { prev: v1, hostId: g.id });
+    engine.unpublished = [handoff];
+    await engine.verifyIncomingRoster({ ...statusOf(handoff), devices: [recordOf(me1, me), recordOf(g2, other)] });
+    expect(engine.verifiedRoster.body.host).toBe(g.id);
     const next = await rosterBy(g, 3, handoff.body.devices, { prev: handoff, hostId: g.id });
     await pass(engine, { ...statusOf(next), devices: [recordOf(me1, me), recordOf(g2, other)] });
     expect(engine.unpublished).toEqual([]);

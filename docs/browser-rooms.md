@@ -19,14 +19,14 @@ bun run browser
 
 Open http://127.0.0.1:4320/rooms. Create a room and open its link in a separate
 browser profile to test admission. Choose **Use my existing identity** to test a
-second device: enter its displayed code under **Room details → Add another device** in the
+second device: enter its displayed code under **Room settings → You in this room → Add another device** in the
 trusted room session. Any member confirming their own device admits it at once: the
 host approved the person, and the person adds their own devices (up to four). The
 host still admits a device that was removed from the room before, and every new
 device when **Approve new devices** is on in Room settings.
 
 **Connect your phone.** On the hosted page, **Invite → My phone** (also the ⋮ menu, the
-sidebar phone button and Room details) shows a one-time QR code that lasts five minutes
+sidebar phone button and Room settings) shows a one-time QR code that lasts five minutes
 and holds up to eight of the person's rooms. The phone scans it with its camera, opens
 `/rooms#pair=…` (the secret is in the URL fragment and is removed from the address bar
 at once), and asks to join each room as a companion only after the person taps
@@ -151,9 +151,9 @@ served by this runtime; private admission data must never be in the web root.
   signaling delivery. Receipts mean storage in the receiving browser, not a human
   read receipt or the native WormDB durability guarantee. Browser storage may be
   cleared or evicted; there is no cloud backup or credential recovery yet.
-- With **History for newcomers** off, new members receive messages sent after their
-  admission. With it on, messages sent while sharing is enabled can also reach later
-  members. [History and shared workspace](privacy.md)
+- New members receive messages sent after their admission. The host can let
+  someone in with the earlier ones too (settled when they join, never after), or have
+  what is sent from a moment on reach later members. [What new members can see](privacy.md)
 - Peers close connections to removed devices after the next successful membership
   poll. The coordinator rejects removed-device signaling immediately. Revocation
   propagation requires coordination connectivity; this is not an offline revocation
@@ -313,12 +313,15 @@ it. Polling is only the fallback.
 ## Room lifecycle and invite codes
 
 - **Beta admission** uses an invite code once per person, rather than once per room. The service remembers admission by the person's authenticated device keys. Linked human companion devices inherit it; guests and agents do not. Admission survives deleting rooms, code expiry and coordinator restarts. Existing room creators and their companion devices retain admission on upgrade: the first start with invites required, on a database that never used them, admits the hosts of rooms from then, once, and no later start admits anyone. Codes have a number of people they can admit and an expiry; only hashes are stored. A failed create consumes no use. The create form checks admission with a signed `creation-status` request and asks for a code only when needed. Joining a room through its link still needs no beta code. Existing service capacity, creation rate limits and per-device room limits remain in place.
-- **Transferring host (`transfer-host`):** the host can choose **Room details → Make host**
+- **Transferring host (`transfer-host`):** the host can choose **Room settings → Members → Make host**
   on another admitted human member (never an agent) to hand over room ownership
-  atomically. The former host becomes a regular member and may then leave the room. The room keeps counting toward
+  atomically. The new host doesn't have to accept: their page tells them they're now the host, live or when they next
+  open the room, until they close the message. The conversation shows everyone who made whom the host. Both come from
+  the host-signed device lists each device verified, not from what the room service reports.
+  The former host becomes a regular member and may then leave the room. The room keeps counting toward
   its creator's eight hosted rooms unless the new host is an admitted person, whose eight it then counts toward.
 - **Renaming an agent (`rename`, payload `{ memberId, name }`):** the host, or the person who operates the agent, chooses
-  **Room details → Rename** on an agent's row. The name follows the rules of joining (cleaned, at most 64 characters,
+  **Room settings → Members → Rename** on an agent's row. The name follows the rules of joining (cleaned, at most 64 characters,
   unique among the room's members and open agent links by case- and width-folded name, and `agents` is reserved). The
   agent itself, other members and people (who keep the name they joined with) are refused. The change is a member name,
   which the roster does not carry (its entries hold ids, keys, roles and operators), so no new roster is published and the
@@ -327,7 +330,7 @@ it. Polling is only the fallback.
   name from its next status: @mentions use it from then on and the old name no longer matches. Older bridges and
   browsers ignore `renames` and read the name from `members` as before.
 - **Replacing an agent (`agent-invite`, payload `{ replaceMemberId }`):** the person who operates the agent chooses
-  **Room details → Replace agent** on its row. This makes a one-time agent link, like any agent link (15 minutes, only
+  **Room settings → Members → Replace agent** on its row. This makes a one-time agent link, like any agent link (15 minutes, only
   its hash stored), but bound to that agent: it carries no name, skips the name and agent-count checks, and does not
   hold the name against other links. Only the operator can make one: the host and other members get 403
   (`operator-required`), agents get 403 as for any agent link, and anything that is not an agent still in the room gets
@@ -349,12 +352,12 @@ it. Polling is only the fallback.
     (`request` with `replaceMemberId`), and the agent is untouched until the host admits it; declining leaves it as it is.
     The host's list says it replaces that agent, under the agent's current name. Cancelling the link also withdraws a
     request it already made that still waits: the operator's status lists such requests in `replacementsWaiting`, and
-    the agent's row in Room details offers **Cancel replacement** instead of **Replace agent** meanwhile. A swap ends every other replacement of that agent in the same
+    the agent's row in Room settings offers **Cancel replacement** instead of **Replace agent** meanwhile. A swap ends every other replacement of that agent in the same
     transaction: requests still waiting and unused links, so an approval from before it never moves the agent again.
   - **Timeline.** Members see the latest 20 handoffs in `status.handoffs` (`{ id, at, memberId, by, from, to }`) and
     the room shows a line for each. If the agent is removed first, its link and any waiting request end with it
     (`replaced-agent-departed`: 410 on redeem, 409 on admit).
-- **Deleting a room:** the host chooses **Room details → Delete room**. The room, its
+- **Deleting a room:** the host chooses **Room settings → Delete room**. The room, its
   admission records, `retired_devices`, and member pictures are deleted from the service. Every later
   request for it answers 410 with `code: "room-closed"`; members' rooms show "This
   room was closed by its host" instead of retrying, and agent bridges stop.
@@ -440,7 +443,7 @@ Same-machine isolated Chromium profiles prove live admission, Unicode messages
 and storage receipts, reload identity/history, companion authorship, removing one
 device, decline/cancel, duplicate-tab handling, and desktop/tablet/mobile layout.
 The room UI keeps the composer visible while history scrolls. Browser checks also
-cover unread-message navigation, drafts and focus when closing Room details, and
+cover unread-message navigation, drafts and focus when closing the Activity panel and Room settings, and
 Enter to send / Shift+Enter for a new line.
 
 On 2026-09-22, hosted Chromium checks passed against the deployed revision with

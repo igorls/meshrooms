@@ -1197,7 +1197,11 @@ describe('browser multi-device host failover integration (BrowserPeers)', () => 
     publishMode = '409';
     const prevApi = api.command;
     api.command = async (action: string, room: string, payload: any) => {
-      if (action === 'roster-publish' && publishMode === '409') {
+      if ((action === 'transfer-host' || action === 'roster-publish') && publishMode === '409') {
+        expect(action).toBe('transfer-host');
+        expect(payload.memberId).toBe(guestMember);
+        expect(payload.expectedPrevVersion).toBe(2);
+        expect(payload.roster?.body?.tv).toBe(1);
         attempts.push(payload.roster);
         stored = v3ByB;
         throw Object.assign(new Error('A newer roster was already published. Refresh and try again.'), { status: 409, code: 'stale-roster' });

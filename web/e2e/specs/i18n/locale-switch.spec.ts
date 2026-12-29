@@ -24,25 +24,23 @@ test.describe('M1 i18n locale switching @i18n-only @F1', () => {
 
     await expect(room.title()).toHaveText('Projeto Alfa');
     await expect(shell.selfCard()).toContainText('Anfitrião da sala');
-    await expect(room.decisionsToggle()).toContainText('Decisões');
-    await expect(room.tasksToggle()).toContainText('Tarefas');
-    await expect(room.detailsToggle()).toContainText('Detalhes da sala');
+    await expect(room.workToggle()).toContainText('Atividade');
+    await expect(room.membersButton()).toContainText('Membros');
 
     // Open SelfCard preferences popover in pt-BR and switch to English
     await shell.preferencesButton().click();
     await page.getByRole('combobox', { name: 'Idioma' }).click();
     await page.getByRole('option', { name: 'English' }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    await expect(room.decisionsToggle()).toContainText('Decisions');
-    await expect(room.tasksToggle()).toContainText('Tasks');
-    await expect(room.detailsToggle()).toContainText('Room details');
+    await expect(room.workToggle()).toContainText('Activity');
+    await expect(room.membersButton()).toContainText('Members');
     await expect(shell.selfCard()).toContainText('Room host');
 
     // Switch back to Browser default (pt-BR)
     await page.getByRole('combobox', { name: 'Language' }).click();
     await page.getByRole('option', { name: 'Browser default' }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-    await expect(room.decisionsToggle()).toContainText('Decisões');
+    await expect(room.workToggle()).toContainText('Atividade');
 
     expect(warnings).toEqual([]);
     await guards.assertClean();

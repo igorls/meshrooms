@@ -1,0 +1,106 @@
+:host {
+  display: block;
+}
+
+.mr-person-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.mr-person-row__avatar {
+  position: relative;
+  display: inline-flex;
+  padding-block-start: 2px;
+}
+
+.mr-person-row__main {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.mr-person-row__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  min-block-size: var(--control-height-compact);
+}
+
+.mr-person-row__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.mr-person-row__title > strong {
+  font-size: var(--text-label);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-person-row__badge {
+  flex-shrink: 0;
+  font-size: var(--text-micro);
+}
+
+.mr-person-row__badge.is-admin {
+  border-color: var(--color-accent-line);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+}
+
+.mr-person-row__state {
+  flex-shrink: 0;
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.mr-person-row__menu-slot {
+  flex: 0 0 var(--control-height-compact);
+  inline-size: var(--control-height-compact);
+  block-size: var(--control-height-compact);
+}
+
+.mr-person-row__note {
+  font-size: var(--text-meta);
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mr-person-row__note--action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  white-space: normal;
+}
+
+.mr-person-row__link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-accent-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mr-person-row__link:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mr-person-row__link:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

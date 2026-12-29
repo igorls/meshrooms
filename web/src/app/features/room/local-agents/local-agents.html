@@ -25,6 +25,12 @@
         {{ t.shareWorkspace }}
       </label>
     }
+    @if (offerHistory()) {
+      <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+      <label mrCheckboxRow data-local-agents-share-history [checked]="shareHistory()" (checkedChange)="shareHistory.set($event)">
+        {{ t.shareHistory }}
+      </label>
+    }
     <ul class="mr-local-agents__list">
       @for (agent of agents(); track agent.id) {
         <li

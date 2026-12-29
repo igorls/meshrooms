@@ -31,7 +31,7 @@ export function issueRepository(pinned: string[], named?: string): string {
   }
   if (pinned.length === 1) return pinned[0];
   throw new Error(pinned.length ? `This room pins several repositories; choose one with --repo: ${pinned.join(', ')}.`
-    : 'This room has no pinned repository. Use --repo owner/name, or ask a person to pin one in Room details.');
+    : 'This room has no pinned repository. Use --repo owner/name, or ask a person to pin one in Activity, under Files.');
 }
 
 /** Opens an issue for a task with `gh`; returns its link. The task's notes become the issue's description. */

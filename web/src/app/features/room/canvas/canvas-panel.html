@@ -7,15 +7,30 @@
   [attr.aria-label]="c.panelHeading"
   [hidden]="!isOpen()"
 >
-  <header class="mr-canvas-panel__header">
-    <div class="mr-canvas-panel__header-start">
-      @if (!layout.paneBeside()) {
-        <button mrButton variant="text" size="compact" type="button" (click)="closePanel()">
-          <svg mrIcon name="chevron-left" [size]="16" />
-          <span>{{ c.backToConversation }}</span>
+  <div class="mr-canvas-panel__top">
+    <mr-work-nav />
+    <div class="mr-canvas-panel__top-end">
+      @if (layout.paneBeside()) {
+        <button
+          mrButton
+          variant="icon"
+          size="compact"
+          type="button"
+          [attr.aria-label]="maximized() ? c.restoreSize : c.maximize"
+          [mrTooltip]="maximized() ? c.restoreSize : c.maximize" mrTooltipAria="none"
+          (click)="toggleMaximize()"
+        >
+          <svg mrIcon name="fold" [size]="16" />
         </button>
       }
+      <button mrButton variant="close" type="button" [attr.aria-label]="c.closePanel" (click)="closePanel()">
+        <svg mrIcon name="close" [size]="18" />
+      </button>
+    </div>
+  </div>
 
+  <header class="mr-canvas-panel__header">
+    <div class="mr-canvas-panel__header-start">
       @if (renaming()) {
         <form class="mr-canvas-panel__rename" (submit)="submitRename($event)">
           <input
@@ -125,31 +140,6 @@
         [compact]="true"
         (valueChange)="onViewModeChange($event)"
       />
-
-      @if (layout.paneBeside()) {
-        <button
-          mrButton
-          variant="text"
-          size="compact"
-          type="button"
-          [attr.aria-label]="maximized() ? c.restoreSize : c.maximize"
-          [mrTooltip]="maximized() ? c.restoreSize : c.maximize" mrTooltipAria="none"
-          (click)="toggleMaximize()"
-        >
-          <svg mrIcon name="fold" [size]="15" />
-        </button>
-      }
-
-      <button
-        mrButton
-        variant="close"
-        size="compact"
-        type="button"
-        [attr.aria-label]="c.closePanel"
-        (click)="closePanel()"
-      >
-        <svg mrIcon name="close" [size]="18" />
-      </button>
     </div>
   </header>
 

@@ -1,8 +1,10 @@
-import { Component, signal } from '@angular/core';
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTranslation, TranslationService } from '@angular-translation-service/core';
-import { readSidePanel, saveSidePanel } from '@domain/browser/prefs';
+import type { Decision } from '@domain/browser/decisions';
+import { saveSidePanel } from '@domain/browser/prefs';
 import { DEFAULT_ROOM_SETTINGS } from '@domain/browser/protocol';
+import type { Task } from '@domain/collab';
 import enPane from '../../../../i18n/en/pane.json';
 import ptBrPane from '../../../../i18n/pt-BR/pane.json';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
@@ -20,6 +22,7 @@ import { PresenceStore } from '../../../state/room/presence-store';
 import { ROOM_ID } from '../../../state/room/room-context';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
+import { DecisionsPanel } from '../decisions/decisions-panel';
 import { PaneCopy, SidePane } from './side-pane';
 
 const ROOM = '11111111-1111-4111-8111-111111111111';
@@ -56,7 +59,7 @@ function makeFakePlane(sessionCalls: SessionCall[] = []): DataPlane {
     label: 'Test plane',
     start: () => Promise.resolve({ deviceId: 'dev-1', recent: [], name: 'Ada' }),
     health: () => Promise.resolve({}),
-    roomInfo: () => Promise.resolve({ title: 'Side Pane Room', historyForNewcomers: true }),
+    roomInfo: () => Promise.resolve({ title: 'Side Pane Room', newcomers: 'since' as const }),
     roomOrigin: () => 'http://localhost',
     open: () => Promise.resolve(),
     close: () => Promise.resolve(),
@@ -80,24 +83,53 @@ function makeFakePlane(sessionCalls: SessionCall[] = []): DataPlane {
 @Component({
   imports: [SidePane],
   template: `
-    <button id="opener-btn" type="button" (click)="openPanel()">Open</button>
-    <mr-side-pane [needsYouOverride]="needsYou()" />
+    <button id="opener-btn" type="button">Open</button>
+    <mr-side-pane [roomId]="roomId" (showMessage)="shown.push($event)" />
   `,
 })
 class SidePaneHost {
-  readonly needsYou = signal<number | undefined>(undefined);
-  openPanel(): void {
-    // Handled via SidePanelStore in test.
-  }
+  readonly roomId = ROOM;
+  readonly shown: string[] = [];
 }
 
-describe('SidePane, PaneSwitch, and pane i18n copy', () => {
+function makeTask(id: string, title: string, status: Task['status'], assigneeId?: string): Task {
+  const at = new Date().toISOString();
+  return { id, title, notes: '', status, assigneeId, createdBy: 'm-1', updatedBy: 'm-2', updatedAt: at, revision: 1 };
+}
+
+function makeDecision(key: string, question: string): Decision {
+  return {
+    id: `msg-${key}`,
+    key,
+    question,
+    context: '',
+    mode: 'choice',
+    state: 'open',
+    options: [
+      { id: 'a', label: 'Yes', addedBy: 'm-2' },
+      { id: 'b', label: 'No', addedBy: 'm-2' },
+    ],
+    askAgents: false,
+    closesAt: Date.now() + 3_600_000,
+    createdBy: 'm-2',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    revision: 1,
+    votes: [],
+    tally: { result: 'no-votes', optionIds: [], tally: {}, voters: 0, people: 2 },
+    settled: false,
+    verified: true,
+    uncounted: 0,
+  };
+}
+
+describe('SidePane (the Work panel) and pane i18n copy', () => {
   beforeEach(() => {
-    saveSidePanel('none');
+    saveSidePanel('closed');
   });
 
   afterEach(() => {
-    saveSidePanel('none');
+    saveSidePanel('closed');
   });
 
   it('keeps EN and pt-BR pane.json keys and placeholders aligned with no empty strings', () => {
@@ -148,36 +180,14 @@ describe('SidePane, PaneSwitch, and pane i18n copy', () => {
     TestBed.inject(Copy);
     const paneCopy = TestBed.inject(PaneCopy);
 
-    expect(paneCopy.text().sidePane.thisWorkTab).toBe('This work');
+    expect(paneCopy.text().work.title).toBe('Activity');
     await i18n.setLang('pt-BR');
-    expect(paneCopy.text().sidePane.thisWorkTab).toBe('Este trabalho');
+    expect(paneCopy.text().work.title).toBe('Atividade');
     await i18n.setLang('en-XA');
-    expect(paneCopy.text().sidePane.thisWorkTab).toContain('⟦');
+    expect(paneCopy.text().work.title).toContain('⟦');
   });
 
-  it('restores #165/#181 panel state at >=1151px and preserves saved state under ?work= (D16)', () => {
-    TestBed.configureTestingModule({
-      providers: [SidePanelStore],
-    });
-    const store = TestBed.inject(SidePanelStore);
-
-    saveSidePanel('details:rules');
-    store.restoreOnOpen(false);
-    expect(store.kind()).toBe('none');
-    expect(readSidePanel(true)).toEqual({ panel: 'details', tab: 'rules' });
-
-    store.restoreOnOpen(true);
-    expect(store.panel()).toEqual({ kind: 'details', tab: 'rules' });
-
-    store.restoreOnOpen(true, 'decision:dec-9');
-    expect(store.panel()).toEqual({
-      kind: 'work',
-      selectedWork: { kind: 'decision', key: 'dec-9' },
-    });
-    expect(readSidePanel(true)).toEqual({ panel: 'details', tab: 'rules' });
-  });
-
-  it('renders mr-pane-switch, shows no invite of its own, keeps work panel in DOM, and restores focus on Escape', async () => {
+  async function setup() {
     TestBed.configureTestingModule({
       imports: [SidePaneHost],
       providers: [
@@ -213,7 +223,10 @@ describe('SidePane, PaneSwitch, and pane i18n copy', () => {
       ownerId: 'm-1',
       deviceId: 'd-1',
       requests: [],
-      members: [{ id: 'm-1', name: 'Ada', role: 'human' }],
+      members: [
+        { id: 'm-1', name: 'Ada', role: 'human' },
+        { id: 'm-2', name: 'Bia', role: 'human' },
+      ],
       devices: [{ id: 'd-1', label: 'Chrome', memberId: 'm-1', publicKey: 'pk-1', admittedAt: 1000 }],
       formerDevices: [],
       renames: [],
@@ -226,46 +239,122 @@ describe('SidePane, PaneSwitch, and pane i18n copy', () => {
 
     const fixture = TestBed.createComponent(SidePaneHost);
     const sidePanel = TestBed.inject(SidePanelStore);
-    fixture.detectChanges();
+    sidePanel.resetInMemory();
     await fixture.whenStable();
-
-    const opener = (fixture.nativeElement as HTMLElement).querySelector('#opener-btn') as HTMLButtonElement;
-    opener.focus();
-
-    sidePanel.openWork(undefined, 'opener-btn');
-    fixture.detectChanges();
-    await fixture.whenStable();
-
     const el = fixture.nativeElement as HTMLElement;
-    const aside = el.querySelector('#browser-room-details') as HTMLElement;
-    expect(aside.hidden).toBe(false);
-    expect(aside.querySelector('button[aria-label="Close this work"]')).not.toBeNull();
-    expect(aside.textContent).not.toContain('+ Invite');
+    const pane = el.querySelector<HTMLElement>('#browser-work')!;
+    return {
+      fixture,
+      sidePanel,
+      el,
+      pane,
+      press: async (selector: string) => {
+        pane.querySelector<HTMLButtonElement>(selector)!.click();
+        await fixture.whenStable();
+      },
+      texts: (selector: string) =>
+        Array.from(pane.querySelectorAll(selector)).map(n => n.textContent?.replace(/\s+/g, ' ').trim()),
+    };
+  }
 
-    const tabs = Array.from(aside.querySelectorAll('mr-pane-switch button[role="tab"]'));
-    expect(tabs.map(t => t.textContent?.trim())).toEqual(['This work', 'Room details']);
-
-    // Switch to Room details
-    (tabs[1] as HTMLButtonElement).click();
-    fixture.detectChanges();
+  it('opens on its four sections in one order, takes the focus, and gives it back on Escape', async () => {
+    const { fixture, sidePanel, el, pane, texts } = await setup();
+    expect(pane.hidden).toBe(true);
+    const opener = el.querySelector<HTMLButtonElement>('#opener-btn')!;
+    opener.focus();
+    sidePanel.openHome('opener-btn');
     await fixture.whenStable();
 
-    expect(sidePanel.kind()).toBe('details');
-    expect(aside.textContent).not.toContain('+ Invite');
-    expect(aside.querySelector('button[aria-label="Close room details"]')).not.toBeNull();
+    expect(pane.hidden).toBe(false);
+    expect(document.activeElement).toBe(pane.querySelector('h2'));
+    expect(texts('.mr-work-home__label').slice(0, 3)).toEqual(['Decisions', 'Tasks', 'Files']);
+    expect(texts('.mr-work-home__count')).toEqual([]);
+    expect(texts('.mr-work-home__empty')).toEqual(['Nothing is waiting for you.', 'Nobody is working on a task.']);
 
-    // Work panel remains in DOM when hidden
-    const workPanel = aside.querySelector('#pane-panel-work') as HTMLElement;
-    expect(workPanel).not.toBeNull();
-    expect(workPanel.hidden).toBe(true);
-
-    // Escape closes and returns focus to opener
-    aside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    fixture.detectChanges();
+    pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await fixture.whenStable();
-
-    expect(aside.hidden).toBe(true);
-    expect(sidePanel.kind()).toBe('none');
+    expect(pane.hidden).toBe(true);
+    expect(sidePanel.isOpen()).toBe(false);
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('takes no focus when it opens with the room', async () => {
+    const { fixture, sidePanel, pane } = await setup();
+    (document.activeElement as HTMLElement | null)?.blur();
+    saveSidePanel('home');
+    sidePanel.restoreOnOpen(true, null);
+    await fixture.whenStable();
+    expect(pane.hidden).toBe(false);
+    expect(pane.contains(document.activeElement)).toBe(false);
+  });
+
+  it('stays three lines a list however much is in the room, and says how much more there is', async () => {
+    const { fixture, sidePanel, pane, press, texts } = await setup();
+    const doing = Array.from({ length: 5 }, (_, i) => makeTask(`t-${String(i)}`, `Task ${String(i)}`, 'doing', i ? undefined : 'm-2'));
+    const decisions = Array.from({ length: 5 }, (_, i) => makeDecision(`d-${String(i)}`, `Question ${String(i)}?`));
+    TestBed.inject(BoardStore).apply(1, { tasks: doing, ops: [] });
+    TestBed.inject(DecisionsStore).apply(1, decisions);
+    TestBed.inject(AttentionStore).apply(1, decisions.map(decision => ({ kind: 'decision' as const, decision })));
+    sidePanel.openHome();
+    await fixture.whenStable();
+
+    expect(texts('.mr-work-home__count')).toEqual(['5 open', '5 open']);
+    expect(pane.querySelectorAll('[data-work-need]').length).toBe(3);
+    expect(pane.querySelectorAll('[data-work-doing]').length).toBe(3);
+    expect(texts('[data-work-doing]')[0]).toContain('Bia');
+    expect(texts('.mr-work-home__more')).toEqual(['Show 2 more', '2 more in Tasks']);
+
+    await press('.mr-work-home__more');
+    expect(pane.querySelectorAll('[data-work-need]').length).toBe(5);
+    expect(texts('.mr-work-home__more')[0]).toBe('Show fewer');
+
+    await press('[data-work-need]');
+    expect(sidePanel.panel()).toMatchObject({ kind: 'work', selectedWork: { kind: 'decision', key: decisions[0].key }, from: 'home' });
+    expect(pane.querySelector('mr-work-home')).toBeNull();
+    await press('[data-work-back]');
+    expect(sidePanel.kind()).toBe('home');
+    expect(document.activeElement).toBe(pane.querySelector('h2'));
+  });
+
+  it('shows a message that waits in the conversation, and clears the list', async () => {
+    const { fixture, sidePanel, pane, press, texts } = await setup();
+    const attention = TestBed.inject(AttentionStore);
+    attention.apply(1, [
+      { kind: 'message', id: 'msg-1', memberId: 'm-2', how: 'mention', at: Date.now() },
+      { kind: 'message', id: 'msg-2', memberId: 'm-2', how: 'reply', at: Date.now() },
+    ]);
+    sidePanel.openHome();
+    await fixture.whenStable();
+    expect(texts('[data-work-need]')[0]).toContain('Bia');
+    await press('[data-work-need]');
+    expect(fixture.componentInstance.shown).toEqual(['msg-1']);
+    expect(pane.querySelectorAll('[data-work-need]').length).toBe(1);
+    await press('.mr-work-home__clear');
+    expect(attention.count()).toBe(0);
+    expect(pane.querySelectorAll('[data-work-need]').length).toBe(0);
+  });
+
+  it('turns to another section from the title of the one shown, and Escape in that list leaves the panel open', async () => {
+    const { sidePanel } = await setup();
+    const panel = TestBed.createComponent(DecisionsPanel);
+    panel.componentRef.setInput('open', true);
+    sidePanel.openDecisions();
+    await panel.whenStable();
+    const el = panel.nativeElement as HTMLElement;
+    const title = el.querySelector<HTMLButtonElement>('[data-work-sections]')!;
+    expect(title.textContent).toContain('Decisions');
+    title.click();
+    await panel.whenStable();
+    const items = () => Array.from(document.querySelectorAll<HTMLElement>('.mr-work-nav__menu [data-work-section]'));
+    expect(items().map(i => i.dataset['workSection']).slice(0, 3)).toEqual(['decisions', 'tasks', 'documents']);
+    expect(items()[0].getAttribute('aria-current')).toBe('true');
+    items()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await panel.whenStable();
+    expect(sidePanel.kind()).toBe('decisions');
+    title.click();
+    await panel.whenStable();
+    items()[1].click();
+    await panel.whenStable();
+    expect(sidePanel.kind()).toBe('tasks');
   });
 });

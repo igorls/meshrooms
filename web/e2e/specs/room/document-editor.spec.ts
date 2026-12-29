@@ -17,16 +17,12 @@ test.describe('The document editor @documents @mobile', () => {
     const room = new RoomPageObject(page);
     await expect(room.title()).toHaveText('Writing Room');
 
-    if (phone) {
-      await room.viewTab('documents').click();
-    } else {
-      await page.locator('button[aria-controls="browser-documents"]').click();
-    }
+    await room.openFiles();
     const panel = page.locator('mr-documents-panel');
     await expect(panel).toContainText('No documents yet', { timeout: 30_000 });
     await page.locator('[data-documents-new]').click();
     await page.locator('[data-documents-name]').fill('notes/plan.md');
-    await page.locator('mr-documents-panel form button[type="submit"]').click();
+    await page.locator('mr-documents-panel form.mr-documents__new button[type="submit"]').click();
 
     const text = page.locator('[data-documents-text]');
     await expect(text).toBeFocused();

@@ -107,7 +107,7 @@ describe('CanvasPanel real-browser interaction, lifecycle, and accessibility', (
         DecisionsStore,
       ],
     });
-    await TestBed.inject(TranslationService).ensureNamespaces(['common', 'room', 'canvas']);
+    await TestBed.inject(TranslationService).ensureNamespaces(['common', 'room', 'pane', 'canvas']);
     const fixture = TestBed.createComponent(CanvasHost);
     fixture.componentInstance.room.set(options.room ?? `cv-${Math.random().toString(36).slice(2, 10)}`);
     fixture.autoDetectChanges();

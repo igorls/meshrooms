@@ -11,34 +11,6 @@ export class ThisWorkPage {
     return this.page.locator('mr-this-work');
   }
 
-  coveringBackButton(): Locator {
-    return this.root().locator('.mr-this-work__covering-back');
-  }
-
-  allWorkBackButton(): Locator {
-    return this.root().locator('.mr-this-work__back');
-  }
-
-  groupHeadings(): Locator {
-    return this.root().locator('.mr-work-list__group > h3');
-  }
-
-  workRow(keyOrTitle: string): Locator {
-    const byKey = this.root().locator(`button.mr-work-row[data-work="${keyOrTitle}"]`);
-    const byText = this.root()
-      .locator('button.mr-work-row')
-      .filter({ hasText: new RegExp(escapeRegex(keyOrTitle)) });
-    return keyOrTitle.includes(':') ? byKey : byText.first();
-  }
-
-  allRows(): Locator {
-    return this.root().locator('button.mr-work-row');
-  }
-
-  showAllTodoButton(): Locator {
-    return this.root().locator('.mr-work-list__more');
-  }
-
   taskDetail(): Locator {
     return this.root().locator('mr-task-detail');
   }

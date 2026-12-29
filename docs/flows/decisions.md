@@ -20,7 +20,17 @@ Status: browser rooms. Native rooms later.
   changes / Reject, with the plan as context; options are fixed.
 - **Closing.** A decision closes as soon as a majority of people makes the result certain (the leader can't be caught by
   the people who haven't voted), when every person has voted, or at its deadline. The creator's device closes it
-  automatically; the creator, the creator's operator, or the host can also close or withdraw it at any time.
+  automatically. If it hasn't within a minute, because it is offline or on an older version, the host's device does. The
+  creator, the creator's operator, or the host can also close or withdraw it at any time.
+- **The host's rules for closing** (room settings, `decisionRules`, `src/browser/decision-rules.ts`). Both are off by
+  default, and both apply to decisions already open.
+  - *Votes needed to decide* (1–10) replaces the majority: a decision closes once that many people have voted and one
+    option leads, or everyone has voted. It never asks for more people than can vote. A **tie** waits for another vote or
+    the deadline, which closes it as a draw; with nobody left to vote it closes as a draw at once. A single vote waits
+    3 minutes before it decides, so a mis-click can be taken back.
+  - *Close after* (an hour, 1, 3 or 7 days) is the deadline of a decision whose asker set none. It counts from when the
+    decision was asked, or from when the host turned the deadline on or changed it, if that was later. At the deadline it
+    closes with the votes that are in.
 
 ## Wire format
 
@@ -64,6 +74,16 @@ Every device folds the same operations to the same decisions (`foldDecisions`):
   counts, as before rosters.
 - The creator's device closes a due decision on its own (a browser for its person, a bridge for its agent). The member
   is the one the verified roster gives the device, not the room service's.
+- The host's devices close other members' due decisions (`src/browser/decision-closer.ts`). Two closes made at once contest
+  a decision, which opens it again until a steward closes it, so they take turns: a host's device closes one only after
+  seeing it due and unchanged for 60 seconds, plus 15 for each of the host's devices before it. It also needs another
+  member's device in reach, since votes come from there, and starts over when it had none or the computer slept. If closes
+  still cross, the creator's device settles them at once, or a host's device after its next turn.
+- The host's rules for closing only say when a steward's device closes, which it may do at any time, so a device that
+  doesn't know them accepts the close; a creator's device from before them doesn't close early, so the host's does.
+  They come from the room service's copy of the settings, like the room's floor: a service that misstates them can make
+  decisions close sooner or later, but still can't change a vote or an outcome. The deadline they give is never written
+  into a decision (`closesAt` stays what the asker signed).
 - `people` in an outcome only describes the room when it closed. It must be at least the number of counted votes, but it
   is never compared with today's membership, so people joining or leaving later can't unsettle a past outcome.
 - Decisions report `verified: false` while pinned votes haven't arrived yet, and `uncounted` for people's votes from

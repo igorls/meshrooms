@@ -38,6 +38,7 @@ export const DURABLE_ROOM_AUDIT_ACTIONS = [
   'device.link',
   'device.remove',
   'host.transfer',
+  'admins.update',
   'settings.update',
   'role.opt_in',
   'role.lease.grant',

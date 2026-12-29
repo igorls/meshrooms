@@ -4,6 +4,7 @@ import { expectNoHorizontalOverflow } from '../../fixtures/layout';
 import { expect, test } from '../../fixtures/test';
 import { NeedsYouPageObject } from '../../pages/needs-you.page';
 import { RoomPageObject } from '../../pages/room.page';
+import { SidePanePage } from '../../pages/side-pane.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 
 test.describe('Needs you attention bar @F9 @F14 @mobile', () => {
@@ -11,7 +12,7 @@ test.describe('Needs you attention bar @F9 @F14 @mobile', () => {
     page,
     coordinator,
     people,
-  }) => {
+  }, testInfo) => {
     const guards = await attachGuards(page, coordinator.origin);
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
@@ -33,6 +34,14 @@ test.describe('Needs you attention bar @F9 @F14 @mobile', () => {
       await bob.page.locator('textarea').first().fill('@Alice please check this decision');
       await bob.page.locator('mr-composer button[type="submit"]').click();
 
+      if (!testInfo.project.name.includes('mobile')) {
+        // Beside the chat, Work's first page lists what needs you: the bar over the chat does not say it twice.
+        const work = new SidePanePage(page);
+        await expect(work.home().locator('[data-work-need]')).toHaveCount(1);
+        await expect(needsYou.chips()).toHaveCount(0);
+        await room.closePanel();
+        await expect(room.workToggle()).toContainText('1');
+      }
       await expect(needsYou.chips().first()).toBeVisible();
       await expect(needsYou.liveStatus()).toContainText(/needs you|precisa de você/i);
 

@@ -1,29 +1,12 @@
-@let tw = t().thisWork;
 @let current = resolved();
 
 <div class="mr-this-work">
-  @if (showCoveringBack()) {
-    <button
-      type="button"
-      class="mr-this-work__covering-back mr-focus-ring"
-      (click)="onBackToConversation()"
-    >
-      <mr-work-glyph kind="back" />
-      <span>{{ coveringBackLabel() }}</span>
-    </button>
-  }
-
   @if (effectiveLoading()) {
     <div class="mr-this-work__loading" aria-busy="true">
       <mr-skeleton [rows]="4" [estimate]="56" kind="list" />
     </div>
   } @else if (current) {
     <div class="mr-this-work__view">
-      <button type="button" class="mr-this-work__back mr-focus-ring" (click)="onBackToList()">
-        <mr-work-glyph kind="back" />
-        <span>{{ tw.allWork }}</span>
-      </button>
-
       @if (current.kind === 'task') {
         <mr-task-detail
           [task]="current.task"
@@ -41,42 +24,40 @@
           (statusRequested)="onStatusRequested($event)"
           (topicRequested)="onTopicRequested($event)"
           (undoTopic)="onUndoTopic($event, 'task')"
-          (showOnBoard)="onShowOnBoard($event)"
+          (showOnBoard)="onShowOnBoard()"
         />
       } @else {
-        <mr-decision-detail
-          [decision]="current.decision"
-          [tasks]="tasks()"
-          [decisions]="decisions()"
-          [viewerId]="viewerId()"
-          [ownerId]="ownerId()"
-          [members]="members()"
-          [participants]="[]"
-          [now]="now()"
-          [busy]="decisionBusy()"
-          [disabled]="effectiveDisabled()"
-          [error]="decisionError()"
-          [avatarUrls]="avatarUrls()"
-          [extraTaskCreated]="extraTaskCreated()"
-          [undoPending]="currentUndoPending()"
-          (voted)="onDecisionVote(current.decision, $event)"
-          (optionAdded)="onDecisionOptionAdded(current.decision, $event)"
-          (closed)="onDecisionClosed(current.decision)"
-          (withdrawn)="onDecisionWithdrawn(current.decision)"
-          (toTask)="onDecisionToTask(current.decision)"
-          (selectWork)="onSelectWork($event)"
-          (showInConversation)="showInConversation.emit($event)"
-          (undoTopic)="onUndoTopic($event, 'decision')"
-        />
+        <!-- Each decision gets its own card and reply box: a reason or a reply typed for one never goes to the next. -->
+        @for (decision of [current.decision]; track decision.key) {
+          <mr-decision-detail
+            [decision]="decision"
+            [tasks]="tasks()"
+            [decisions]="decisions()"
+            [viewerId]="viewerId()"
+            [ownerId]="ownerId()"
+            [members]="members()"
+            [participants]="[]"
+            [now]="now()"
+            [busy]="decisionBusy() || movingOn()"
+            [disabled]="effectiveDisabled()"
+            [error]="decisionError()"
+            [avatarUrls]="avatarUrls()"
+            [extraTaskCreated]="extraTaskCreated()"
+            [undoPending]="currentUndoPending()"
+            (voted)="onDecisionVote(decision, $event)"
+            (optionAdded)="onDecisionOptionAdded(decision, $event)"
+            (closed)="onDecisionClosed(decision)"
+            (withdrawn)="onDecisionWithdrawn(decision)"
+            (toTask)="onDecisionToTask(decision)"
+            (selectWork)="onSelectWork($event)"
+            (showInConversation)="showInConversation.emit($event)"
+            (undoTopic)="onUndoTopic($event, 'decision')"
+          />
+        }
       }
     </div>
   } @else if (activeMessageId(); as msgId) {
     <div class="mr-this-work__view">
-      <button type="button" class="mr-this-work__back mr-focus-ring" (click)="onBackToList()">
-        <mr-work-glyph kind="back" />
-        <span>{{ tw.allWork }}</span>
-      </button>
-
       <mr-message-thread-detail
         [messageId]="msgId"
         [disabled]="effectiveDisabled()"
@@ -85,18 +66,6 @@
       />
     </div>
   } @else {
-    <mr-work-list
-      [list]="list()"
-      [totalTasks]="tasks().length"
-      [members]="members()"
-      [viewerId]="viewerId()"
-      [viewerIsPerson]="viewerIsPerson()"
-      [now]="now()"
-      [threadSummaries]="threadSummaries()"
-      [returnTo]="leftKey()"
-      [focusFirstTrigger]="removalFocusCounter()"
-      (selectWork)="onSelectWork($event)"
-      (openBoard)="onOpenBoardFromList()"
-    />
+    <p class="mr-this-work__gone mr-muted">{{ t().work.gone }}</p>
   }
 </div>

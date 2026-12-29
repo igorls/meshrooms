@@ -8,6 +8,7 @@ import {
   inject,
   input,
   output,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { FocusReturn } from '../../platform/focus-return';
@@ -24,6 +25,7 @@ import { Icon } from '../icon/icon';
     '[attr.aria-label]': 'heading()',
     '[hidden]': '!open()',
     '[class.has-detail]': 'detail()',
+    '[class.has-nav]': 'nav()',
     '(keydown.escape)': 'onEscape($event)',
   },
 })
@@ -38,6 +40,10 @@ export class SidePanel {
   readonly open = input<boolean>(true);
   /** The detail view provides its own title and close action in the body. */
   readonly detail = input(false);
+  /** The `[heading]` slot names the panel with a control of its own: the heading is kept for assistive technology. */
+  readonly nav = input(false);
+  /** Whether opening moves the focus to the heading; not for a panel that opened with the page. */
+  readonly takesFocus = input(true);
   readonly dismiss = output();
 
   private restoreFocus: (() => void) | null = null;
@@ -47,11 +53,12 @@ export class SidePanel {
     effect(() => {
       const wantOpen = this.open();
       if (wantOpen && !this.wasOpen) {
-        this.restoreFocus = this.focusReturn.capture();
+        // What had the focus when the page opened the panel did not open it: the page says where the focus goes then.
+        this.restoreFocus = untracked(this.takesFocus) ? this.focusReturn.capture() : null;
         this.wasOpen = true;
         afterNextRender(
           () => {
-            if (this.open()) {
+            if (this.open() && this.takesFocus()) {
               this.headingEl()?.nativeElement.focus({ preventScroll: true });
             }
           },

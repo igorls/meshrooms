@@ -33,6 +33,8 @@ describe('Documents HTML artifact wiring', () => {
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
       trust: signal({ unconfirmed: [] as string[] }),
+      repositories: signal<string[]>([]),
+      busy: signal(false),
       members: signal([
         { id: ALICE, name: 'Alice', role: 'human' as const },
         { id: MALLORY, name: 'Mallory', role: 'human' as const },
@@ -43,7 +45,7 @@ describe('Documents HTML artifact wiring', () => {
       providers: [
         {
           provide: DATA_PLANE,
-          useValue: { isLocal: false, label: 'browser', events: () => () => undefined } as unknown as DataPlane,
+          useValue: { isLocal: false, label: 'browser', events: () => () => undefined, setVisibility: () => undefined } as unknown as DataPlane,
         },
         { provide: RoomStore, useValue: fakeRoomStore },
         provideTranslation({
@@ -164,6 +166,8 @@ describe('Documents HTML artifact wiring', () => {
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
       trust: signal({ unconfirmed: [] as string[] }),
+      repositories: signal<string[]>([]),
+      busy: signal(false),
       members: signal([
         { id: ALICE, name: 'Alice', role: 'human' as const },
         { id: SPOOFER, name: 'you', role: 'human' as const },
@@ -174,7 +178,7 @@ describe('Documents HTML artifact wiring', () => {
       providers: [
         {
           provide: DATA_PLANE,
-          useValue: { isLocal: false, label: 'browser', events: () => () => undefined } as unknown as DataPlane,
+          useValue: { isLocal: false, label: 'browser', events: () => () => undefined, setVisibility: () => undefined } as unknown as DataPlane,
         },
         { provide: RoomStore, useValue: fakeRoomStore },
         provideTranslation({
@@ -257,6 +261,8 @@ describe('Documents HTML artifact wiring', () => {
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
       trust: signal({ unconfirmed: [] as string[] }),
+      repositories: signal<string[]>([]),
+      busy: signal(false),
       members: signal([
         { id: ALICE, name: 'Alice', role: 'human' as const },
         { id: ARMENIAN_SPOOF, name: 'B\u0585b', role: 'human' as const },
@@ -272,7 +278,7 @@ describe('Documents HTML artifact wiring', () => {
       providers: [
         {
           provide: DATA_PLANE,
-          useValue: { isLocal: false, label: 'browser', events: () => () => undefined } as unknown as DataPlane,
+          useValue: { isLocal: false, label: 'browser', events: () => () => undefined, setVisibility: () => undefined } as unknown as DataPlane,
         },
         { provide: RoomStore, useValue: fakeRoomStore },
         provideTranslation({

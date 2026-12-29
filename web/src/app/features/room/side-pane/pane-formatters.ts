@@ -1,4 +1,5 @@
 import { issueLabel, type TaskEvent } from '@domain/browser/board';
+import { isTied } from '@domain/browser/decision-rules';
 import type { Decision } from '@domain/browser/decisions';
 import type { BrowserMember } from '@domain/browser/protocol';
 import type { MemberView } from '../../../ui/avatar/avatar';
@@ -19,7 +20,7 @@ export function toMemberView(
 }
 
 export function formatShortDuration(ms: number, paneCopy: PaneCopy): string {
-  const d = paneCopy.text().roomDetails.members.duration;
+  const d = paneCopy.text().roomSettings.members.duration;
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
   if (minutes < 1) return d.justNow;
   if (minutes < 60) return paneCopy.format(d.minutes, { n: minutes });
@@ -53,6 +54,10 @@ export function formatDecisionSummary(decision: Decision, paneCopy: PaneCopy): s
       });
     }
     return dec.summaryNoVotes;
+  }
+  if (isTied(decision)) return dec.summaryTied;
+  if (decision.votesNeeded !== undefined && t.voters < decision.votesNeeded) {
+    return paneCopy.plural(dec.summaryVotesNeeded, decision.votesNeeded, { voters: t.voters });
   }
   return paneCopy.plural(dec.summaryVotes, t.people, { voters: t.voters });
 }

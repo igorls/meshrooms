@@ -94,7 +94,7 @@ describe('PauseBanner (per-room agent loop guard & 1-click Continue)', () => {
       label: 'Test',
       start: () => Promise.resolve({ deviceId: 'dev-h', recent: [], name: 'Ada' }),
       health: () => Promise.resolve({}),
-      roomInfo: () => Promise.resolve({ title: 'Pause Room', historyForNewcomers: false }),
+      roomInfo: () => Promise.resolve({ title: 'Pause Room' }),
       roomOrigin: () => 'http://localhost',
       open: () => Promise.resolve(),
       close: () => Promise.resolve(),

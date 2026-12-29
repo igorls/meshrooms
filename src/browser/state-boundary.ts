@@ -17,7 +17,8 @@
  *   creator and id); topic assignments on a task go one operation at a time, as tasks.
  * - Topic merges and their undos, one operation at a time, as tasks.
  *
- * The serving device's own member gets everything the device holds, as for chat history. The history setting is the
+ * The serving device's own member gets everything the device holds, as for chat history, and so does a member the host
+ * shared the room's earlier history with, by the verified roster (roster-newcomers.ts). The history setting is the
  * verified roster's (historyForNewcomers), never the room service's copy.
  */
 import type { StateAudience } from './audience';
@@ -30,11 +31,14 @@ import { historyChunks, mergeHistoryMessages, selectHistoryEntries } from './his
 import { mayServeMessage, memberJoinedAt, messageKey, type HistoryStoredMessage, type ServeOptions } from './history-sync';
 import { messageAudience, rosterJoinedAt, rosterServeRule } from './history-roster';
 import type { RoomStatus } from './protocol';
-import type { SignedRoster } from './relay-crypto';
+import type { MemberJoin, SignedRoster } from './relay-crypto';
+import { seesEarlier } from './roster-newcomers';
 
 /** The content choice between two operations under one key (op-choice.ts) and history exchange helpers, loaded with this module. */
 export { chooseByKey, mergeReactionOps, selectTaskOps, supersedes, verifyAndMergeHistory, verifyBoardSync, verifyReactionSync, verifyRetractionSync } from './op-choice';
 export { historyChunks, mergeHistoryMessages, selectHistoryEntries };
+/** Where the messages from before this device's member joined stand, loaded with this module. */
+export { earlierGiver, earlierState } from './history-earlier';
 
 const MAX_TIME = 8_640_000_000_000_000;
 const validTime = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= MAX_TIME;
@@ -47,11 +51,11 @@ export const historyForNewcomers = (roster: { body: { historyForNewcomers?: true
 
 /**
  * When `memberId` (this device's own member: a person's, or an agent's own) came under the newcomer boundary: its join
- * time in the verified roster while history for newcomers is off there, and undefined otherwise (board.ts,
- * withinRevisionJump).
+ * time in the verified roster while history for newcomers is off there and the host has not shared the earlier history
+ * with it, and undefined otherwise (board.ts, withinRevisionJump).
  */
-export const boundaryFrom = (roster: { body: { historyForNewcomers?: true; memberJoins?: readonly { id: string; at: number }[] } } | undefined, memberId: string | undefined): number | undefined =>
-  roster && memberId !== undefined && !historyForNewcomers(roster) ? roster.body.memberJoins?.find(j => j.id === memberId)?.at : undefined;
+export const boundaryFrom = (roster: { body: { historyForNewcomers?: true; memberJoins?: readonly Pick<MemberJoin, 'id' | 'at' | 'left' | 'history'>[] } } | undefined, memberId: string | undefined): number | undefined =>
+  roster && memberId !== undefined && !historyForNewcomers(roster) && !seesEarlier(roster, memberId) ? roster.body.memberJoins?.find(j => j.id === memberId)?.at : undefined;
 
 /**
  * The audience fields an author signs on a room state operation: `visibility` from the setting as historyForNewcomers
@@ -68,7 +72,7 @@ export function stateAudience(
 export type StateViewer = {
   /** Served nothing: not a device of the verified roster (a certified one included), or unknown to the service. */
   none: boolean;
-  /** The serving device's own member: gets everything the serving device holds. */
+  /** The serving device's own member, or one the host let in with the earlier history: gets everything the serving device holds. */
   all: boolean;
   /** Its join time, on the clock audiences are compared on (the roster's sequence, or without a roster the service's). */
   joined?: number;
@@ -104,8 +108,9 @@ export function stateViewer(
   // upgraded roster on, and until then room state goes to every member the roster lists, as it did before.
   if (verifiedRoster && !verifiedRoster.body.memberJoins) return { none: false, all: true, roster: true, rosterRequired: false, joinOf: () => undefined };
   if (verifiedRoster) {
-    const joinOf = (id: string) => rosterJoinedAt(verifiedRoster, id);
-    return { none: false, all: own !== undefined && own === member, joined: joinOf(member), roster: true, rosterRequired: false, joinOf };
+    // A member let in with the earlier history sees every item, as one who was there from the start does.
+    const joinOf = (id: string) => seesEarlier(verifiedRoster, id) ? 0 : rosterJoinedAt(verifiedRoster, id);
+    return { none: false, all: (own !== undefined && own === member) || seesEarlier(verifiedRoster, member), joined: joinOf(member), roster: true, rosterRequired: false, joinOf };
   }
   // The room has had a roster, but none is verified now (one from a host on an older release held as the anchor only, or
   // the kept rosters lost): join times, the history setting and the workspace are the verified roster's only, so there

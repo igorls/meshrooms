@@ -10,7 +10,8 @@ import { DevicesPageObject } from '../../pages/devices.page';
 import { InviteDialogPageObject } from '../../pages/invite.page';
 import { LobbyPage } from '../../pages/lobby.page';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { FilesPage } from '../../pages/files.page';
+import { ROOM_SETTINGS_TABS, RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { ShellPage } from '../../pages/shell.page';
@@ -147,8 +148,8 @@ async function collectPseudoLeaks(page: Page, surface: string): Promise<string[]
 const ENGLISH_ONLY_LEAK_PHRASES = [
   'Create a room',
   'Your rooms',
-  'Room details',
-  'This work',
+  'Room settings',
+  'Needs you',
   'Decisions',
   'Tasks',
   'Waiting for approval',
@@ -209,7 +210,8 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       const composer = new ComposerPage(page);
       const pane = new SidePanePage(page);
       const work = new ThisWorkPage(page);
-      const details = new RoomDetailsPage(page);
+      const settings = new RoomSettingsPageObject(page);
+      const files = new FilesPage(page);
       const decisions = new DecisionsPage(page);
       const board = new BoardPage(page);
       const invite = new InviteDialogPageObject(page);
@@ -253,9 +255,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
 
       const scripted = agents.create();
       await scripted.connect(match![0]);
-      const meshReady = page
-        .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
-        .first();
+      const meshReady = room.agentHere();
       await expect
         .poll(
           async () => {
@@ -277,7 +277,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       allLeaks.push(...(await collectPseudoLeaks(page, 'Mesh Connections')));
       await mesh.close();
 
-      // Board + ThisWork + RoomDetails + Decisions
+      // The Work panel's pages, one task, and Room settings
       await room.openTasks();
       await expect(board.root()).toBeVisible();
       await board.newTaskInput().fill(FIXTURE_TASK);
@@ -285,20 +285,24 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       await expect(board.taskCard(FIXTURE_TASK)).toBeVisible();
       allLeaks.push(...(await collectPseudoLeaks(page, 'TaskBoard')));
 
-      await room.openThisWork();
-      await expect(pane.workPanel()).toBeVisible();
-      allLeaks.push(...(await collectPseudoLeaks(page, 'ThisWork')));
-      await work.workRow(FIXTURE_TASK).click();
+      await board.advanceButton(FIXTURE_TASK).click();
+      await room.openWork();
+      await expect(pane.workingRow(FIXTURE_TASK)).toBeVisible();
+      allLeaks.push(...(await collectPseudoLeaks(page, 'WorkHome')));
+      await pane.workingRow(FIXTURE_TASK).click();
+      await expect(work.taskDetail()).toBeVisible();
       allLeaks.push(...(await collectPseudoLeaks(page, 'TaskDetail')));
 
-      await pane.paneSwitch().getByRole('tab').nth(1).click();
-      await expect(details.root()).toBeVisible();
-      const detailTabs = details.tabList().getByRole('tab');
-      for (let i = 0; i < 4; i++) {
-        await detailTabs.nth(i).click();
-        allLeaks.push(...(await collectPseudoLeaks(page, `RoomDetails-${i}`)));
+      await room.openFiles();
+      await expect(files.shared()).toBeVisible();
+      allLeaks.push(...(await collectPseudoLeaks(page, 'Files')));
+
+      await room.openSettings();
+      for (const tab of ROOM_SETTINGS_TABS) {
+        await settings.show(tab);
+        allLeaks.push(...(await collectPseudoLeaks(page, `RoomSettings-${tab}`)));
       }
-      await pane.root().locator('button.mr-btn--close').click();
+      await settings.close();
 
       await room.openDecisions();
       await expect(decisions.panel()).toBeVisible();
@@ -373,7 +377,8 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       const composer = new ComposerPage(page);
       const pane = new SidePanePage(page);
       const work = new ThisWorkPage(page);
-      const details = new RoomDetailsPage(page);
+      const settings = new RoomSettingsPageObject(page);
+      const files = new FilesPage(page);
       const decisions = new DecisionsPage(page);
       const board = new BoardPage(page);
       const invite = new InviteDialogPageObject(page);
@@ -417,9 +422,7 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
 
       const scripted = agents.create();
       await scripted.connect(match![0]);
-      const meshReady = page
-        .locator('mr-agent-strip button.mr-agent-strip__roster, mr-room-header button.mesh-toggle')
-        .first();
+      const meshReady = room.agentHere();
       await expect
         .poll(
           async () => {
@@ -445,18 +448,24 @@ test.describe('M6 i18n hardcoded-string audit across en-XA and pt-BR @F1 @F2 @F6
       await expect(board.taskCard(FIXTURE_TASK)).toBeVisible();
       leaks.push(...(await collectPtBrEnglishLeaks(page, 'TaskBoard')));
 
-      await room.openThisWork();
-      await expect(pane.workPanel()).toBeVisible();
-      leaks.push(...(await collectPtBrEnglishLeaks(page, 'ThisWork')));
-      await work.workRow(FIXTURE_TASK).click();
+      await board.advanceButton(FIXTURE_TASK).click();
+      await room.openWork();
+      await expect(pane.workingRow(FIXTURE_TASK)).toBeVisible();
+      leaks.push(...(await collectPtBrEnglishLeaks(page, 'WorkHome')));
+      await pane.workingRow(FIXTURE_TASK).click();
+      await expect(work.taskDetail()).toBeVisible();
       leaks.push(...(await collectPtBrEnglishLeaks(page, 'TaskDetail')));
 
-      await pane.roomDetailsTab().click();
-      for (const tab of ['Members', 'Shared', 'Rules', 'You'] as const) {
-        await details.tab(tab).click();
-        leaks.push(...(await collectPtBrEnglishLeaks(page, `Details-${tab}`)));
+      await room.openFiles();
+      await expect(files.shared()).toBeVisible();
+      leaks.push(...(await collectPtBrEnglishLeaks(page, 'Files')));
+
+      await room.openSettings();
+      for (const tab of ROOM_SETTINGS_TABS) {
+        await settings.show(tab);
+        leaks.push(...(await collectPtBrEnglishLeaks(page, `RoomSettings-${tab}`)));
       }
-      await pane.closeButton().click();
+      await settings.close();
 
       await room.openDecisions();
       await expect(decisions.panel()).toBeVisible();

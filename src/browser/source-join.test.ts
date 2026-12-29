@@ -238,7 +238,7 @@ test("a request the host admits is vouched for only under the key it was shown w
 
 test('history for newcomers changes only through a room engine that signs the roster: without one the room service is never asked', async () => {
   const { source, roomId, sent } = sourceWith(() => ({}));
-  // The engine here has no setHistoryForNewcomers (a source without live peers, or one not wired for it).
+  // The engine here has no setNewcomers (a source without live peers, or one not wired for it).
   await expect(source.command('settings', roomId, { historyForNewcomers: true })).rejects.toMatchObject({ code: 'not-roster-host' });
   expect(sent).toHaveLength(0);
   // With no engine at all for the room, the same.
@@ -250,20 +250,24 @@ test('history for newcomers changes only through a room engine that signs the ro
 });
 
 test('a room engine signs the setting first, and a refusal keeps it from the room service', async () => {
-  const signed: boolean[] = [];
+  const signed: string[] = [];
   let host = true;
   const { source, roomId, sent } = sourceWith(() => ({}));
   const peers = (source as unknown as { openPeers: Map<string, Record<string, unknown>> }).openPeers.get(roomId)!;
-  peers.setHistoryForNewcomers = async (on: boolean) => {
+  peers.setNewcomers = async (mode: string) => {
     if (!host) throw Object.assign(new Error('Not the roster host.'), { code: 'not-roster-host' });
-    signed.push(on);
+    signed.push(mode);
   };
   await source.command('settings', roomId, { historyForNewcomers: true });
-  expect(signed).toEqual([true]);
+  expect(signed).toEqual(['since']);
   expect(sent).toHaveLength(1);
+  // The three choices by name; a room service from before them reads the on or off beside it.
+  await source.command('settings', roomId, { newcomers: 'all' });
+  expect(signed).toEqual(['since', 'all']);
+  expect(sent[1]!.payload).toMatchObject({ newcomers: 'all', historyForNewcomers: true });
   host = false;
   await expect(source.command('settings', roomId, { historyForNewcomers: false })).rejects.toMatchObject({ code: 'not-roster-host' });
-  expect(sent).toHaveLength(1);
+  expect(sent).toHaveLength(2);
 });
 
 test("while the host records no admission (its first roster from this release not taken yet), it admits, links and adds no agent link, before the room service hears of it; another person's device links, unvouched", async () => {

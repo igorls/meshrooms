@@ -154,11 +154,11 @@ describe('phone pairing & landing', () => {
     await runSvc.confirm();
     expect(runSvc.run()?.stage).toBe('confirm');
     expect(runSvc.run()?.problem).toContain('maximum of 4 devices in this room');
-    expect(runSvc.run()?.problem).toContain('Room details');
+    expect(runSvc.run()?.problem).toContain('Room settings');
     expect(runSvc.run()?.problem).not.toContain('Too many tries');
     expect(runSvc.run()?.results['room-1']).toEqual({
       state: 'failed',
-      problem: 'You already have the maximum of 4 devices in this room. Open Room details → You → Manage your devices to remove an unused one, then try again.',
+      problem: 'You already have the maximum of 4 devices in this room. Open Room settings › You in this room › Manage your devices to remove an unused one, then try again.',
     });
 
     // 2. First room hits 429 room-device-limit, second room joins -> done with per-room failure reason preserved.

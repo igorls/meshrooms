@@ -153,7 +153,7 @@ async function room(sameMember: boolean) {
   const admit = () => {
     if (!sameMember) svc.writerMember = newMember;
     svc.writerListed = true;
-    recordLocalAdmission(bridge.dir, { id: writer.id, publicKey: writer.signPub }, { bound: true, decided: true }, sameMember ? { memberId: writerMember, role: 'human' } : { role: 'human' }, Date.now(), svc.served, true);
+    recordLocalAdmission(bridge.dir, { id: writer.id, publicKey: writer.signPub }, { bound: true, decided: true }, sameMember ? { memberId: writerMember, role: 'human' } : { role: 'human' }, Date.now(), svc.served, { workspace: true });
     void refresh();
   };
   return {

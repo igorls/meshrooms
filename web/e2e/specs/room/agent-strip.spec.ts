@@ -9,7 +9,7 @@ import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 
 test.describe('Agent strip, zoom switch & short landscape compaction @F8 @F11 @mobile @sizes', () => {
-  test('renders working agent card, avatar stack opening Mesh, and compact zoom switch', async ({
+  test('renders working agent card, the way to Mesh, and compact zoom switch', async ({
     page,
     coordinator,
   }) => {
@@ -51,7 +51,7 @@ test.describe('Agent strip, zoom switch & short landscape compaction @F8 @F11 @m
       await expect(strip.root()).toBeVisible();
       await expect(strip.zoomButtons()).toHaveCount(2);
 
-      await strip.openMesh();
+      await room.openMesh();
       await expect(mesh.dialog()).toBeVisible();
       await mesh.close();
 

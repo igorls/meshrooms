@@ -15,8 +15,8 @@ after admission, the conversation. The native /prototype/room flow remains separ
 Entry has one name field and Ask to join; existing-identity linking is secondary.
 Pending states provide approval feedback and cancellation. Host requests sit
 in a bounded attention strip below the room header, with explicit Admit and
-Decline actions. Room details groups the people, invitation URL, and companion
-device controls. Linking uses a disclosure and a request-specific device code,
+Decline actions. Room settings, a dialog, groups the people, the rules and the
+companion device controls. Linking uses a disclosure and a request-specific device code,
 with no modal or manual networking. One human roster row groups their devices.
 
 The joined room fills the viewport. The transcript scrolls independently while
@@ -52,11 +52,14 @@ exchange messages. Existing people can approve their own additional device.
 
 FIRST VIEWPORT: the navy rail holds recent rooms and the current identity. The
 room header establishes context; conversation and the anchored composer lead.
-People, invitations, and both device operations belong in Room details, opened
-beside chat on wide screens. Below 1150px it occupies the conversation area until
-closed, preserving the draft, scroll position, and keyboard return target. The
-same pane switches to This work: the room's tasks and open decisions, and one of
-them in full when opened from the conversation, an agent's activity or Needs you;
+The header has three ways in: the room's name opens Room settings, a dialog with
+the name and color, members, notifications, rules and the person's own devices;
+Members opens it on its members; and Activity opens the room's one side panel, beside
+chat on wide screens. The panel's first page never grows with the room: four rows
+(Decisions, Tasks, Files, Canvas), then at most three things that need the person
+and three being worked on. Each row, and one task or decision in full, opens in the
+same panel, with an arrow back. Below 1150px it occupies the conversation area until
+closed, preserving the draft, scroll position, and keyboard return target;
 closing it returns focus to what opened it. Mobile
 compresses navigation into a small brand/rooms bar; no roster precedes the chat.
 Admission requests alone interrupt the conversation path. Spacing is tight within

@@ -18,7 +18,7 @@ import {
 import { deepEqual } from './deep-equal';
 import { InThreadDataPlane, sameMessageList } from './in-thread-data-plane';
 import { TimelineProjector, deepEqual as reexportedDeepEqual, projectTimeline, statusPartsOf } from './projection';
-import { PAGE_SIZE, WINDOW_CAP, type DataEvent, type TimelineRowView } from './protocol.model';
+import { PAGE_SIZE, WINDOW_CAP, type DataEvent, type StatusParts, type TimelineRowView } from './protocol.model';
 
 function createInThreadDriver(
   isLocalDefault: boolean,
@@ -70,6 +70,7 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message scaling
       hostOnline: true,
       memberId: 'm-self',
       ownerId: 'm-self',
+      adminIds: [],
       deviceId: 'dev-self',
       request: undefined,
       requests: [],
@@ -288,6 +289,64 @@ describe('M2 projection, bounded window, searchLoaded, and 5,000-message scaling
         .map(n => n.noteKind)
     );
     expect(noteKinds).toEqual(new Set(['gap', 'equivocation', 'collision']));
+  });
+
+  it('says at the top where the viewer’s earlier messages stand, and where they were shared with someone', () => {
+    const base = Date.UTC(2026, 10, 28, 10, 0, 0);
+    const members = [
+      { id: 'm-self', name: 'Alex', role: 'human' as const },
+      { id: 'm-bia', name: 'Bia', role: 'human' as const },
+    ];
+    const messages: SavedMessage[] = [
+      makeSavedMessage({ id: 'm1', memberId: 'm-bia', deviceId: 'dev-b', text: 'Later', at: base, seq: 4 }),
+      makeSavedMessage({ id: 'm2', memberId: 'm-bia', deviceId: 'dev-b', text: 'Later still', at: base + 5000, seq: 5 }),
+    ];
+    const projector = new TimelineProjector();
+    const plain = statusPartsOf(makeRoomStatus({ members }));
+    const rowsWith = (trust: Partial<StatusParts['trust']>, hasOlder = false) => {
+      const snap = projector.projectSnapshot({
+        messages, taskOps: [], decisionOps: [], status: { ...plain, trust: { ...plain.trust, ...trust } }, reactions: [], retractions: [], readPosition: undefined,
+        view: { zoom: 'focused', expandedStacks: [], expandedFolds: [], viewerId: 'm-self' }, hasOlder, loadingOlder: false, isLocal: false,
+      });
+      return { snap, rows: snap.materialize(0, snap.totalRows) };
+    };
+    const noteOf = (rows: readonly TimelineRowView[]) => rows.filter(r => r.kind === 'history-note').map(r => r.noteKind);
+    const unshared = rowsWith({ earlier: 'unshared' });
+    expect(unshared.rows[0]).toMatchObject({ kind: 'history-note', noteKind: 'unshared' });
+    expect(noteOf(rowsWith({ earlier: 'getting' }).rows)).toEqual(['getting']);
+    expect(noteOf(rowsWith({ earlier: 'waiting' }).rows)).toEqual(['waiting']);
+    // With older messages still to load, the top is not the first message.
+    expect(noteOf(rowsWith({ earlier: 'unshared' }, true).rows)).toEqual([]);
+
+    const shared = rowsWith({
+      newcomers: { mode: 'all', since: base + 1000, shared: [{ id: 'm-self', at: base + 2000 }, { id: 'm-bia', at: base + 3000 }, { id: 'm-gone', at: base + 4000 }] },
+    });
+    expect(shared.rows.filter(r => r.kind === 'history-line').map(r => [r.history, r.sharedName, r.sharedIsSelf, r.at - base])).toEqual([
+      ['opened', null, false, 1000],
+      ['shared', 'Alex', true, 2000],
+      ['shared', 'Bia', false, 3000],
+      ['shared', null, false, 4000],
+    ]);
+    // None of them is a message: nothing becomes unread.
+    expect(shared.snap.unreadCount).toBe(0);
+    // Each change of host likewise, with who handed it over where that is known.
+    const handed = rowsWith({
+      handovers: [{ id: 'host:4', at: base + 1000, from: 'm-bia', to: 'm-self' }, { id: 'host:7', at: base + 2000, from: 'm-self', to: 'm-gone' }, { id: 'host:9', at: base + 3000, to: 'm-bia' }],
+    });
+    expect(handed.rows.filter(r => r.kind === 'host-line').map(r => [r.hostName, r.hostIsSelf, r.by, r.at - base])).toEqual([
+      ['Alex', true, { name: 'Bia', isSelf: false }, 1000],
+      [null, false, { name: 'Alex', isSelf: true }, 2000],
+      ['Bia', false, null, 3000],
+    ]);
+    expect(handed.snap.unreadCount).toBe(0);
+    // For someone who has read nothing here yet, only what came after they first opened the room is unread.
+    const opened = projector.projectSnapshot({
+      messages, taskOps: [], decisionOps: [], status: plain, reactions: [], retractions: [], readPosition: { at: base + 1000 },
+      view: { zoom: 'focused', expandedStacks: [], expandedFolds: [], viewerId: 'm-self' }, hasOlder: false, loadingOlder: false, isLocal: false,
+    });
+    expect([opened.unreadCount, opened.firstUnreadKey]).toEqual([1, 'dev-b:m2']);
+    // Turning on "since" shows new messages to newcomers; it shares nothing earlier, so nothing is announced.
+    expect(rowsWith({ newcomers: { mode: 'since', since: base + 1000 } }).rows.some(r => r.kind === 'history-line')).toBe(false);
   });
 
   it('auto-expands stack on interactingKeys and keeps incremental derivations equivalent to domain helpers', () => {
@@ -1205,6 +1264,9 @@ describe('statusPartsOf trust', () => {
     expect(plain.lost).toBeUndefined();
     expect(statusPartsOf(makeRoomStatus({ trust: { unconfirmed: [], behind: true } })).trust).toEqual({ unconfirmed: [], waiting: false, behind: true });
     expect(plain.behind).toBeUndefined();
+    const adminParts = statusPartsOf(makeRoomStatus({ adminIds: ['m-admin'], trust: { unconfirmed: [], isAdmin: true, canAdminRoster: true } }));
+    expect(adminParts.adminIds).toEqual(['m-admin']);
+    expect(adminParts.trust).toEqual({ unconfirmed: [], waiting: false, isAdmin: true, canAdminRoster: true });
   });
 
   it('gives cross-device task events sharing an operation id distinct task-line keys and fold destinations, and surfaces same-id message body conflicts (#419)', async () => {

@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { FormField, form, validate } from '@angular/forms/signals';
 import { MAX_OPTIONS, type DecisionDraft, type DecisionMode } from '@domain/browser/decisions';
+import type { DecisionRules } from '@domain/browser/decision-rules';
 import { Copy } from '../../../platform/i18n/copy';
 import { Button } from '../../../ui/button/button';
 import { CheckboxRow } from '../../../ui/checkbox-row/checkbox-row';
@@ -45,6 +46,8 @@ export class DecisionForm {
 
   readonly agentsCount = input<number>(0);
   readonly busy = input<boolean>(false);
+  /** The host's rules for when decisions close: what a decision with no deadline of its own follows. */
+  readonly rules = input<DecisionRules | undefined>(undefined);
 
   readonly submitDecision = output<DecisionDraft>();
   readonly cancelled = output();
@@ -81,12 +84,23 @@ export class DecisionForm {
   protected readonly deadlineOptions = computed<readonly SelectOption<DeadlineChoice>[]>(() => {
     const df = this.text().decisionForm;
     return [
-      { value: 'none', label: df.deadlineNone },
+      { value: 'none', label: this.ruleLabel() },
       { value: '15m', label: df.deadline15m },
       { value: '1h', label: df.deadline1h },
       { value: '1d', label: df.deadline1d },
     ];
   });
+
+  private ruleLabel(): string {
+    const df = this.text().decisionForm;
+    const rules = this.rules();
+    const byDeadline: Partial<Record<number, string>> = {
+      1: df.deadlineRoom1h, 24: df.deadlineRoom1d, 72: df.deadlineRoom3d, 168: df.deadlineRoom7d,
+    };
+    const deadline = rules?.closeAfterHours === undefined ? undefined : byDeadline[rules.closeAfterHours];
+    if (deadline) return deadline;
+    return rules?.minVotes === undefined ? df.deadlineNone : this.copy.plural(df.deadlineRoomVotes, rules.minVotes);
+  }
 
   protected readonly filledOptions = computed(() =>
     this.options()

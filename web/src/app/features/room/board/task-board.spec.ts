@@ -52,7 +52,7 @@ describe('TaskBoard, TaskCard, TaskIssue, IssueChip', () => {
       label: 'Test plane',
       start: () => Promise.resolve({ deviceId: 'd-1', recent: [], name: 'Ada' }),
       health: () => Promise.resolve({}),
-      roomInfo: () => Promise.resolve({ title: 'Board Room', historyForNewcomers: true }),
+      roomInfo: () => Promise.resolve({ title: 'Board Room', newcomers: 'since' as const }),
       roomOrigin: () => 'http://localhost',
       open: () => Promise.resolve(),
       close: () => Promise.resolve(),

@@ -1,5 +1,5 @@
 <p class="sr-only" aria-live="polite" aria-atomic="true">{{ announcement() }}</p>
-@if (total() > 0) {
+@if (total() > 0 && !inPanel()) {
   <section class="mr-needs-you" aria-labelledby="mr-needs-you-title">
     <div class="mr-needs-you__inner">
       <h2 id="mr-needs-you-title" class="mr-needs-you__title">

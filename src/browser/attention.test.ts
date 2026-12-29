@@ -225,6 +225,18 @@ describe('a room digest, for a reader that does not hold the room', () => {
     expect(isDigest(JSON.parse(JSON.stringify(digest)))).toBe(true);
   });
 
+  test('marks what is from before this person joined, handed to them later: listed, and no news to notify', () => {
+    const joinedAt = NOW - 30 * 60_000, before = { at: joinedAt - 3_600_000 };
+    const old = msg('bot', 'Which region?', { ...before, threadId: 'task:t-1', surface: 'needs-human' }), fresh = msg('sam', '@Alex look', { at: NOW - 60_000 });
+    const vote = decision({ createdAt: before.at } as Partial<Decision>);
+    const items = (at?: number) => digestOf({ memberId: 'me', participants, messages: [old, fresh], reactions: [], decisions: [vote], tasks: [], joinedAt: at }, NOW).items;
+    expect(items(joinedAt).map(i => [i.kind, i.earlier])).toEqual([['message', true], ['message', undefined], ['decision', true]]);
+    expect(items().some(i => i.earlier)).toBe(false);
+    expect(isDigest({ memberId: 'me', items: items(joinedAt) })).toBe(true);
+    // An author's clock running a little behind does not silence what it wrote after they joined.
+    expect(items(before.at + 60_000).some(i => i.earlier)).toBe(false);
+  });
+
   test('read now, it is the same list the room itself would show: the same count, windows and seen marks', () => {
     const mine = msg('me', 'shipping today');
     const mention = msg('bot', '@Alex look'), old = msg('sam', '@Alex earlier', { at: NOW - MESSAGE_WINDOW_MS + 60_000 });

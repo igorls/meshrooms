@@ -11,7 +11,8 @@ import { DevicesPageObject } from '../../pages/devices.page';
 import { InviteDialogPageObject } from '../../pages/invite.page';
 import { LobbyPage } from '../../pages/lobby.page';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { FilesPage } from '../../pages/files.page';
+import { RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { ShellPage } from '../../pages/shell.page';
@@ -50,7 +51,8 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
     const transcript = new TranscriptPage(page);
     const composer = new ComposerPage(page);
     const pane = new SidePanePage(page);
-    const details = new RoomDetailsPage(page);
+    const settings = new RoomSettingsPageObject(page);
+    const files = new FilesPage(page);
     const decisions = new DecisionsPage(page);
     const board = new BoardPage(page);
     const invite = new InviteDialogPageObject(page);
@@ -122,10 +124,10 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
       await audit(page, 'Find (no match)', leaks);
       await transcript.findCloseButton().click();
 
-      // Invite dialog: three tabs, then an agent joins so the Mesh dialog has someone to show.
+      // Invite dialog: two tabs, then an agent joins so the Mesh dialog has someone to show.
       await room.inviteButton().click();
       await expect(invite.dialog()).toBeVisible();
-      for (const tab of [/pessoa/i, /agente/i, /celular/i]) {
+      for (const tab of [/pessoa/i, /agente/i]) {
         await invite.selectTab(tab);
         await audit(page, `Invite ${tab.source}`, leaks);
       }
@@ -137,7 +139,7 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
       agents.create().connect(link![0]);
       const admitAgent = room.admitButton(AGENT).first();
       if (await admitAgent.isVisible({ timeout: 3_000 }).catch(() => false)) await admitAgent.click();
-      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 20_000 });
+      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 20_000 });
 
       await room.openMesh();
       await expect(mesh.dialog()).toBeVisible();
@@ -146,31 +148,36 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
       await audit(page, 'Mesh (connections)', leaks);
       await mesh.close();
 
-      // Side pane: four views (Tasks, This work, Room details, Decisions) and the four Details tabs.
+      // The Work panel: Tasks, its first page, Files and Decisions; and the pages of Room settings.
       await room.openTasks();
       await expect(board.root()).toBeVisible();
       await board.newTaskInput().fill(TASK);
       await board.addTaskButton().click();
       await expect(board.taskCard(TASK)).toBeVisible();
       await audit(page, 'Tasks', leaks);
-      await room.openThisWork();
-      await expect(pane.workPanel()).toBeVisible();
-      await expect(pane.thisWorkTab()).toHaveText('Este trabalho');
-      await audit(page, 'This work', leaks);
-      await pane.roomDetailsTab().click();
-      await expect(details.root()).toBeVisible();
+      await board.advanceButton(TASK).click();
+      await room.openWork();
+      await expect(pane.workingRow(TASK)).toBeVisible();
+      await expect(pane.sectionRows()).toHaveText([/^Decisões/, /^Tarefas/, /^Arquivos/, /^Canvas/]);
+      await audit(page, 'Activity', leaks);
+      await room.openFiles();
+      await expect(files.shared()).toBeVisible();
+      await audit(page, 'Files', leaks);
+      await expectAccessible(page, { include: ['#browser-documents'] });
+      await room.openSettings();
       for (const [tab, label] of [
-        ['Members', 'Membros'],
-        ['Shared', 'Compartilhado'],
-        ['Rules', 'Regras'],
-        ['You', 'Você'],
+        ['general', 'Geral'],
+        ['members', 'Membros'],
+        ['notifications', 'Notificações'],
+        ['rules', 'Regras'],
+        ['you', 'Você nesta sala'],
       ] as const) {
-        await details.tab(tab).click();
-        await expect(details.tab(tab)).toHaveText(label);
-        await audit(page, `Details ${tab}`, leaks);
+        await settings.show(tab);
+        await expect(settings.tab(tab)).toContainText(label);
+        await audit(page, `Room settings ${tab}`, leaks);
       }
-      await expectAccessible(page, { include: ['#browser-room-details'] });
-      await pane.closeButton().click();
+      await expectAccessible(page, { include: ['mr-room-settings-dialog'] });
+      await settings.close();
       await room.openDecisions();
       await expect(decisions.panel()).toBeVisible();
       await audit(page, 'Decisions', leaks);
@@ -194,14 +201,13 @@ test.describe('M7 pt-BR end to end (the browser asks for pt-BR; nothing stored) 
       // Looking is not choosing: nothing was written.
       expect(await page.evaluate(() => [localStorage.getItem('meshrooms:locale'), localStorage.getItem('meshrooms:theme')])).toEqual([null, null]);
 
-      // A localized error state: the same room opened in a second tab of this browser.
+      // The same room in a second tab of this browser: both tabs hold it.
       const second = await page.context().newPage();
       const secondGuards = await attachGuards(second, origin);
       await second.goto(`${origin}/r/${roomId}`);
-      await expect(second.getByRole('heading', { name: 'Não foi possível abrir sua sala' })).toBeVisible({ timeout: 20_000 });
-      await expect(second.getByText('Esta sala já está aberta em outra aba deste navegador.', { exact: false })).toBeVisible();
-      await expect(second.getByRole('button', { name: 'Tentar novamente', exact: true })).toBeVisible();
-      await audit(second, 'Room error (other tab)', leaks);
+      await expect(second.locator('mr-room-header')).toContainText('Membros', { timeout: 20_000 });
+      await expect(second.locator('mr-composer')).toBeVisible();
+      await audit(second, 'Room (second tab)', leaks);
       await expectAccessible(second);
       await second.close();
 

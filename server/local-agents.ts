@@ -129,8 +129,8 @@ async function route(url: URL, method: string, ctx: AgentRouteContext): Promise<
   if (method !== 'POST') throw httpError(405, 'Use POST.');
   const [, roomId, member, action] = room, services = need(ctx);
   if (!member) {
-    const { identity, shareWorkspace } = await ctx.body();
-    return { status: 201, value: await putIntoRoom(identity, roomId, services.deps, ctx.home, Date.now, shareWorkspace === true) };
+    const { identity, shareWorkspace, shareHistory } = await ctx.body();
+    return { status: 201, value: await putIntoRoom(identity, roomId, services.deps, ctx.home, Date.now, { workspace: shareWorkspace === true, history: shareHistory === true }) };
   }
   if (action === 'unbind') return { status: 200, value: await unbindIdentity(roomId, member, services.deps, ctx.home) };
   const input = await ctx.body();

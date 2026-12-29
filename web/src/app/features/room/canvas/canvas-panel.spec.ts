@@ -72,7 +72,7 @@ describe('CanvasPanel & Accessible Outline View', () => {
         ...(frames ? [{ provide: Frames, useValue: frames }] : []),
       ],
     });
-    await TestBed.inject(TranslationService).ensureNamespaces(['common', 'room', 'canvas']);
+    await TestBed.inject(TranslationService).ensureNamespaces(['common', 'room', 'pane', 'canvas']);
 
     fixture = TestBed.createComponent(CanvasPanel);
     fixture.componentRef.setInput('roomId', ROOM);

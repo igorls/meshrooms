@@ -21,7 +21,7 @@ import { agentActivities } from '@domain/browser/agent-presence';
 import { BOARD_DEFAULT, BOARD_MIN, BOARD_STEP, boardLimits } from '@domain/browser/panel';
 import { APP_DEVICE_LABEL } from '@domain/browser/pairing';
 import { deviceLabel } from '@domain/browser/phone-pairing';
-import { deviceFingerprint, type BrowserMember } from '@domain/browser/protocol';
+import { deviceFingerprint, type BrowserMember, type NewcomerMode } from '@domain/browser/protocol';
 import { parseThreadId } from '@domain/browser/work-threads';
 import type { TimelineZoom } from '@domain/browser/work-stream';
 import { DeferError } from '../../boot/defer-error';
@@ -54,7 +54,7 @@ import { NotifyWatch } from '../../state/notify/notify-watch';
 import { RoomsStore } from '../../state/rooms/rooms-store';
 import type { MemberView } from '../../ui/avatar/avatar';
 import { Button } from '../../ui/button/button';
-import { DialogService, type ConfirmDialogOptions } from '../../ui/dialog/dialog';
+import { DialogService, type ConfirmDialogOptions, type DialogRef } from '../../ui/dialog/dialog';
 import { DesktopRoomAdd } from '../desktop-pairing/desktop-pairing';
 import { openDesktopPairingDialog, type DesktopPairingDialogData } from '../desktop-pairing/desktop-pairing-dialog';
 import { Lobby } from '../lobby/lobby';
@@ -72,19 +72,20 @@ import { WorkspaceNotShared } from './workspace/workspace-not-shared';
 import { Composer } from './composer/composer';
 import { Conversation } from './conversation/conversation';
 import { RoomAvatarUrls } from './conversation/room-avatar-urls';
+import { RoomImages } from './room-images';
 import { DecisionsPanel } from './decisions/decisions';
 import { DocumentsPanel } from './documents/documents';
-import { RoomOverview } from './overview/room-overview';
 import { RoomHeader } from './header/room-header';
-import { LocalAgents, type LocalAgentFocusRequest } from './local-agents/local-agents';
+import type { LocalAgentFocusRequest } from './local-agents/local-agents';
 import { NeedsYou } from './needs-you/needs-you';
 import { panelPush, type PanelPush } from './panel-push';
-import { AgentCta, BridgeNotice, ExpiryNotice, PauseBanner, WelcomeBanner } from './notices/notices';
+import { AgentCta, BecameHostNotice, BridgeNotice, ExpiryNotice, PauseBanner, WelcomeBanner } from './notices/notices';
 // Imported from their own files, not the notices barrel: the room page loads them in a @defer block.
 import { JoinRequests, type JoinRequestDecision } from './notices/join-requests';
 import { TrustNotice } from './notices/trust-notice';
 import { ReachNotice } from './notices/reach-notice';
-import type { ReplyAuthorLink } from './room-details/room-details';
+import type { ReplyAuthorLink } from './room-settings/agent-row';
+import type { RoomSettingsNext, RoomSettingsPage } from './room-settings/room-settings-dialog';
 import { SidePane } from './side-pane/side-pane';
 import { AwayStrip, TopicBar, TopicTree } from './topics/topics';
 import { RecentRooms } from '../rooms-home/rooms-home';
@@ -92,13 +93,16 @@ import { RecentRooms } from '../rooms-home/rooms-home';
 /** Each side panel's element id, for the one resize handle they share. */
 const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
   none: '',
+  home: 'browser-work',
+  work: 'browser-work',
   tasks: 'task-board',
   decisions: 'browser-decisions',
   documents: 'browser-documents',
   canvas: 'browser-canvas',
-  details: 'browser-room-details',
-  work: 'browser-room-details',
 };
+
+/** How many faces the header's Members button shows. */
+const HEADER_FACES = 4;
 
 @Component({
   selector: 'mr-room-page',
@@ -110,13 +114,13 @@ const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
     RoomsShell,
     Lobby,
     RoomHeader,
-    RoomOverview,
     Conversation,
     Composer,
     ExpiryNotice,
     TrustNotice,
     PauseBanner,
     AgentCta,
+    BecameHostNotice,
     BridgeNotice,
     ReachNotice,
     JoinRequests,
@@ -134,7 +138,6 @@ const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
     WorkspaceNotShared,
     TaskBoard,
     ResizeHandle,
-    LocalAgents,
     DeferError,
     RecentRooms,
   ],
@@ -149,6 +152,7 @@ const SIDEBAR_IDS: Readonly<Record<SidePanelKind, string>> = {
     AttentionStore,
     TopicStore,
     RoomAvatarUrls,
+    RoomImages,
     DesktopRoomAdd,
   ],
   templateUrl: './room-page.html',
@@ -238,6 +242,7 @@ export class RoomPage implements LeaveRoomCheck {
   private readonly errorCopy = inject(ErrorCopy);
   protected readonly layout = inject(LayoutState);
   private readonly loadFailure = inject(LoadFailure);
+  private readonly roomImages = inject(RoomImages);
   private readonly tabTitle = inject(TabTitle);
   private readonly localAgentsStore = inject(LocalAgentsStore, { optional: true });
   private readonly roomAvatarUrls = inject(RoomAvatarUrls);
@@ -263,16 +268,8 @@ export class RoomPage implements LeaveRoomCheck {
   protected readonly text = this.copy.select('room');
   protected readonly common = this.copy.select('common');
   protected readonly isLocal = this.plane.isLocal;
-  /** Whether this data plane runs the room's shared documents (Room VFS): only then does the header offer them. */
-  protected readonly documentsAvailable = !!this.plane.vfs;
   /** Whether this data plane provides a room-shared Canvas adapter (enabled once canvas-substrate wires DataPlane.canvasAdapter). */
   protected readonly canvasAvailable = !!this.plane.canvasAdapter;
-  /** A Documents panel saved from another visit reopens only where this data plane runs them. */
-  private readonly closeUnavailableDocuments = effect(() => {
-    if (!this.documentsAvailable && this.sidePanel.kind() === 'documents') {
-      untracked(() => { this.sidePanel.close(); });
-    }
-  });
   /** A Canvas panel saved from another visit reopens only where this data plane enables shared Canvas. */
   private readonly closeUnavailableCanvas = effect(() => {
     if (!this.canvasAvailable && this.sidePanel.kind() === 'canvas') {
@@ -306,7 +303,6 @@ export class RoomPage implements LeaveRoomCheck {
       this.roomStore.setNotice(added);
     });
   });
-  private readonly resizeGutter = 20;
   protected readonly boardMin = BOARD_MIN;
   protected readonly boardStep = BOARD_STEP;
   protected readonly boardDefault = BOARD_DEFAULT;
@@ -315,7 +311,7 @@ export class RoomPage implements LeaveRoomCheck {
   readonly work = input<string | undefined>(undefined);
 
   protected readonly initialTitle = signal('');
-  protected readonly initialHistoryForNewcomers = signal(false);
+  protected readonly initialNewcomers = signal<NewcomerMode>('after');
   protected readonly closedReason = signal<string | null>(null);
   protected readonly openFailure = signal<unknown>(null);
   protected readonly infoLoaded = signal(false);
@@ -471,15 +467,19 @@ export class RoomPage implements LeaveRoomCheck {
     });
   });
 
-  /** The host, with history for newcomers off, ticks per admission whether the member gets the documents and canvas. */
+  /** The host ticks per admission whether the member gets the room's documents and canvas, where not everyone does. */
   protected readonly offerShare = computed(
     () => this.roomStore.hasStatus() && this.roomStore.canOfferWorkspace()
   );
 
-  protected readonly historyForNewcomers = computed(() =>
-    this.roomStore.hasStatus()
-      ? this.roomStore.settings().historyForNewcomers
-      : this.initialHistoryForNewcomers()
+  /** Likewise its earlier messages, tasks and decisions. */
+  protected readonly offerHistory = computed(
+    () => this.roomStore.hasStatus() && this.roomStore.canOfferHistory()
+  );
+
+  /** What new members can see of the room's past; from the room service until the room's own status is here. */
+  protected readonly newcomers = computed(() =>
+    this.roomStore.hasStatus() ? this.roomStore.newcomers() : this.initialNewcomers()
   );
 
   /** The person's own name in this room, for the welcome banner to offer to change. */
@@ -533,6 +533,24 @@ export class RoomPage implements LeaveRoomCheck {
     return out;
   });
 
+  /** Who the Members button shows: the agents at work first, then the people, then the other agents. */
+  protected readonly headerFaces = computed<readonly MemberView[]>(() => {
+    const urls = this.avatarUrls();
+    const working = new Set(this.railAgents().filter(agent => agent.working).map(agent => agent.id));
+    const rank = (m: BrowserMember): number => (working.has(m.id) ? 0 : m.role === 'agent' ? 2 : 1);
+    return [...this.roomStore.members()]
+      .sort((a, b) => rank(a) - rank(b))
+      .slice(0, HEADER_FACES)
+      .map(m => ({
+        id: m.id,
+        name: m.name,
+        role: m.role ?? 'human',
+        avatarHash: m.avatar ?? null,
+        avatarUrl: urls[m.id] ?? null,
+        ...(working.has(m.id) ? { status: 'working' as const } : {}),
+      }));
+  });
+
   protected readonly replyAuthorsByMember = computed<Readonly<Record<string, readonly ReplyAuthorLink[]>>>(() => {
     // Activity is reported by device. Use the same live device and freshness checks as the roster.
     const activity = this.agentActivities();
@@ -579,11 +597,6 @@ export class RoomPage implements LeaveRoomCheck {
 
   /** The workspace's width (conversation and side panel), kept current as the window and the rooms rail change it. */
   private readonly workspaceWidth = signal(0);
-  // Reserve room for the title and the panel controls. Match ROOM_PANEL_ICONS.
-  protected readonly rosterBudget = computed(() => {
-    const width = this.workspaceWidth();
-    return Math.max(140, width - (width > 1180 ? 1010 : 760));
-  });
 
   /** The widest the side panel may be: the same bound the CSS draws it with, so the handle reports what is shown. */
   protected readonly boardMax = computed(() => {
@@ -591,28 +604,15 @@ export class RoomPage implements LeaveRoomCheck {
     const measured = this.workspaceWidth();
     const viewport = this.doc.defaultView?.innerWidth ?? 1280;
     const avail = measured || this.workspaceEl()?.nativeElement.clientWidth || viewport;
-    return boardLimits(avail - this.resizeGutter, viewport).max;
+    return boardLimits(avail, viewport).max;
   });
 
-  /**
-   * Below the side-by-side width, an open panel takes the conversation's place. On a phone that includes This work and
-   * Room details: every panel is a view of the room, under the header and its row of views.
-   */
-  protected readonly overviewHidden = signal(false);
-  protected readonly overviewOpen = computed(() =>
-    this.layout.paneBeside() && !this.overviewHidden() && this.sidePanel.kind() === 'none'
-  );
-  protected toggleOverview(): void {
-    if (this.sidePanel.kind() !== 'none') {
-      this.sidePanel.close();
-      this.overviewHidden.set(false);
-    } else this.overviewHidden.update(hidden => !hidden);
-  }
   protected readonly docRequest = signal<{roomId:string; nodeId:string} | null>(null);
   protected showDocument(nodeId: string): void {
     this.docRequest.set({roomId:this.id(),nodeId});
     this.sidePanel.openDocuments();
   }
+  /** Below the side-by-side width, an open panel takes the conversation's place. */
   protected readonly panelCovering = computed(() => {
     const kind = this.sidePanel.kind();
     return !this.layout.paneBeside() && kind !== 'none';
@@ -628,7 +628,7 @@ export class RoomPage implements LeaveRoomCheck {
   });
 
   /** The id of the panel beside the conversation, which the resize handle controls; empty when none is open. */
-  protected readonly sidebarId = computed(() => this.overviewOpen() ? 'browser-overview' : SIDEBAR_IDS[this.sidePanel.kind()]);
+  protected readonly sidebarId = computed(() => SIDEBAR_IDS[this.sidePanel.kind()]);
 
   protected readonly boardResizeLabel = computed(() =>
     this.paneI18nReady() ? this.paneText().board.resizeHandle : ''
@@ -639,6 +639,15 @@ export class RoomPage implements LeaveRoomCheck {
   private paneI18nPromise: Promise<void> | undefined;
 
   constructor() {
+    this.roomImages.onChosen = ({ action, messageId }) => {
+      // An answer to a message further back than what is loaded brings it into view first.
+      if (action === 'show' || this.timelineStore.resolveRowKey(messageId) === null) this.showInConversation(messageId);
+      if (action === 'reply') {
+        this.uncoverConversation();
+        this.onReplyRequested(messageId);
+      }
+    };
+
     effect(() => {
       const roomId = this.id();
       this.retryTick();
@@ -703,7 +712,6 @@ export class RoomPage implements LeaveRoomCheck {
     effect(onCleanup => {
       const el = this.workspaceEl()?.nativeElement;
       if (!el) return;
-      el.style.setProperty('--resize-gutter', `${String(this.resizeGutter)}px`);
       onCleanup(this.layout.observeWidth(el, width => {
         this.workspaceWidth.set(width);
       }));
@@ -759,6 +767,34 @@ export class RoomPage implements LeaveRoomCheck {
       });
     });
 
+    // Room settings goes with the room it is about.
+    effect(() => {
+      this.id();
+      if (this.settingsAllowed()) return;
+      this.settingsDialog?.close();
+    });
+    effect(onCleanup => {
+      this.id();
+      onCleanup(() => {
+        this.settingsDialog?.close();
+      });
+    });
+
+    // The panel that came with the room gives way when the window becomes too narrow to show it beside the
+    // conversation, and comes back with the width for it. One the person opened stays, over the conversation.
+    let wasBeside: boolean | undefined;
+    effect(() => {
+      const beside = this.layout.paneBeside();
+      const before = wasBeside;
+      wasBeside = beside;
+      if (before === undefined || before === beside) return;
+      untracked(() => {
+        const panel = this.sidePanel.panel();
+        if (!beside && panel.restored) this.sidePanel.closeWithoutSaving();
+        else if (beside && panel.kind === 'none') this.sidePanel.restoreOnOpen(true);
+      });
+    });
+
     afterNextRender(() => {
       const detach = this.layout.observeRoomPane(this.hostEl.nativeElement);
       this.destroyRef.onDestroy(detach);
@@ -778,6 +814,7 @@ export class RoomPage implements LeaveRoomCheck {
     this.destroyRef.onDestroy(() => {
       const route = this.router.currentNavigation()?.finalUrl?.root.children['primary']?.segments;
       const next = route?.[0]?.path === 'r' ? route[1]?.path : undefined;
+      this.settingsDialog?.close();
       this.activeRoomCleanup?.(next);
       this.sidePanel.resetInMemory();
     });
@@ -859,14 +896,14 @@ export class RoomPage implements LeaveRoomCheck {
         decision.admit,
         Boolean(decision.block),
         decision.expectKey,
-        decision.shareWorkspace === true
+        { workspace: decision.shareWorkspace === true, history: decision.shareHistory === true }
       );
     } catch {
       // Captured in RoomCommands.error and displayed in BannerStack.
     }
   }
 
-  /** Room details → Replace agent: the invite dialog, making a link that hands this agent's place to another agent app. */
+  /** Room settings › Members › Replace agent: the invite dialog, making a link that hands this agent's place to another agent app. */
   protected openReplaceAgent(member: BrowserMember): void {
     this.openInvite('agent', { memberId: member.id, name: member.name });
   }
@@ -890,8 +927,9 @@ export class RoomPage implements LeaveRoomCheck {
           roomOrigin,
           shareUrl,
           isLocal: this.isLocal,
-          historyForNewcomers: this.historyForNewcomers(),
-          host: this.roomStore.isHost(),
+          newcomers: this.newcomers(),
+          newcomersSince: trust.newcomers?.since,
+          host: this.roomStore.canManageRoom(),
           viewerMemberId: this.roomStore.memberId(),
           agentVersion: this.rooms.health()?.currentAgentVersion ?? '',
           ...(hostPin ? { hostPin } : {}),
@@ -899,7 +937,7 @@ export class RoomPage implements LeaveRoomCheck {
           ...(replace ? { replace } : {}),
           store: this.roomStore,
           onOpenLocalAgents: () => {
-            this.sidePanel.openDetails('members');
+            this.openRoomSettings('members');
           },
           ...(device
             ? {
@@ -950,7 +988,7 @@ export class RoomPage implements LeaveRoomCheck {
             : {}),
           openRoom: { id: this.id(), trust: this.roomStore.trust, devices: this.roomStore.devices },
           onUseCode: () => {
-            this.sidePanel.openDetails('you');
+            this.openRoomSettings('you');
           },
           onNotice: message => {
             this.roomStore.setNotice(message);
@@ -960,6 +998,69 @@ export class RoomPage implements LeaveRoomCheck {
       .catch((err: unknown) => {
         this.loadFailure.fromChunk(err);
       });
+  }
+
+  private readonly settingsPage = signal<RoomSettingsPage>('general');
+  private settingsDialog: DialogRef<RoomSettingsNext> | null = null;
+  /** A press is waiting for the dialog's code: another one only changes the page it opens on. */
+  private settingsOpening = false;
+
+  /** Room settings, on one of its pages. While it is open, it turns to that page. */
+  protected openRoomSettings(page: RoomSettingsPage): void {
+    this.settingsPage.set(page);
+    if (page !== 'members') this.localAgentFocusRequest.set(null);
+    if (this.settingsDialog || this.settingsOpening) return;
+    this.settingsOpening = true;
+    const roomId = this.id();
+    void Promise.all([this.ensurePaneI18n(), import('./room-settings/room-settings-dialog')])
+      .then(([, { openRoomSettingsDialog }]) => {
+        // The room was left, or its copy could not be fetched, while this was on its way.
+        if (!this.paneI18nReady() || this.id() !== roomId || !this.settingsAllowed()) return;
+        const ref = openRoomSettingsDialog(
+          this.dialogs,
+          {
+            roomId,
+            page: this.settingsPage,
+            title: this.displayTitle,
+            selfName: this.selfName,
+            avatarUrls: this.avatarUrls,
+            replyAuthorsByMember: this.replyAuthorsByMember,
+            offerShare: this.offerShare,
+            offerHistory: this.offerHistory,
+            localAgentFocusRequest: this.localAgentFocusRequest,
+          },
+          this.injector
+        );
+        this.settingsDialog = ref;
+        void ref.afterClosed().then(next => {
+          if (this.settingsDialog === ref) this.settingsDialog = null;
+          this.localAgentFocusRequest.set(null);
+          if (next && this.id() === roomId && !this.destroyRef.destroyed) this.afterRoomSettings(next);
+        });
+      })
+      .catch((err: unknown) => {
+        this.loadFailure.fromChunk(err);
+      })
+      .finally(() => {
+        this.settingsOpening = false;
+      });
+  }
+
+  /** Room settings is about a room this person is in and can still change. */
+  private readonly settingsAllowed = computed(
+    () => this.roomStore.admitted() && !this.effectiveClosed() && !this.roomLost()
+  );
+
+  /** What Room settings was left for, once it has gone. */
+  private afterRoomSettings(next: RoomSettingsNext): void {
+    if (next.kind === 'invite') this.openInvite(next.tab);
+    else if (next.kind === 'replace') this.openReplaceAgent(next.member);
+    else if (next.kind === 'phone') this.openConnectPhone();
+    else if (next.kind === 'audit') this.openAudit();
+    else if (next.kind === 'desktop-app') this.openDesktopApp();
+    else if (next.kind === 'agent-apps') this.openAgentApps();
+    else if (next.kind === 'task') this.openTask(next.key);
+    else this.showInConversation(next.key);
   }
 
   protected openMesh(): void {
@@ -972,6 +1073,7 @@ export class RoomPage implements LeaveRoomCheck {
           devices: this.roomStore.devices,
           memberId: this.roomStore.memberId,
           ownerId: this.roomStore.ownerId,
+          adminIds: this.roomStore.adminIds,
           activity: this.presenceStore.activity,
           connected: this.presenceStore.connected,
           tasks: this.boardStore.tasks,
@@ -983,7 +1085,7 @@ export class RoomPage implements LeaveRoomCheck {
             this.mentionRequest.update(cur => ({ seq: (cur?.seq ?? 0) + 1, name }));
           },
           onDetails: () => {
-            this.sidePanel.openDetails('members', 'mesh');
+            this.openRoomSettings('members');
           },
         });
       })
@@ -1030,11 +1132,11 @@ export class RoomPage implements LeaveRoomCheck {
   }
 
   protected openRoles(): void {
-    this.sidePanel.openDetails(this.roomStore.isHost() ? 'rules' : 'members');
+    this.openRoomSettings(this.roomStore.canManageRoom() ? 'rules' : 'members');
   }
 
   protected onEnterDeviceCode(): void {
-    this.sidePanel.openDetails('you');
+    this.openRoomSettings('you');
   }
 
   protected openThread(threadId: string): void {
@@ -1052,44 +1154,46 @@ export class RoomPage implements LeaveRoomCheck {
     }
   }
 
-  protected openTaskBoardFromWork(): void {
-    this.sidePanel.openTasks('work');
-  }
-
   protected onOpenMessage(messageId: string): void {
     this.jumpToKeyRequest.update(cur => ({ seq: (cur?.seq ?? 0) + 1, key: messageId }));
+  }
+
+  /** On a narrow window a side panel covers the conversation: going to something in it closes the panel. */
+  private uncoverConversation(): void {
+    if (this.panelCovering()) this.sidePanel.close();
+  }
+
+  protected showInConversation(messageId: string): void {
+    this.uncoverConversation();
+    this.onOpenMessage(messageId);
   }
 
   protected onTimelineZoomChange(zoom: TimelineZoom): void {
     this.timelineStore.setZoom(zoom);
   }
 
-  /** Room details on its people and agents; on the computer that runs the agent, with the agent's own controls in view. */
   /** The reach notice's agents, told outside the page too while the person is not looking at it. */
   protected tellUnreachable(names: readonly string[]): void {
     this.notifyWatch.reach(this.id(), names.map(name => ({ name })));
   }
 
+  /** Room settings on its members; on the computer that runs the agent, with the agent's own controls in view. */
   protected showAgent(memberId: string): void {
     const roomId = this.id();
     const local = this.localAgentsStore
       ?.agents()
       .find(agent => agent.rooms.some(room => room.roomId === roomId && room.memberId === memberId));
     if (local) this.openLocalSessions(local.id);
-    else this.sidePanel.openDetails('members');
+    else this.openRoomSettings('members');
   }
 
   protected openLocalSessions(memberId: string): void {
-    this.sidePanel.openDetails('members');
     this.localAgentFocusRequest.set({ id: memberId, at: Date.now() });
+    this.openRoomSettings('members');
   }
 
   protected openAgentApps(): void {
     void this.router.navigate(['/devices']);
-  }
-
-  protected onChildNotice(message: string): void {
-    this.roomStore.setNotice(message);
   }
 
   /**
@@ -1199,7 +1303,7 @@ export class RoomPage implements LeaveRoomCheck {
       // Known web rooms get a fresh status (including membership and closure) on the
       // connection itself. Only discovery / local opens need a separate lookup first.
       const known = !this.isLocal && this.rooms.recent().find(room => room.id === roomId);
-      const info = known ? { title: known.title, historyForNewcomers: false } : await this.plane.roomInfo(roomId);
+      const info = known ? { title: known.title } : await this.plane.roomInfo(roomId);
       if (this.activeBootToken !== bootToken) return;
       this.infoLoaded.set(true);
 
@@ -1213,7 +1317,7 @@ export class RoomPage implements LeaveRoomCheck {
       if (info.title) {
         this.initialTitle.set(info.title);
       }
-      this.initialHistoryForNewcomers.set(Boolean(info.historyForNewcomers));
+      this.initialNewcomers.set(('newcomers' in info ? info.newcomers : undefined) ?? 'after');
 
       // A retry reopens the same room with its topic still shown, so the conversation opens on that topic too.
       const topic = this.topicStore.activeTopic();

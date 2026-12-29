@@ -10,23 +10,18 @@ import {
   inject,
   input,
   output,
+  untracked,
   viewChild,
 } from '@angular/core';
-import type { BrowserMember } from '@domain/browser/protocol';
-import type { DetailsTab } from '@domain/browser/work-stream';
 import type { WorkRef } from '@domain/browser/work-pane';
 import { FocusReturn } from '../../../platform/focus-return';
-import { SidePanelStore, type SelectedWorkRef } from '../../../state/prefs/side-panel-store';
+import { SidePanelStore } from '../../../state/prefs/side-panel-store';
 import { Button } from '../../../ui/button/button';
 import { Icon } from '../../../ui/icon/icon';
-import {
-  RoomDetails,
-  type ReplyAuthorLink,
-  type SharedMessageSource,
-} from '../room-details/room-details';
 import { ThisWork } from '../this-work/this-work';
-import { PaneSwitch, type SidePaneTab } from './pane-switch';
-import { PaneCopy } from './shared/shared';
+import { PaneCopy } from './pane-copy';
+import { WorkHome } from './work-home';
+import { WorkNav } from './work-nav';
 
 export { PaneCopy, type PaneTranslations } from './pane-copy';
 export {
@@ -36,159 +31,91 @@ export {
   formatTimeLeft,
   toMemberView,
 } from './pane-formatters';
-export { PaneSwitch, type SidePaneTab } from './pane-switch';
 
+/**
+ * The Work panel on its first page, and on one task, decision or message. Its sections (Decisions, Tasks, Files,
+ * Canvas) are panels of their own at the same place, with the same start to their header (WorkNav).
+ */
 @Component({
   selector: 'mr-side-pane',
-  imports: [Button, Icon, PaneSwitch, RoomDetails, ThisWork],
+  imports: [Button, Icon, ThisWork, WorkHome, WorkNav],
   templateUrl: './side-pane.html',
   styleUrl: './side-pane.css',
   host: {
-    id: 'browser-room-details',
+    id: 'browser-work',
     role: 'complementary',
-    '[attr.aria-label]': 'heading()',
+    '[attr.aria-label]': 't().work.title',
+    '[class.is-detail]': 'detail()',
     '[hidden]': '!isOpen()',
     '(keydown.escape)': 'onEscape($event)',
   },
 })
 export class SidePane {
-  private readonly paneCopy = inject(PaneCopy);
   private readonly focusReturn = inject(FocusReturn);
   private readonly doc = inject(DOCUMENT);
   private readonly injector = inject(Injector);
-  private readonly destroyRef = inject(DestroyRef);
-  private readonly sidePanel = inject(SidePanelStore, { optional: true });
+  protected readonly sidePanel = inject(SidePanelStore);
 
-  protected readonly t = this.paneCopy.text;
+  protected readonly t = inject(PaneCopy).text;
 
-  readonly openOverride = input<boolean | undefined>(undefined);
-  readonly paneTabOverride = input<SidePaneTab | undefined>(undefined);
-  readonly selectedWorkOverride = input<SelectedWorkRef | undefined>(undefined);
-  readonly detailsTabOverride = input<DetailsTab | undefined>(undefined);
-  readonly coveringOverride = input<boolean | undefined>(undefined);
-  readonly needsYouOverride = input<number | undefined>(undefined);
-  readonly roomIdInput = input<string | undefined>(undefined);
+  readonly roomId = input.required<string>();
   readonly avatarUrls = input<Readonly<Record<string, string>>>({});
-  readonly replyAuthorsByMember = input<Readonly<Record<string, readonly ReplyAuthorLink[]>>>({});
-  readonly sharedMessagesOverride = input<readonly SharedMessageSource[] | null>(null);
 
-  readonly dismiss = output();
-  readonly paneTabChanged = output<SidePaneTab>();
-  readonly connectAgent = output();
-  readonly replaceAgent = output<BrowserMember>();
-  readonly connectPhone = output();
-  readonly desktopPairingActiveChange = output<boolean>();
-  readonly workSelected = output<WorkRef | undefined>();
-  readonly openBoard = output<string | undefined>();
-  readonly openTask = output<string>();
   readonly showMessage = output<string>();
-  readonly openSessions = output<string>();
-  readonly openAudit = output();
-  readonly notice = output<string>();
+  readonly openThread = output<string>();
+  readonly openRoles = output();
 
   private readonly headingEl = viewChild<ElementRef<HTMLHeadingElement>>('headingEl');
 
-  protected readonly isOpen = computed(() => {
-    const explicit = this.openOverride();
-    if (explicit !== undefined) return explicit;
-    const kind = this.sidePanel?.kind() ?? 'none';
-    return kind === 'work' || kind === 'details';
-  });
-
-  protected readonly activePaneTab = computed<SidePaneTab>(() => {
-    const explicit = this.paneTabOverride();
-    if (explicit !== undefined) return explicit;
-    return this.sidePanel?.kind() === 'details' ? 'room' : 'work';
-  });
-
-  protected readonly heading = computed(() =>
-    this.activePaneTab() === 'work'
-      ? this.t().sidePane.thisWorkTab
-      : this.t().sidePane.roomDetailsTab
-  );
-
-  protected readonly closeLabel = computed(() =>
-    this.activePaneTab() === 'work'
-      ? this.t().sidePane.closeThisWork
-      : this.t().sidePane.closeRoomDetails
-  );
+  protected readonly detail = computed(() => this.sidePanel.kind() === 'work');
+  protected readonly isOpen = computed(() => this.detail() || this.sidePanel.kind() === 'home');
 
   private restoreFocus: (() => void) | null = null;
-  private capturedOpenerId: string | undefined;
   private wasOpen = false;
 
   constructor() {
     effect(() => {
       const open = this.isOpen();
-      const tab = this.activePaneTab();
-      const hasSelectedWork = !!(
-        this.selectedWorkOverride() ?? this.sidePanel?.panel().selectedWork
-      );
-      if (open && !this.wasOpen) {
-        this.wasOpen = true;
-        this.capturedOpenerId = this.sidePanel?.panel().opener;
-        const activeBeforeOpen = this.doc.activeElement;
-        const hadMeaningfulActive =
-          activeBeforeOpen instanceof HTMLElement && activeBeforeOpen !== this.doc.body;
-        const captureFn = this.focusReturn.capture();
-        this.restoreFocus = () => {
-          if (hadMeaningfulActive) {
-            captureFn();
-            return;
-          }
-          if (this.capturedOpenerId) {
-            this.doc.getElementById(this.capturedOpenerId)?.focus({ preventScroll: true });
-          }
-        };
-
-        if (!(tab === 'work' && hasSelectedWork)) {
-          afterNextRender(
-            () => {
-              if (this.isOpen()) {
-                this.headingEl()?.nativeElement.focus({ preventScroll: true });
-              }
-            },
-            { injector: this.injector }
-          );
+      const detail = this.detail();
+      untracked(() => {
+        if (open && !this.wasOpen) {
+          this.wasOpen = true;
+          const opener = this.sidePanel.panel().opener;
+          const active = this.doc.activeElement;
+          const back = this.focusReturn.capture();
+          // It opened with the room: nothing the person pressed opened it, and the header takes the focus when it closes.
+          if (this.sidePanel.panel().restored) return;
+          this.restoreFocus = () => {
+            if (active instanceof HTMLElement && active !== this.doc.body) back();
+            else if (opener) this.doc.getElementById(opener)?.focus({ preventScroll: true });
+          };
+          // One task or decision takes the focus itself; a panel that opened with the room takes none.
+          if (!detail) this.focusHeading();
+        } else if (!open && this.wasOpen) {
+          // Another section took its place in the panel, and takes the focus.
+          if (this.sidePanel.isOpen()) this.restoreFocus = null;
+          this.returnFocus();
+        } else if (open && !detail) {
+          // Back from a task or decision to the first page: what had the focus is gone.
+          this.focusHeading();
         }
-      } else if (!open && this.wasOpen) {
-        this.wasOpen = false;
-        this.restoreOpenerFocus();
-      }
+      });
     });
 
-    this.destroyRef.onDestroy(() => {
-      if (this.wasOpen) {
-        this.wasOpen = false;
-        this.restoreOpenerFocus();
-      }
+    inject(DestroyRef).onDestroy(() => {
+      if (this.wasOpen) this.returnFocus();
     });
   }
 
-  protected onPaneTabChange(next: SidePaneTab): void {
-    this.paneTabChanged.emit(next);
-    if (this.paneTabOverride() === undefined && this.sidePanel) {
-      if (next === 'work') {
-        this.sidePanel.openWork(
-          this.sidePanel.panel().selectedWork,
-          this.sidePanel.panel().opener
-        );
-      } else {
-        this.sidePanel.openDetails(
-          this.sidePanel.panel().tab ?? 'members',
-          this.sidePanel.panel().opener
-        );
-      }
-    }
+  protected select(ref: WorkRef): void {
+    this.sidePanel.openWork(
+      ref.kind === 'decision' ? { kind: ref.kind, key: ref.key } : { kind: ref.kind, key: ref.id }
+    );
   }
 
   protected dismissPane(): void {
-    this.wasOpen = false;
-    this.restoreOpenerFocus();
-    if (this.openOverride() === undefined) {
-      this.sidePanel?.close();
-    }
-    this.dismiss.emit();
+    this.returnFocus();
+    this.sidePanel.close();
   }
 
   protected onEscape(event: Event): void {
@@ -197,20 +124,19 @@ export class SidePane {
     this.dismissPane();
   }
 
-  protected onRoomTaskOpen(taskId: string): void {
-    this.openTask.emit(taskId);
-    if (this.paneTabOverride() === undefined && this.sidePanel) {
-      this.sidePanel.openWork(
-        { kind: 'task', key: taskId },
-        this.sidePanel.panel().opener
-      );
-    }
+  private focusHeading(): void {
+    afterNextRender(
+      () => {
+        if (this.isOpen()) this.headingEl()?.nativeElement.focus({ preventScroll: true });
+      },
+      { injector: this.injector }
+    );
   }
 
-  private restoreOpenerFocus(): void {
+  private returnFocus(): void {
+    this.wasOpen = false;
     const restore = this.restoreFocus;
     this.restoreFocus = null;
-    this.capturedOpenerId = undefined;
     restore?.();
   }
 }

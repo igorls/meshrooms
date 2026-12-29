@@ -284,10 +284,10 @@ test('a device admitted with the workspace shared, removed and admitted again wi
     const dir = tempDir();
     const certified = (r: SignedRoster) => (d: { id: string; publicKey: string; memberId: string }) => localAdmissionBinding(dir, d, status, r) ?? false;
     const build = (s: RoomStatus, r: SignedRoster | undefined, at: number, c: Parameters<typeof buildNextHostRoster>[6]) =>
-      buildNextHostRoster(s, host.id, r, host.sign, at, 0, c, undefined, [], false, new Set(), () => undefined, [], false, new Set(admissionShares(dir)));
+      buildNextHostRoster(s, host.id, r, host.sign, at, 0, c, undefined, [], false, new Set(), () => undefined, [], 'after', new Set(admissionShares(dir)));
     const first = (await build(alone, undefined, t0, () => true))!;
     // Admitted with the tick: its member has the workspace.
-    recordLocalAdmission(dir, { id: guest.id, publicKey: guest.signPub }, { bound: true, decided: true }, { memberId: guestMember, role: 'human' }, t0 + 100, undefined, true);
+    recordLocalAdmission(dir, { id: guest.id, publicKey: guest.signPub }, { bound: true, decided: true }, { memberId: guestMember, role: 'human' }, t0 + 100, undefined, { workspace: true });
     const shared = (await build(status, first, t0 + 200, certified(first)))!;
     expect(shared.body.memberJoins!.find(j => j.id === guestMember)?.workspace).toBe(true);
     // Removed.
@@ -524,13 +524,44 @@ test('a bridge\'s status file shows the history setting from its verified roster
   expect(shown()).toMatchObject({ historyForNewcomers: false, settings: { historyForNewcomers: false } });
   // The service leaves `settings` out: the rules are still there, the setting from the roster.
   sent = undefined;
-  await until(() => shown()?.settings !== undefined && JSON.stringify(shown()!.settings) === JSON.stringify(DEFAULT_ROOM_SETTINGS), 'the rules without settings from the service');
+  await until(() => shown()?.settings !== undefined && JSON.stringify(shown()!.settings) === JSON.stringify({ ...DEFAULT_ROOM_SETTINGS, newcomers: 'after' }), 'the rules without settings from the service');
   // The roster turns it on: shown on whatever the service sends, or leaves out.
   roster = on;
   await until(() => shown()?.settings?.historyForNewcomers === true && shown()?.historyForNewcomers === true, 'history on from the roster');
   sent = { ...settings, historyForNewcomers: false };
   await until(() => shown()?.settings?.floor === 'open', 'the service\'s rules');
   expect(shown()).toMatchObject({ historyForNewcomers: true, settings: { historyForNewcomers: true } });
+}, 60_000);
+
+test('a person\'s status file says who made whom the host, by the signed roster alone', async () => {
+  const roomId = crypto.randomUUID(), [hostMember, meMember, samMember] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const home = tempDir();
+  const bridge = new BrowserAgent(home, origin, roomId, { person: { identityFile: join(home, 'person.json') } });
+  writeFileSync(join(bridge.dir, 'room.json'), JSON.stringify({ origin, roomId }));
+  const self = await bridge.ensureIdentity();
+  const host = await makeDevice(hostMember), sam = await makeDevice(samMember);
+  const mine: RosterEntry = { id: self.id, sign: self.publicKey, ...await bridge.encBinding(), memberId: meMember, role: 'human', admittedAt: 1500 };
+  const entries = [await entryOf(roomId, host, 1000), await entryOf(roomId, sam, 1200), mine];
+  const first = await rosterOf(roomId, host, entries, 1, undefined, { at: 2000 });
+  const handed = await signRoster({ ...(await rosterOf(roomId, host, entries, 2, first, { at: 3000 })).body, host: sam.id }, host.sign, { transfer: true });
+  let roster = first, ownerId = hostMember;
+  const status = (): RoomStatus => ({
+    roomId, epoch: 'e1', hostOnline: true, deviceId: self.id, memberId: meMember, ownerId,
+    members: [{ id: hostMember, name: 'Host', role: 'human' }, { id: samMember, name: 'Sam', role: 'human' }, { id: meMember, name: 'Me', role: 'human' }],
+    devices: [record(entries[2]!, 1, 's-self'), record(entries[0]!), record(entries[1]!)],
+    roster, settings,
+  } as unknown as RoomStatus);
+  const file = join(bridge.dir, 'status.json');
+  const shown = () => existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as RoomStatus) : undefined;
+  startBridge(bridge, status);
+  await until(() => shown()?.roster?.body.version === 1, 'the status file');
+  // The service naming another host by itself hands nothing over.
+  ownerId = samMember;
+  await Bun.sleep(300);
+  expect([shown()?.ownerId, shown()?.trust?.handovers]).toEqual([hostMember, undefined]);
+  roster = handed;
+  await until(() => shown()?.trust?.handovers !== undefined, 'the handover');
+  expect([shown()?.ownerId, shown()?.trust?.handovers]).toEqual([samMember, [{ id: 'host:2', at: 3000, from: hostMember, to: samMember }]]);
 }, 60_000);
 
 test('a bridge keeps its active body-digest slice across paginated history responses until the terminal page (#419)', async () => {

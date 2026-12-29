@@ -12,11 +12,11 @@ import { DevicesPageObject } from '../pages/devices.page';
 import { InviteDialogPageObject } from '../pages/invite.page';
 import { LobbyPage } from '../pages/lobby.page';
 import { MeshDialogPageObject } from '../pages/mesh.page';
-import { RoomDetailsPage } from '../pages/room-details.page';
+import { FilesPage } from '../pages/files.page';
+import { ROOM_SETTINGS_TABS, RoomSettingsPageObject } from '../pages/room-settings.page';
 import { RoomPageObject } from '../pages/room.page';
 import { RoomsHomePage } from '../pages/rooms-home.page';
 import { ShellPage } from '../pages/shell.page';
-import { ThisWorkPage } from '../pages/this-work.page';
 import { TranscriptPage } from '../pages/transcript.page';
 
 interface ComputedStyleEntry {
@@ -184,7 +184,7 @@ async function createSeededRoom(
   const transcript = new TranscriptPage(page);
   const invite = new InviteDialogPageObject(page);
   const board = new BoardPage(page);
-  const details = new RoomDetailsPage(page);
+  const files = new FilesPage(page);
   const agents = new AgentFactory();
 
   await home.goto(origin);
@@ -211,15 +211,14 @@ async function createSeededRoom(
   if (await admit.isVisible().catch(() => false)) {
     await admit.click();
   }
-  await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
 
-  // Seed sample repo, decision, and task so Shared, Decisions, Work, and TaskBoard look realistic.
-  await room.detailsToggle().click();
-  await details.tabList().getByRole('tab').nth(1).click();
-  await details.repoInput().fill('wormdb/meshrooms');
-  await details.pinRepoButton().click();
-  await expect(details.root()).toContainText('wormdb/meshrooms');
-  await room.sidePanel().locator('button.mr-btn--close').click();
+  // Seed sample repo, decision, and task so Files, Decisions, Work, and TaskBoard look realistic.
+  await room.openFiles();
+  await files.repoInput().fill('wormdb/meshrooms');
+  await files.pinRepoButton().click();
+  await expect(files.root()).toContainText('wormdb/meshrooms');
+  await room.closePanel();
 
   // The decision tool is the one that opens a form; its place among the tools has changed before.
   await page.locator('mr-composer .mr-composer__tool-btn[aria-expanded]').click();
@@ -229,7 +228,7 @@ async function createSeededRoom(
   await page.locator('mr-decision-form input[type="text"]').nth(2).fill('Wait');
   await page.locator('mr-decision-form button[type="submit"]').click();
 
-  await room.tasksToggle().click();
+  await room.openTasks();
   await expect(board.root()).toBeVisible();
   await board.newTaskInput().fill('Verify dark mode and pseudo-locale goldens');
   await board.addTaskButton().click();
@@ -306,41 +305,33 @@ async function captureSurfaceGroup(
     await expectVisualMatch(page, `${prefix}-rail-collapsed-1440x900`);
     await shell.railToggle().click();
 
-    // Details 4 tabs + mobile
-    const details = new RoomDetailsPage(page);
-    await ctx.room.detailsToggle().click();
-    await expect(details.root()).toBeVisible();
-    await expectVisualMatch(page, `${prefix}-details-members-1440x900`);
-
-    await details.tabList().getByRole('tab').nth(1).click();
-    await expectVisualMatch(page, `${prefix}-details-shared-1440x900`);
-
-    await details.tabList().getByRole('tab').nth(2).click();
-    await expectVisualMatch(page, `${prefix}-details-rules-1440x900`);
-
-    await details.tabList().getByRole('tab').nth(3).click();
-    await expectVisualMatch(page, `${prefix}-details-you-1440x900`);
-
+    // Room settings, page by page, and its phone sheet
+    const settings = new RoomSettingsPageObject(page);
+    await ctx.room.openSettings();
+    for (const tab of ROOM_SETTINGS_TABS) {
+      await settings.show(tab);
+      await expectVisualMatch(page, `${prefix}-settings-${tab}-1440x900`);
+    }
     await page.setViewportSize({ width: 390, height: 844 });
-    await expectVisualMatch(page, `${prefix}-details-mobile-390x844`, 'none');
+    await expectVisualMatch(page, `${prefix}-settings-mobile-390x844`, 'none');
     await page.setViewportSize({ width: 1440, height: 900 });
+    await settings.close();
 
-    // Work pane (via PaneSwitch tab 0 inside SidePane)
-    const work = new ThisWorkPage(page);
-    await page.locator('mr-pane-switch [role="tab"]').nth(0).click();
-    await expect(work.root()).toBeVisible();
+    // The Work panel's first page
+    await ctx.room.openWork();
+    await expect(ctx.room.sidePanel()).toBeVisible();
     await expectVisualMatch(page, `${prefix}-work-pane-1440x900`);
 
     // Task board
     const board = new BoardPage(page);
-    await ctx.room.tasksToggle().click();
+    await ctx.room.openTasks();
     await expect(board.root()).toBeVisible();
     await expectVisualMatch(page, `${prefix}-task-board-1440x900`);
     await board.root().locator('button.mr-btn--close').click();
 
     // Decisions panel
     const decisions = new DecisionsPage(page);
-    await ctx.room.decisionsToggle().click();
+    await ctx.room.openDecisions();
     await expect(decisions.panel()).toBeVisible();
     await expectVisualMatch(page, `${prefix}-decisions-1440x900`);
     await decisions.panel().locator('button.mr-btn--close').click();
@@ -471,7 +462,7 @@ test.describe('M6 Visual Matrix Light & Dark + Computed Style Parity', () => {
           rail: pick('mr-rooms-shell aside'),
           'rail-toggle': pick('mr-rooms-shell aside button.mr-shell__rail-toggle'),
           'rail-nav-link': pick('mr-rooms-shell aside a[href="/devices"], mr-rooms-shell aside nav a'),
-          'room-title': pick('mr-room-header mr-room-title h1'),
+          'room-title': pick('mr-room-header h1'),
           'header-invite-btn': pick('mr-room-header button.mr-btn--primary'),
           'message-text': pick('article[mrMessageRow] .mr-message__text'),
           'composer-textarea': pick('mr-composer-core textarea.mr-composer-core__input'),
@@ -529,7 +520,7 @@ test.describe('M6 Visual Matrix Light & Dark + Computed Style Parity', () => {
             };
           };
           return {
-            'room-title': pick('mr-room-header mr-room-title h1'),
+            'room-title': pick('mr-room-header h1'),
             'header-invite-btn': pick('mr-room-header button.mr-btn--primary'),
             'message-text': pick('article[mrMessageRow] .mr-message__text'),
             'composer-textarea': pick('mr-composer-core textarea.mr-composer-core__input'),

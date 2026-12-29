@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { Task } from '../collab';
 import type { TaskEvent } from './board';
 import type { Decision } from './decisions';
-import { RECENT_DONE_MS, ago, decisionOfTask, resolveWork, taskFromDecision, taskHistory, workCount, workList, workRefToThreadId } from './work-pane';
+import { ago, decisionOfTask, resolveWork, taskFromDecision, taskHistory, workRefToThreadId } from './work-pane';
 
 const NOW = Date.parse('2026-11-27T15:00:00Z');
 let serial = 0;
@@ -17,24 +17,6 @@ const decision = (extra: Partial<Decision> = {}): Decision => ({
   tally: { result: 'no-votes', optionIds: [], tally: {}, voters: 0, people: 2 }, settled: false, verified: true, uncounted: 0, ...extra,
 });
 const decided = (extra: Partial<Decision> = {}) => decision({ state: 'closed', tally: { result: 'decided', optionIds: ['a'], tally: { a: 2 }, voters: 2, people: 2 }, ...extra });
-
-describe('the work list', () => {
-  test('in progress, open decisions, to do, then recently finished; newest first within each', () => {
-    const older = task({ status: 'doing', updatedAt: new Date(NOW - 3_600_000).toISOString() }), newer = task({ status: 'doing' });
-    const queued = task(), done = task({ status: 'done' }), stale = task({ status: 'done', updatedAt: new Date(NOW - RECENT_DONE_MS - 1).toISOString() });
-    const list = workList([older, queued, done, stale, newer], [], NOW);
-    expect(list.doing).toEqual([newer, older]);
-    expect(list.todo).toEqual([queued]);
-    expect(list.done).toEqual([done]);
-    expect(workCount(list)).toBe(4);
-  });
-
-  test('open decisions closing soonest first, then the newest without a deadline; closed ones are left out', () => {
-    const later = decision({ closesAt: NOW + 3_600_000 }), sooner = decision({ closesAt: NOW + 60_000 });
-    const oldNoClose = decision({ createdAt: NOW - 9000 }), newNoClose = decision({ createdAt: NOW - 10 });
-    expect(workList([], [oldNoClose, later, decided(), newNoClose, sooner], NOW).decisions).toEqual([sooner, later, newNoClose, oldNoClose]);
-  });
-});
 
 describe('the selected work', () => {
   test('resolves to what the room holds now, and to nothing once it is gone', () => {

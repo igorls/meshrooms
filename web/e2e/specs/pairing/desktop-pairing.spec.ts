@@ -3,7 +3,7 @@ import { attachGuards } from '../../fixtures/guards';
 import { expectNoHorizontalOverflow } from '../../fixtures/layout';
 import { expect, test } from '../../fixtures/test';
 import { PhonePairingPageObject } from '../../pages/phone.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 
@@ -19,18 +19,17 @@ test.describe('Desktop app pairing & browser-pairing hooks @F5 @F32 @mobile', ()
     });
     const home = new RoomsHomePage(page);
     const room = new RoomPageObject(page);
-    const details = new RoomDetailsPage(page);
+    const settings = new RoomSettingsPageObject(page);
     const pairing = new PhonePairingPageObject(page);
 
     try {
       await home.goto(coordinator.origin);
       await home.createRoom('Alice', 'Desktop Pairing Suite');
 
-      await room.openDetails();
-      await details.tab('You').click();
-      await details.root().locator('summary', { hasText: /Use the desktop app|Usar o aplicativo/i }).click();
-      // The disclosure leads to the one Desktop app dialog, which explains, installs and pairs.
-      await details.root().getByRole('button', { name: /^(?:Desktop app|Aplicativo)$/i }).click();
+      await room.openSettings('you');
+      // It leads to the one Desktop app dialog, which explains, installs and pairs, and takes the place of the settings.
+      await settings.root().locator('[data-use-desktop-app]').click();
+      await expect(settings.root()).toHaveCount(0);
       const startBtn = pairing.desktopPairingRoot().getByRole('button', { name: /Use the desktop app|Usar aplicativo/i });
       await startBtn.click();
 

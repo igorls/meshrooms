@@ -1,266 +1,445 @@
+/* The picture on the whole window, in the dark. The dark itself belongs to the dialog (styles/shared.css), as it is what
+   fades while the picture flies out of its thumbnail and back. The stage lies under everything; the bars sit over it, in
+   the same dark, so they only show as bars once a zoomed picture runs beneath them. */
 :host {
-  display: flex;
-  flex-direction: column;
-  min-block-size: 0;
-  flex: 1 1 auto;
-}
-
-.mr-image-viewer__title-wrap {
-  min-inline-size: 0;
-  flex: 1 1 auto;
-}
-
-.mr-image-viewer__meta {
-  font-size: var(--text-meta);
-  margin-block-start: var(--space-1);
-}
-
-.mr-image-viewer__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-shrink: 0;
-}
-
-.mr-image-viewer__body {
-  display: flex;
-  flex-direction: column;
+  --ink: var(--color-rail-text);
+  --ink-soft: var(--color-rail-secondary);
+  --lift: color-mix(in srgb, var(--ink) 12%, transparent);
+  --shade: color-mix(in srgb, var(--color-viewer) 94%, transparent);
+  position: relative;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / auto minmax(0, 1fr) auto;
   flex: 1 1 auto;
   min-block-size: 0;
+  color: var(--ink);
+  outline: none;
+  user-select: none;
 }
 
 .mr-image-viewer__stage {
-  display: flex;
-  flex: 1 1 auto;
-  min-block-size: 240px;
-  max-block-size: 72dvh;
-  inline-size: 100%;
-  overflow: auto;
-  overscroll-behavior: contain;
-  border-radius: var(--radius-control);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  padding: var(--space-3);
+  position: absolute;
+  inset: 0;
+  /* The picture is placed from the left whichever way the page reads. */
+  direction: ltr;
+  /* Read by the component: the least room left around the whole picture. The sides leave place for the arrows. */
+  padding-block: var(--space-8);
+  padding-inline: 72px;
+  overflow: hidden;
+  cursor: zoom-out;
+  touch-action: none;
 }
 
+.mr-image-viewer__track,
+.mr-image-viewer__slide,
+.mr-image-viewer__arrival {
+  position: absolute;
+  inset: 0;
+}
+
+.mr-image-viewer__track.is-sliding {
+  transition: transform var(--dur-emphasis) var(--ease-out);
+}
+
+/* Drawn at its own size and scaled from its corner, so what shows is always one step from the picture's own pixels.
+   The quiet checks only show through a picture that is see-through, where a dark logo would be lost on the dark. */
 .mr-image-viewer__img {
-  flex: none;
-  margin: auto;
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-  display: block;
-}
-
-/* The whole image: no taller than the stage can grow, less its padding and border. A percentage would not do, as the
-   stage takes its height from the image. */
-.mr-image-viewer__img--fit {
-  max-inline-size: 100%;
-  max-block-size: calc(72dvh - 2 * var(--space-3) - 2px);
-}
-
-.mr-image-viewer__img--width {
-  max-inline-size: 100%;
-  block-size: auto;
-}
-
-.mr-image-viewer__img--actual {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
   max-inline-size: none;
   max-block-size: none;
-}
-
-.mr-image-viewer__img--zoom-in {
+  background: repeating-conic-gradient(
+      color-mix(in srgb, white 90%, var(--color-viewer)) 0 25%,
+      white 0 50%
+    )
+    0 0 / calc(20px / var(--viewer-scale, 1)) calc(20px / var(--viewer-scale, 1));
+  transform-origin: 0 0;
   cursor: zoom-in;
+  visibility: hidden;
 }
 
-.mr-image-viewer__img--zoom-out {
-  cursor: zoom-out;
+.mr-image-viewer__img.is-shown {
+  visibility: visible;
 }
 
-/* Stepping through a message's images: round buttons on the stage, a counter under it. */
-.mr-image-viewer__frame {
-  position: relative;
+.is-zoomed .mr-image-viewer__img {
+  cursor: grab;
+}
+
+.is-zoomed:active .mr-image-viewer__img {
+  cursor: grabbing;
+}
+
+:host(.is-gliding) .mr-image-viewer__img.is-current {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+/* Out of its thumbnail and back to it: from the thumbnail's own crop to the whole picture. */
+.mr-image-viewer__img.is-growing {
+  animation: mr-viewer-grow var(--dur-viewer-in) var(--ease-arrive);
+}
+
+.mr-image-viewer__img.is-shrinking {
+  animation: mr-viewer-shrink var(--dur-viewer-out) var(--ease-in-out-soft) forwards;
+}
+
+@keyframes mr-viewer-grow {
+  from {
+    clip-path: var(--flight-clip);
+    transform: var(--flight-transform);
+  }
+
+  to {
+    clip-path: inset(0 0 0 0 round 0);
+  }
+}
+
+@keyframes mr-viewer-shrink {
+  from {
+    clip-path: inset(0 0 0 0 round 0);
+  }
+
+  to {
+    clip-path: var(--flight-clip);
+    transform: var(--flight-transform);
+  }
+}
+
+/* Stepped to with a press or a key, a picture comes a short way from the side it was on. */
+.mr-image-viewer__arrival[data-from] {
+  animation: mr-viewer-arrive var(--dur-base) var(--ease-out);
+}
+
+[data-from='previous'] {
+  --from: calc(-1 * var(--tab-shift)), 0;
+}
+
+[data-from='next'] {
+  --from: var(--tab-shift), 0;
+}
+
+[data-from='earlier'] {
+  --from: 0, calc(-1 * var(--tab-shift));
+}
+
+[data-from='later'] {
+  --from: 0, var(--tab-shift);
+}
+
+@keyframes mr-viewer-arrive {
+  from {
+    opacity: 0.3;
+    transform: translate(var(--from));
+  }
+}
+
+.mr-image-viewer__broken {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-block-size: 0;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-5);
+  padding-inline: var(--space-8);
+  color: var(--ink-soft);
+  font-size: var(--text-ui);
+  text-align: center;
+  cursor: default;
 }
 
-.mr-image-viewer__img {
-  animation-name: mr-image-viewer-in;
-  animation-duration: var(--dur-base);
-  animation-timing-function: var(--ease-out);
+/* Bars */
+.mr-image-viewer__bar {
+  /* Over the foot, where a phone lays this bar's actions. */
+  z-index: 2;
+  grid-area: 1 / 1 / auto / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding-block: calc(var(--space-4) + env(safe-area-inset-top, 0px)) var(--space-4);
+  padding-inline: max(var(--space-7), env(safe-area-inset-left, 0px)) max(var(--space-4), env(safe-area-inset-right, 0px));
+}
+
+.mr-image-viewer__bar,
+.mr-image-viewer__foot {
+  background: var(--shade);
+}
+
+.mr-image-viewer__about {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  user-select: text;
+}
+
+.mr-image-viewer__title {
+  font-size: var(--text-ui);
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.mr-image-viewer__meta {
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  line-height: 1.4;
+}
+
+.mr-image-viewer__zoom,
+.mr-image-viewer__actions,
+.mr-image-viewer__messages {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.mr-image-viewer__actions {
+  gap: var(--space-1);
+}
+
+.mr-image-viewer__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-inline-size: 40px;
+  block-size: 40px;
+  padding-block: 0;
+  padding-inline: var(--space-4);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-label);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-feedback) var(--ease-out),
+    opacity var(--dur-feedback) var(--ease-out);
+}
+
+.mr-image-viewer__btn:hover {
+  background: var(--lift);
+}
+
+.mr-image-viewer__btn:active {
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+
+.mr-image-viewer__btn[aria-disabled='true'] {
+  background: transparent;
+  opacity: 0.35;
+  cursor: default;
+}
+
+:is(.mr-image-viewer__btn, .mr-image-viewer__thumb):focus-visible {
+  outline: var(--focus-ring-width) solid var(--ink);
+  outline-offset: 1px;
+}
+
+.mr-image-viewer__percent {
+  min-inline-size: 56px;
+  padding-inline: var(--space-2);
+}
+
+.mr-image-viewer__toggle {
+  display: none;
 }
 
 .mr-image-viewer__step {
-  position: absolute;
-  inset-block-start: 50%;
-  display: grid;
-  place-items: center;
-  inline-size: 44px;
-  block-size: 44px;
-  margin-block-start: -22px;
+  z-index: 1;
+  grid-row: 2;
+  align-self: center;
+  inline-size: 48px;
+  block-size: 48px;
+  margin-inline: var(--space-5);
   padding: 0;
-  border: 1px solid color-mix(in srgb, white 18%, transparent);
   border-radius: var(--radius-round);
-  color: var(--color-text-on-accent);
-  background: color-mix(in srgb, black 52%, transparent);
-  box-shadow: var(--shadow-float);
-  cursor: pointer;
-  transition:
-    background-color var(--dur-quick) var(--ease-out),
-    transform var(--dur-quick) var(--ease-out);
-}
-
-.mr-image-viewer__step:hover {
-  background: color-mix(in srgb, black 70%, transparent);
-}
-
-.mr-image-viewer__step:active {
-  transform: scale(0.94);
-}
-
-.mr-image-viewer__step:focus-visible {
-  outline: var(--focus-ring-width) solid var(--color-focus);
-  outline-offset: var(--focus-ring-offset);
+  background: var(--shade);
 }
 
 .mr-image-viewer__step--prev {
-  inset-inline-start: var(--space-5);
+  grid-column: 1;
 }
 
 .mr-image-viewer__step--next {
-  inset-inline-end: var(--space-5);
+  grid-column: 3;
 }
 
-/* Chevrons point the way the step goes, in either writing direction. */
-:host-context([dir='rtl']) .mr-image-viewer__step-icon {
-  transform: scaleX(-1);
+.mr-image-viewer__step:hover:not([aria-disabled='true']) {
+  background: color-mix(in srgb, var(--ink) 18%, var(--color-viewer));
+}
+
+.mr-image-viewer__foot {
+  z-index: 1;
+  grid-area: 3 / 1 / auto / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  padding-inline: var(--space-4);
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+  /* Beside its buttons, a press is on the dark around the picture. */
+  pointer-events: none;
+}
+
+.mr-image-viewer__foot > * {
+  pointer-events: auto;
+}
+
+.mr-image-viewer__set {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2) var(--space-5);
+  padding-block: var(--space-4);
+}
+
+.mr-image-viewer__strip {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.mr-image-viewer__thumb {
+  flex: 0 1 44px;
+  min-inline-size: 0;
+  block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--lift);
+  color: var(--ink);
+  overflow: hidden;
+  opacity: 0.5;
+  cursor: pointer;
+  transition: opacity var(--dur-feedback) var(--ease-out);
+}
+
+.mr-image-viewer__thumb:hover,
+.mr-image-viewer__thumb:focus-visible,
+.mr-image-viewer__thumb[aria-current] {
+  opacity: 1;
+}
+
+.mr-image-viewer__thumb[aria-current] {
+  box-shadow:
+    0 0 0 2px var(--color-viewer),
+    0 0 0 4px var(--ink);
+}
+
+.mr-image-viewer__thumb img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  object-position: top center;
+  /* A transparent picture is as often drawn in dark ink as in light. */
+  background: white;
 }
 
 .mr-image-viewer__count {
-  align-self: center;
-  margin-block-start: var(--space-3);
+  color: var(--ink-soft);
   font-size: var(--text-meta);
-  color: var(--color-text-muted);
 }
 
-@keyframes mr-image-viewer-in {
+.mr-image-viewer__messages {
+  grid-column: 3;
+  justify-self: end;
+  padding-block: var(--space-3);
+}
+
+/* The controls come in just behind the picture, go before it, and step aside for a tap. */
+:is(.mr-image-viewer__bar, .mr-image-viewer__foot, .mr-image-viewer__step) {
+  animation: mr-viewer-fade var(--dur-viewer-in) var(--ease-out);
+  transition: opacity var(--dur-quick) var(--ease-out);
+}
+
+@keyframes mr-viewer-fade {
   from {
     opacity: 0;
   }
 }
 
-/* On a phone the name keeps its row: the actions turn to icons (their labels stay as their names). */
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .mr-image-viewer__action-label {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  .mr-image-viewer__zoom-btn,
-  .mr-image-viewer__show-message,
-  .mr-image-viewer__download {
-    min-inline-size: var(--target-min, 44px);
-    justify-content: center;
-  }
-
-  .mr-image-viewer__meta {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .mr-image-viewer__step--prev {
-    inset-inline-start: var(--space-3);
-  }
-
-  .mr-image-viewer__step--next {
-    inset-inline-end: var(--space-3);
-  }
+:host(:is(.is-bare, .is-closing)) :is(.mr-image-viewer__bar, .mr-image-viewer__foot, .mr-image-viewer__step) {
+  opacity: 0;
+  pointer-events: none;
 }
 
-/* The phone's viewer fills the screen in the dark, like a photo app: the picture edge to edge on black, its name and
-   actions on a quiet bar under the status bar, the counter over the foot of the picture. */
+:host(.is-bare) :is(.mr-image-viewer__actions, .mr-image-viewer__foot > *, .mr-image-viewer__btn) {
+  pointer-events: none;
+}
+
+/* A picture with no thumbnail in view to go back to only fades. */
+:host(.is-closing) .mr-image-viewer__stage:not(:has(.is-shrinking)) {
+  opacity: 0;
+  transition: opacity var(--dur-dialog-out) var(--ease-exit);
+}
+
+/* A phone: the picture from edge to edge, no arrows (a swipe or a thumbnail changes picture), one zoom button. */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  :host {
-    background: black;
-    color: var(--color-rail-text);
+  .mr-image-viewer__stage {
+    padding: 0;
   }
 
   .mr-image-viewer__bar {
     padding-block: calc(var(--space-2) + env(safe-area-inset-top, 0px)) var(--space-2);
-    padding-inline: max(var(--space-6), env(safe-area-inset-left, 0px))
-      max(var(--space-3), env(safe-area-inset-right, 0px));
-    border-block-end: 0;
-    background: color-mix(in srgb, black 60%, var(--color-rail));
+    padding-inline: max(var(--space-6), env(safe-area-inset-left, 0px)) max(var(--space-2), env(safe-area-inset-right, 0px));
   }
 
-  .mr-image-viewer__bar .mr-dialog-title {
-    color: var(--color-rail-text);
-    font-size: var(--text-ui);
+  .mr-image-viewer__btn {
+    min-inline-size: 44px;
+    block-size: 44px;
   }
 
-  .mr-image-viewer__meta {
-    margin-block-start: 0;
-    color: var(--color-rail-secondary);
+  .mr-image-viewer__step,
+  .mr-image-viewer__zoom {
+    display: none;
   }
 
-  .mr-image-viewer__bar :is(.mr-btn--secondary, .mr-btn--close) {
-    border-color: transparent;
-    background: transparent;
-    color: var(--color-rail-text);
+  .mr-image-viewer__toggle {
+    display: inline-flex;
   }
 
-  .mr-image-viewer__bar :is(.mr-btn--secondary, .mr-btn--close):active {
-    background: var(--color-rail-active);
+  .mr-image-viewer__set {
+    padding-block: var(--space-3);
   }
 
-  .mr-image-viewer__body {
-    padding: 0;
+  .mr-image-viewer__strip {
+    gap: var(--space-3);
   }
+}
 
-  .mr-image-viewer__stage {
-    min-block-size: 0;
-    max-block-size: none;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: black;
-  }
-
-  .mr-image-viewer__img {
-    border-radius: 0;
-    background: transparent;
-  }
-
-  /* The phone's stage fills the screen under the bar, so the whole image is fitted into that box. */
-  .mr-image-viewer__stage {
-    position: relative;
-  }
-
-  .mr-image-viewer__img--fit {
+/* Held upright, its actions sit along the bottom, under the thumb, each with its name. */
+@media (max-width: 760px) {
+  .mr-image-viewer__actions {
     position: absolute;
-    inset: 0;
-    inline-size: 100%;
-    block-size: 100%;
-    max-block-size: none;
-    object-fit: contain;
-  }
-
-  .mr-image-viewer__count {
-    position: absolute;
-    inset-block-end: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+    inset-block-end: 0;
     inset-inline: 0;
-    inline-size: fit-content;
-    margin-inline: auto;
-    padding-block: var(--space-1);
-    padding-inline: var(--space-4);
-    border-radius: var(--radius-pill);
-    background: color-mix(in srgb, black 60%, transparent);
-    color: var(--color-rail-text);
+    justify-content: space-around;
+    gap: 0;
+    padding-inline: var(--space-3);
+    padding-block-end: env(safe-area-inset-bottom, 0px);
+  }
+
+  .mr-image-viewer__actions .mr-image-viewer__btn {
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-inline-size: 0;
+    block-size: 56px;
+    padding-inline: var(--space-1);
+    font-size: var(--text-micro);
+  }
+
+  .mr-image-viewer__foot {
+    padding-block-end: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (forced-colors: active) {
+  .mr-image-viewer__thumb[aria-current] {
+    outline: 2px solid Highlight;
   }
 }

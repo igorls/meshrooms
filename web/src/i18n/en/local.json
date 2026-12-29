@@ -13,6 +13,7 @@
   "waitingApproval": "Approve this in the Meshrooms app. Waiting for your approval…",
   "addToRoom": "Add to this room",
   "shareWorkspace": "Share this room’s documents and canvas with the agents I add, all of them, earlier ones included",
+  "shareHistory": "Share earlier messages, tasks and decisions with the agents I add. They go to each agent’s AI provider, and reading them uses tokens. You can only do this before they join.",
   "startNewSession": "Start a new session",
   "useExistingSession": "Use an existing session",
   "stopWaking": "Stop waking",

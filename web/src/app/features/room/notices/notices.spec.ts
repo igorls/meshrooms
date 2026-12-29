@@ -11,7 +11,8 @@ import { PrefsStore } from '../../../state/prefs/prefs-store';
 import { RoomStore } from '../../../state/room/room-store';
 import { TimelineStore } from '../../../state/room/timeline-store';
 import { JoinRequests } from './join-requests';
-import { AgentCta, BridgeNotice, ExpiryNotice, PauseBanner } from './notices';
+import { hostSeenPref } from './became-host-notice';
+import { AgentCta, BecameHostNotice, BridgeNotice, ExpiryNotice, PauseBanner } from './notices';
 import { TrustNotice } from './trust-notice';
 
 const EMPTY_WINDOW = { hasOlder: false, hasNewer: false, newerUnread: 0 };
@@ -153,6 +154,54 @@ describe('Room notices', () => {
     expect(fixture.nativeElement.textContent?.trim()).toBe('');
   });
 
+  it('tells the new host they are the host until they close it, once for each handover', async () => {
+    const prefs = TestBed.inject(PrefsStore);
+    const mount = async (inputs: object) => {
+      const fixture = TestBed.createComponent(BecameHostNotice);
+      const all = { roomId: 'r-1', isHost: true, selfId: 'm-1', members: [{ id: 'm-1', name: 'Ada' }, { id: 'm-2', name: 'Bia' }], ...inputs };
+      for (const [name, value] of Object.entries(all)) fixture.componentRef.setInput(name, value);
+      await fixture.whenStable();
+      const el = fixture.nativeElement as HTMLElement;
+      return { fixture, band: () => el.querySelector('.mr-became-host'), live: () => el.querySelector('[role=status]')?.textContent?.trim(), button: (name: string) => Array.from(el.querySelectorAll('button')).find(b => b.textContent?.trim() === name)! };
+    };
+    const first = { id: 'host:3', at: 1, from: 'm-2', to: 'm-1' };
+    try {
+      // The room's first host, someone who is no longer the host, and everyone else see nothing.
+      expect((await mount({})).band()).toBeNull();
+      expect((await mount({ handovers: [first], isHost: false })).band()).toBeNull();
+      expect((await mount({ handovers: [{ ...first, to: 'm-2' }], isHost: true })).band()).toBeNull();
+
+      // It appears while the room is open, and says who did it.
+      const open = await mount({ isHost: false });
+      open.fixture.componentRef.setInput('isHost', true);
+      open.fixture.componentRef.setInput('handovers', [first]);
+      await open.fixture.whenStable();
+      expect(open.band()?.textContent).toContain('You’re now the host of this room');
+      expect(open.band()?.textContent).toContain('Bia made you the host. You can let people in, remove them and change the room’s rules.');
+      expect(open.live()).toContain('You’re now the host of this room. Bia made you the host.');
+
+      // Not closed yet: it is still there the next time the room opens. Closed, it is not.
+      const again = await mount({ handovers: [first] });
+      expect(again.band()).not.toBeNull();
+      again.button('Got it').click();
+      await again.fixture.whenStable();
+      expect([again.band(), again.live()]).toEqual([null, '']);
+      expect((await mount({ handovers: [first] })).band()).toBeNull();
+
+      // Made host again later: said again, also where who did it is not known. The rules button opens them and closes it.
+      const later = await mount({ handovers: [first, { id: 'host:9', at: 2, to: 'm-1' }] });
+      expect(later.band()?.textContent).toContain('You can let people in');
+      expect(later.band()?.textContent).not.toContain('made you the host');
+      let opened = 0;
+      later.fixture.componentInstance.openRules.subscribe(() => { opened += 1; });
+      later.button('See the rules').click();
+      await later.fixture.whenStable();
+      expect([opened, later.band()]).toEqual([1, null]);
+    } finally {
+      prefs.writeLocalPref(hostSeenPref('r-1'), null);
+    }
+  });
+
   it('renders ExpiryNotice only within 7 days of expiry', async () => {
     const fixture = TestBed.createComponent(ExpiryNotice);
     fixture.componentRef.setInput('expiresAt', Date.now() + 2 * 86_400_000);
@@ -175,7 +224,7 @@ describe('Room notices', () => {
     const el = (fixture.nativeElement as HTMLElement).querySelector('[data-trust-notice]');
     expect(el?.getAttribute('role')).toBe('status');
     // The label is the members list's string itself: the notice and the menu can never name the action differently.
-    const label = TestBed.inject(Copy).select('pane')().roomDetails.members.confirmDevice;
+    const label = TestBed.inject(Copy).select('pane')().roomSettings.members.confirmDevice;
     expect(label).toBe('Confirm their device');
     expect(el?.textContent?.trim()).toBe(
       `This device is linked. It can read and send once the room’s host lists it. If this does not change, ask the host to choose “${label}” for you in the members list.`
@@ -511,6 +560,46 @@ describe('Room notices', () => {
     ]);
   });
 
+  it('ticks everything for a person when new members see everything, never for an agent, and sends only what is ticked', async () => {
+    const fixture = TestBed.createComponent(JoinRequests);
+    fixture.componentRef.setInput('isHost', true);
+    fixture.componentRef.setInput('offerShare', true);
+    fixture.componentRef.setInput('offerHistory', true);
+    fixture.componentRef.setInput('newcomers', 'all');
+    fixture.componentRef.setInput('members', [{ id: 'm-1', name: 'Ada', role: 'human' }]);
+    const device = (id: string) => ({ id, label: 'Chrome on Linux', publicKey: `${id}-key` });
+    fixture.componentRef.setInput('requests', [
+      { id: 'req-1', kind: 'person', name: 'Grace', requestedAt: Date.now(), device: device('dev-grace') },
+      { id: 'req-2', kind: 'agent', name: 'Scout', operatorId: 'm-1', requestedAt: Date.now(), device: device('dev-scout') },
+    ]);
+    await fixture.whenStable();
+    const decisions: unknown[] = [];
+    fixture.componentInstance.decide.subscribe(d => decisions.push(d));
+    const rows = () => Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('.mr-room-requests__row'));
+    const ticks = (row: number) => Array.from(rows()[row]!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(ticks(0).map(t => t.checked)).toEqual([true, true]);
+    expect(ticks(1).map(t => t.checked)).toEqual([false, false]);
+    expect(rows()[1]!.textContent).toContain('AI provider');
+    expect(rows()[0]!.textContent).not.toContain('AI provider');
+    const admit = (row: number) => (rows()[row]!.querySelector('.mr-room-requests__admit') as HTMLButtonElement).click();
+    admit(0);
+    admit(1);
+    // The host can still leave the earlier messages out for this person.
+    ticks(0)[0]!.click();
+    await fixture.whenStable();
+    admit(0);
+    expect(decisions).toEqual([
+      { requestId: 'req-1', admit: true, expectKey: 'dev-grace-key', shareWorkspace: true, shareHistory: true },
+      { requestId: 'req-2', admit: true, expectKey: 'dev-scout-key' },
+      { requestId: 'req-1', admit: true, expectKey: 'dev-grace-key', shareWorkspace: true },
+    ]);
+    // Under the other settings nothing comes ticked.
+    fixture.componentRef.setInput('newcomers', 'since');
+    fixture.componentRef.setInput('requests', [{ id: 'req-3', kind: 'person', name: 'Lin', requestedAt: Date.now(), device: device('dev-lin') }]);
+    await fixture.whenStable();
+    expect(ticks(0).map(t => t.checked)).toEqual([false, false]);
+  });
+
   it('with history off, offers the host an unticked share of the documents and canvas on a new member, sent only when ticked', async () => {
     const fixture = TestBed.createComponent(JoinRequests);
     fixture.componentRef.setInput('isHost', true);
@@ -609,6 +698,48 @@ describe('Room notices', () => {
         device: { id: 'dev-unlinked', label: 'Mac (Chrome)', publicKey: 'key-unlinked' },
       },
     ]);
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.mr-room-requests')).toBeNull();
+  });
+
+  it('shows JoinRequests to a non-host Admin while hiding companion requests targeting Host or another Admin', async () => {
+    const fixture = TestBed.createComponent(JoinRequests);
+    fixture.componentRef.setInput('isHost', false);
+    fixture.componentRef.setInput('isAdmin', true);
+    fixture.componentRef.setInput('selfId', 'm-admin-1');
+    fixture.componentRef.setInput('ownerId', 'm-host');
+    fixture.componentRef.setInput('adminIds', ['m-admin-1', 'm-admin-2']);
+    fixture.componentRef.setInput('members', [
+      { id: 'm-host', name: 'Ada', role: 'human' },
+      { id: 'm-admin-1', name: 'Grace', role: 'human' },
+      { id: 'm-admin-2', name: 'Cora', role: 'human' },
+      { id: 'm-reg', name: 'Dan', role: 'human' },
+    ]);
+    const dev = (id: string) => ({ id, label: 'Phone', publicKey: `${id}-key` });
+    fixture.componentRef.setInput('requests', [
+      { id: 'req-person', kind: 'person', name: 'Carol', state: 'pending', expiresAt: Date.now() + 60_000, device: dev('d-carol') },
+      { id: 'req-host-comp', kind: 'companion', name: 'Companion', state: 'pending', expiresAt: Date.now() + 60_000, linkedMemberId: 'm-host', device: dev('d-host-2') },
+      { id: 'req-other-admin-comp', kind: 'companion', name: 'Companion', state: 'pending', expiresAt: Date.now() + 60_000, linkedMemberId: 'm-admin-2', device: dev('d-cora-2') },
+      { id: 'req-own-comp', kind: 'companion', name: 'Companion', state: 'pending', expiresAt: Date.now() + 60_000, linkedMemberId: 'm-admin-1', device: dev('d-grace-2') },
+      { id: 'req-reg-comp', kind: 'companion', name: 'Companion', state: 'pending', expiresAt: Date.now() + 60_000, linkedMemberId: 'm-reg', device: dev('d-dan-2') },
+    ]);
+    await fixture.whenStable();
+
+    const names = () =>
+      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('.mr-room-requests__name')).map(n =>
+        n.textContent?.trim()
+      );
+    // Non-host Admin sees Carol, own companion (Grace), and regular member companion (Dan) — never Host Ada or Admin Cora!
+    expect(names()).toEqual(['Carol', 'Grace', 'Dan']);
+
+    // Host sees all five!
+    fixture.componentRef.setInput('isHost', true);
+    await fixture.whenStable();
+    expect(names()).toEqual(['Carol', 'Ada', 'Cora', 'Grace', 'Dan']);
+
+    // Regular member sees none!
+    fixture.componentRef.setInput('isHost', false);
+    fixture.componentRef.setInput('isAdmin', false);
     await fixture.whenStable();
     expect((fixture.nativeElement as HTMLElement).querySelector('.mr-room-requests')).toBeNull();
   });

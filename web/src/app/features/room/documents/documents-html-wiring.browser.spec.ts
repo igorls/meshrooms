@@ -51,6 +51,8 @@ describe('DocumentsPanel HTML artifact live wiring (real browser)', () => {
     await vfs.write(ROOM, 'dashboards/sales/report.html', artifactV1);
 
     const fakeRoomStore = {
+      repositories: signal<string[]>([]),
+      busy: signal(false),
       trust: signal({ noWorkspace: false }),
       memberId: signal<string | null>(ALICE),
       ownerId: signal<string | null>(ALICE),
@@ -64,7 +66,7 @@ describe('DocumentsPanel HTML artifact live wiring (real browser)', () => {
       providers: [
         {
           provide: DATA_PLANE,
-          useValue: { isLocal: false, label: 'browser', events: () => () => undefined } as unknown as DataPlane,
+          useValue: { isLocal: false, label: 'browser', events: () => () => undefined, setVisibility: () => undefined } as unknown as DataPlane,
         },
         { provide: RoomStore, useValue: fakeRoomStore },
         provideTranslation({

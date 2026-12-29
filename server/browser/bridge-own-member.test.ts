@@ -183,7 +183,7 @@ test("the host's own agent is recorded as operated by the roster's member, so th
   expect(operatorId).toBe(r.ids.hostMember);
   bot = await makeDevice(crypto.randomUUID(), 'agent');
   await r.setBot(bot);
-  recordLocalAgent(r.bridge.dir, { id: bot.id, publicKey: bot.signPub }, { operatorId }, Date.now(), true);
+  recordLocalAgent(r.bridge.dir, { id: bot.id, publicKey: bot.signPub }, { operatorId }, Date.now(), { workspace: true });
   const listing = () => r.run.published.flatMap(p => p.body.devices).filter(d => d.id === bot!.id);
   // The service says Alex operates it: the admission does not hold, and no roster lists it.
   operator = r.ids.alexMember;

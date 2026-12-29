@@ -14,6 +14,7 @@
   "waitingApproval": "Aprove isto no aplicativo Meshrooms. Aguardando sua aprovação…",
   "addToRoom": "Adicionar a esta sala",
   "shareWorkspace": "Compartilhar os documentos e o canvas desta sala com os agentes que eu adicionar, todos, inclusive os anteriores",
+  "shareHistory": "Compartilhar mensagens, tarefas e decisões anteriores com os agentes que eu adicionar. Elas vão para o provedor de IA de cada agente, e a leitura consome tokens. Só dá para fazer isso antes de eles entrarem.",
   "startNewSession": "Iniciar nova sessão",
   "useExistingSession": "Usar sessão existente",
   "stopWaking": "Parar de acordar",

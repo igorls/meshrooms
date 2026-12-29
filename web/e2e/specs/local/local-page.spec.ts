@@ -35,7 +35,7 @@ test.describe('Local page & verified release daemon UI @F34 @mobile', () => {
       await home.createRoom('Alice', 'Local Page Suite');
       await expect(room.title()).toHaveText('Local Page Suite', { timeout: 15_000 });
 
-      await room.openDetails();
+      await room.openMembers();
       await expect(local.root()).toBeVisible({ timeout: 15_000 });
       await expectNoHorizontalOverflow(page);
       await expectAccessible(page);

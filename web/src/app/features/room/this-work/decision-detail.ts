@@ -8,6 +8,7 @@ import {
   inject,
   input,
   output,
+  viewChild,
 } from '@angular/core';
 import { taskFromDecision, type WorkRef } from '@domain/browser/work-pane';
 import { formatDecisionKeyThreadId } from '@domain/browser/work-threads';
@@ -62,6 +63,12 @@ export class DecisionDetail {
   readonly selectWork = output<WorkRef>();
   readonly showInConversation = output<string>();
   readonly undoTopic = output<{ readonly scope: CurationUndoScope; readonly key: string }>();
+
+  private readonly card = viewChild(DecisionCard);
+  private readonly thread = viewChild(WorkThread);
+
+  /** Whether something typed here has not been sent: moving on to other work would lose it. */
+  readonly unsent = computed(() => !!this.card()?.unsent() || !!this.thread()?.unsent());
 
   protected readonly effectiveTopicTag = computed(() => {
     const d = this.decision();

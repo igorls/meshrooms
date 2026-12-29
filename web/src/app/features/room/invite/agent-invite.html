@@ -185,6 +185,12 @@
             {{ a.shareWorkspace }}
           </label>
         }
+        @if (offerHistory() && !replace()) {
+          <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+          <label mrCheckboxRow data-agent-share-history [checked]="shareHistory()" (checkedChange)="shareHistory.set($event)">
+            {{ a.shareHistory }}
+          </label>
+        }
 
         @if (leftoverNotice(); as leftover) {
           <p mrNotice tone="info">

@@ -11,7 +11,7 @@ import {
 import { COMPANION_CODE_FILE, HOST_LINK_FILE, HOST_VOUCHED_FILE, keepHostLink, MAX_PAGE, MAX_PENDING_UPLOAD_BYTES, companionAsk, companionCode, initPerson, messagePage, personAgent, personIdentity, recordPersonRoom, uploadAllowed } from './person';
 import { MAX_PENDING_ATTACHMENTS } from '../src/attachments';
 import type { AttachmentRef } from '../src/browser/files';
-import { HOST_CHANGED_FILE, REANCHOR_FILE, HISTORY_WANTED_FILE, PASS_DEADLINES, PERSON_STATUS_FILE, STATUS_HEARTBEAT_WRITE_MS, VFS_CHANGED_FILE, personStatusOf, personStatusSemanticKey, readAgentLinks, readLocalAdmissions, wantedHistory, LOCAL_ADMISSIONS_FILE, ROOM_LINK_KEY_FILE, RUNNER_TRUST_FILE, runnerTrustOf, dropByHandAdmissions, newRoomLinkKey, pageOwnerId, pageTrust, recordLocalAdmission, requestsByLink, roomLinkKey } from './browser-agent';
+import { HOST_CHANGED_FILE, REANCHOR_FILE, HISTORY_WANTED_FILE, WORKSPACE_SHARE_FILE, PASS_DEADLINES, PERSON_STATUS_FILE, STATUS_HEARTBEAT_WRITE_MS, VFS_CHANGED_FILE, personStatusOf, personStatusSemanticKey, readAgentLinks, readLocalAdmissions, readLocalRemovals, wantedHistory, LOCAL_ADMISSIONS_FILE, ROOM_LINK_KEY_FILE, RUNNER_TRUST_FILE, runnerTrustOf, dropByHandAdmissions, newRoomLinkKey, pageOwnerId, pageTrust, recordLocalAdmission, requestsByLink, roomLinkKey } from './browser-agent';
 import { ACTIVITY_RESEND_MS, PACKET_STALE_MS } from '../src/browser/activity';
 import type { VfsRpc } from './local-vfs';
 import { testDirectory } from './test-directory';
@@ -31,7 +31,9 @@ import { phoneKeys } from '../src/browser/phone-pairing';
 import { deviceId, type JoinRequest, type RoomStatus } from '../src/browser/protocol';
 import { TrustedDevices } from '../src/browser/roster-trust';
 import { hostArrival } from '../src/browser/roster-check';
-import type { RosterEntry, SignedRoster } from '../src/browser/relay-crypto';
+import { exportRawPublicKey, generateEncKeyPair, hashRosterBody, signEncBinding, signRoster, type RosterEntry, type SignedRoster } from '../src/browser/relay-crypto';
+import { signDelegatedEntry, signDeviceCapability, verifyRoster } from '../src/browser/roster-crypto';
+import { nextMemberJoins } from '../src/browser/roster-stamp';
 
 /** The status a runner writes for its page, and what of it the local API decides from (RUNNER_TRUST_FILE). */
 const runnerWrote = (dir: string, status: unknown) => {
@@ -485,8 +487,9 @@ test('history for newcomers is asked for only on the roster\'s host, or on the d
   const { call, as, signIn } = await served({ ...room, agent });
   const token = await signIn();
   const file = join(agent.dir, HISTORY_WANTED_FILE);
-  const ask = (on: boolean) => call(`/api/local/rooms/${roomId}/command`,
-    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action: 'settings', payload: { historyForNewcomers: on } }) });
+  const post = (payload: Record<string, unknown>) => call(`/api/local/rooms/${roomId}/command`,
+    { method: 'POST', headers: as(token, { 'Content-Type': 'application/json' }), body: JSON.stringify({ action: 'settings', payload }) });
+  const ask = (on: boolean) => post({ historyForNewcomers: on });
   const rosters = (...list: { version: number; host: string }[]) => writeFileSync(join(agent.dir, 'roster-history.json'), JSON.stringify(list.map(({ version, host }) =>
     ({ body: { v: 1, room: roomId, version, prev: '', at: 1000 + version, host, devices: [], removed: [] }, signature: 's' }))));
   // A room joined from a link, with no roster yet: not this device's to set; nothing is written, nothing is sent.
@@ -495,7 +498,7 @@ test('history for newcomers is asked for only on the roster\'s host, or on the d
   // Made here: the first roster is this device's, so it may.
   recordPersonRoom({ roomId, origin: service.origin, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
   expect((await ask(true)).status).toBe(200);
-  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ on: true, rosterVersion: 0 });
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ mode: 'since', rosterVersion: 0 });
   // Once a roster names another host, the mark of having made the room counts for nothing.
   rmSync(file);
   rosters({ version: 1, host: 'f'.repeat(64) });
@@ -504,8 +507,12 @@ test('history for newcomers is asked for only on the roster\'s host, or on the d
   // This device hosts the roster: written against the version it holds.
   rosters({ version: 1, host: 'f'.repeat(64) }, { version: 2, host: personIdentity(room.home)!.id });
   expect((await ask(false)).status).toBe(200);
-  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ on: false, rosterVersion: 2 });
-  expect(service.commands.filter(c => c.command.action === 'settings')).toHaveLength(2);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ mode: 'after', rosterVersion: 2 });
+  // Each of the three choices by name; the service is sent the on or off an older one understands beside it.
+  expect((await post({ newcomers: 'all' })).status).toBe(200);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ mode: 'all', rosterVersion: 2 });
+  expect(service.commands.at(-1)!.command.payload).toMatchObject({ newcomers: 'all', historyForNewcomers: true });
+  expect(service.commands.filter(c => c.command.action === 'settings')).toHaveLength(3);
 });
 
 test('the runner carries a wanted setting to its next roster until a roster carries it, and drops it when this device no longer hosts', () => {
@@ -515,14 +522,14 @@ test('the runner carries a wanted setting to its next roster until a roster carr
   const roster = (version: number) => ({ body: { v: 1, room: roomId, version, prev: '', at: 1, host: 'h', devices: [], removed: [] }, signature: 's' }) as never;
   const put = (value: unknown) => writeFileSync(file, JSON.stringify(value));
   put({ on: true, rosterVersion: 3 });
-  expect(wantedHistory(dir.path, roster(3), true)).toBe(true);
+  expect(wantedHistory(dir.path, roster(3), true)).toBe('since');
   expect(existsSync(file)).toBe(true);
   // A runner still behind the version the page saw waits.
   expect(wantedHistory(dir.path, roster(2), true)).toBeUndefined();
   expect(existsSync(file)).toBe(true);
   // A roster signed meanwhile without it: carried to the next pass, re-stamped (review ruling: lost requests are carried).
-  expect(wantedHistory(dir.path, roster(4), true)).toBe(true);
-  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ on: true, rosterVersion: 4 });
+  expect(wantedHistory(dir.path, roster(4), true)).toBe('since');
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ mode: 'since', rosterVersion: 4 });
   // Once a roster carries it, the file goes.
   const carrying = { body: { v: 1, room: roomId, version: 5, prev: '', at: 1, host: 'h', devices: [], removed: [], historyForNewcomers: true }, signature: 's' } as never;
   expect(wantedHistory(dir.path, carrying, true)).toBeUndefined();
@@ -536,7 +543,7 @@ test('the runner carries a wanted setting to its next roster until a roster carr
   expect(existsSync(file)).toBe(false);
   // The first roster of a room made here: version 0.
   put({ on: false, rosterVersion: 0 });
-  expect(wantedHistory(dir.path, undefined, true)).toBe(false);
+  expect(wantedHistory(dir.path, undefined, true)).toBe('after');
 });
 
 test('the page pairs the person\'s phone through the person device, and gets back only what pairing shows', async () => {
@@ -1329,7 +1336,7 @@ test("while the newest roster this device holds is from before capabilities, the
   const sharedMember = crypto.randomUUID();
   for (const [action, payload] of [['decide', { requestId: 'req-1', admit: true }], ['agent-invite', { name: 'Helper' }], ['link', { pairing: 'p'.repeat(43), expectKey: 'phone-key' }],
     ['link', { code: '0123456789abcdef' }], ['share-workspace', { memberId: sharedMember }], ['decide', { requestId: 'req-1', admit: true, shareWorkspace: true }],
-    ['agent-invite', { name: 'Helper', shareWorkspace: true }]] as const) {
+    ['agent-invite', { name: 'Helper', shareWorkspace: true }], ['agent-invite', { name: 'Helper', shareHistory: true }]] as const) {
     const refused = await post(action, payload);
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ code: 'admission-roster-upgrading' });
@@ -2120,4 +2127,482 @@ test('take-new-host (issue #424): the page vouches for the new host of a room he
   expect((await feed.since(c1, 0)).events).toEqual([expect.objectContaining({ type: 'status', roomId })]);
   // A room this person is not in.
   expect((await call(`/api/local/rooms/${crypto.randomUUID()}/take-new-host`, { method: 'POST', headers: { ...as(token), 'Content-Type': 'application/json' }, body: JSON.stringify({ fingerprint: pin }) })).status).toBe(404);
+});
+
+test('desktop local-api transfer-host signs tv:1 handoff roster atomically (CAS-first, retryable on 409/unconfirmed, pre-flight guards on held/non-host/delegated/relay-no-roster)', async () => {
+  const now = Date.now();
+  let mode: '409' | 'unconfirmed' | 'ok' = '409';
+  const sentCommands: { action: string; payload: Record<string, unknown> }[] = [];
+  const service = await fakeService({}, (signed) => {
+    sentCommands.push({ action: signed.command.action, payload: signed.command.payload });
+    if (signed.command.action === 'transfer-host') {
+      if (mode === '409') {
+        return { refuse: 409, error: 'A newer roster was already published. Refresh and try again.', code: 'stale-roster' };
+      }
+      if (mode === 'unconfirmed') {
+        return { roomId };
+      }
+      return { roomId, roster: signed.command.payload.roster };
+    }
+    return {};
+  });
+  const room = await personWithRoom();
+  const agent = recordPersonRoom({ roomId, origin: service.origin, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
+  const { call, as, signIn } = await served({ ...room, agent });
+  const token = await signIn();
+  const transfer = (memberId: string) => call(`/api/local/rooms/${roomId}/command`, {
+    method: 'POST',
+    headers: as(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ action: 'transfer-host', payload: { memberId } }),
+  });
+
+  const self = await agent.ensureIdentity();
+  const selfEnc = await agent.encBinding();
+  const selfCap = await signDeviceCapability(v => agent.sign(v), { room: roomId, deviceId: self.id, ...selfEnc, at: now });
+
+  // Helper to build a remote human device with real ECDSA + ECDH + capability keys.
+  const makeRemote = async () => {
+    const keys = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])) as CryptoKeyPair;
+    const encKeys = await generateEncKeyPair(false);
+    const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', keys.publicKey)).toString('base64');
+    const enc = await exportRawPublicKey(encKeys.publicKey);
+    const id = await deviceId(publicKey);
+    const sign = async (value: unknown) =>
+      Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(JSON.stringify(value)))).toString('base64');
+    const encSig = await signEncBinding(sign, { room: roomId, deviceId: id, enc, encVersion: 1 });
+    const cap = await signDeviceCapability(sign, { room: roomId, deviceId: id, enc, encVersion: 1, at: now });
+    return { id, publicKey, enc, encVersion: 1, encSig, cap, sign };
+  };
+  const targetDev = await makeRemote();
+  const delegatedDev = await makeRemote();
+
+  // 1. Relay room with no roster yet refuses pre-flight with 409 host-transfer-no-roster (zero coordinator calls).
+  runnerWrote(agent.dir, {
+    roomId, title: 'Desktop Relay', epoch: 'e1', hostOnline: true, deviceId: self.id, memberId: me, ownerId: me,
+    relayUrl: 'wss://relay.example/api/relay/v1',
+    members: [{ id: me, name: 'Robin', role: 'human' }, { id: alex, name: 'Alex', role: 'human' }],
+    devices: [
+      { id: self.id, publicKey: self.publicKey, label: 'Desktop', memberId: me, admittedAt: now - 5_000, online: true },
+      { id: targetDev.id, publicKey: targetDev.publicKey, label: 'Alex Mac', memberId: alex, admittedAt: now - 4_000, online: true },
+    ],
+    trust: { unconfirmed: [] },
+  });
+  const noRosterRes = await transfer(alex);
+  expect(noRosterRes.status).toBe(409);
+  expect(await noRosterRes.json()).toMatchObject({ code: 'host-transfer-no-roster' });
+  expect(sentCommands).toHaveLength(0);
+
+  // Build verified v1 roster hosted by self listing self + targetDev.
+  const selfEntry: RosterEntry = {
+    id: self.id, sign: self.publicKey, ...selfEnc, cap: selfCap, memberId: me, role: 'human', admittedAt: now - 5_000,
+  };
+  const targetEntry: RosterEntry = {
+    id: targetDev.id, sign: targetDev.publicKey, enc: targetDev.enc, encVersion: 1, encSig: targetDev.encSig, cap: targetDev.cap,
+    memberId: alex, role: 'human', admittedAt: now - 4_000,
+  };
+  const v1 = await signRoster({
+    v: 1, room: roomId, version: 1, prev: '', at: now - 1_000, host: self.id,
+    devices: [selfEntry, targetEntry].sort((a, b) => a.id.localeCompare(b.id)),
+    removed: [],
+    memberJoins: nextMemberJoins(undefined, [selfEntry, targetEntry]).memberJoins,
+  }, v => agent.sign(v));
+  agent.recordVerifiedRoster(v1, self.id);
+
+  const healthyStatus = {
+    roomId, title: 'Desktop Relay', epoch: 'e1', hostOnline: true, deviceId: self.id, memberId: me, ownerId: me,
+    relayUrl: 'wss://relay.example/api/relay/v1',
+    members: [{ id: me, name: 'Robin', role: 'human' }, { id: alex, name: 'Alex', role: 'human' }],
+    devices: [
+      { id: self.id, publicKey: self.publicKey, label: 'Desktop', memberId: me, admittedAt: now - 5_000, online: true },
+      { id: targetDev.id, publicKey: targetDev.publicKey, label: 'Alex Mac', memberId: alex, admittedAt: now - 4_000, online: true },
+    ],
+    trust: { unconfirmed: [], host: self.id, hostMember: me, ownMember: me },
+  };
+  runnerWrote(agent.dir, healthyStatus);
+
+  // 2. Pre-flight refusal when runner is held (`stale: true`), has an unrelated active `pendingCas`, or has `unpublished`.
+  runnerWrote(agent.dir, { ...healthyStatus, trust: { ...healthyStatus.trust, stale: true } });
+  expect(await (await transfer(alex)).json()).toMatchObject({ code: 'host-transfer-unsent' });
+  runnerWrote(agent.dir, healthyStatus);
+  const unrelatedPendingV2 = await signRoster({
+    v: 1, room: roomId, version: 2, prev: await hashRosterBody(v1.body), at: now, host: self.id,
+    devices: v1.body.devices, removed: [], memberJoins: v1.body.memberJoins,
+  }, v => agent.sign(v));
+  agent.recordRosterPendingCas(unrelatedPendingV2);
+  expect(await (await transfer(alex)).json()).toMatchObject({ code: 'host-transfer-unsent' });
+  agent.recordRosterPendingCas(undefined);
+  agent.recordRosterUnpublished([v1]);
+  expect(await (await transfer(alex)).json()).toMatchObject({ code: 'host-transfer-unsent' });
+  agent.recordRosterUnpublished([]);
+  expect(sentCommands).toHaveLength(0);
+
+  // 3. Target member with only a delegated (`cert`) device is refused pre-flight with 400 host-transfer-target-missing!
+  const delegatedMember = crypto.randomUUID();
+  const delegatedBase: RosterEntry = {
+    id: delegatedDev.id, sign: delegatedDev.publicKey, enc: delegatedDev.enc, encVersion: 1, encSig: delegatedDev.encSig, cap: delegatedDev.cap,
+    memberId: delegatedMember, role: 'human', admittedAt: now - 3_000,
+  };
+  const cert = await signDelegatedEntry(v => agent.sign(v), roomId, delegatedBase, self.id, { version: 1, hash: await hashRosterBody(v1.body) });
+  const v1WithDelegated = await signRoster({
+    v: 1, room: roomId, version: 1, prev: '', at: now - 1_000, host: self.id,
+    devices: [selfEntry, targetEntry, { ...delegatedBase, cert }].sort((a, b) => a.id.localeCompare(b.id)),
+    removed: [],
+    memberJoins: nextMemberJoins(undefined, [selfEntry, targetEntry, delegatedBase]).memberJoins,
+  }, v => agent.sign(v));
+  agent.replaceRosterHistory(v1WithDelegated, self.id);
+  const delRes = await transfer(delegatedMember);
+  expect(delRes.status).toBe(400);
+  expect(await delRes.json()).toMatchObject({ code: 'host-transfer-target-missing' });
+  expect(sentCommands).toHaveLength(0);
+
+  // 3b. Self-transfer (transferring to current host member `me`) refuses pre-flight with 409 host-transfer-target-missing (zero coordinator calls!).
+  agent.replaceRosterHistory(v1, self.id);
+  const selfRes = await transfer(me);
+  expect(selfRes.status).toBe(409);
+  expect(await selfRes.json()).toMatchObject({ code: 'host-transfer-target-missing' });
+  expect(sentCommands).toHaveLength(0);
+
+  // 4. Coordinator 409 stale-roster -> returns 409 host-transfer-unsent, does NOT mutate local roster-history.json,
+  //    AND persists `roster-pending-cas.json` so a concurrent runner or retry never self-equivocates!
+  mode = '409';
+  const staleRes = await transfer(alex);
+  expect(staleRes.status).toBe(409);
+  expect(await staleRes.json()).toMatchObject({ code: 'host-transfer-unsent' });
+  expect(agent.rosterHistory({ strict: true }).at(-1)?.body.version).toBe(1);
+  expect(agent.rosterHistory({ strict: true }).at(-1)?.body.host).toBe(self.id);
+  const persistedPendingSig = agent.rosterPendingCas()?.signature;
+  expect(persistedPendingSig).toBeTruthy();
+  const expectedPendingSig = persistedPendingSig!;
+
+  // 5. Coordinator answer without confirming `roster` -> returns 502 host-transfer-unsent, re-sends exact same signature, and does NOT adopt locally!
+  mode = 'unconfirmed';
+  const unconfRes = await transfer(alex);
+  expect(unconfRes.status).toBe(502);
+  expect(await unconfRes.json()).toMatchObject({ code: 'host-transfer-unsent' });
+  expect(agent.rosterHistory({ strict: true }).at(-1)?.body.version).toBe(1);
+  expect((sentCommands.at(-1)!.payload.roster as SignedRoster).signature).toBe(expectedPendingSig);
+  expect(agent.rosterPendingCas()?.signature).toBe(expectedPendingSig);
+
+  // 6. Retry succeeds atomically: re-sends exact same signed tv:1 roster + expectedPrevVersion=1, verifies cryptographically, persists v2, clears pendingCas!
+  mode = 'ok';
+  const okRes = await transfer(alex);
+  expect(okRes.status).toBe(200);
+  const lastSent = sentCommands.at(-1)!;
+  expect(lastSent.action).toBe('transfer-host');
+  expect(lastSent.payload.memberId).toBe(alex);
+  expect(lastSent.payload.expectedPrevVersion).toBe(1);
+  const sentRoster = lastSent.payload.roster as SignedRoster;
+  expect(sentRoster.signature).toBe(expectedPendingSig);
+  expect(sentRoster.body).toMatchObject({ version: 2, host: targetDev.id, tv: 1 });
+  expect((await verifyRoster(sentRoster, { roomId, previous: v1 })).ok).toBe(true);
+  // Persisted locally ONLY after coordinator confirmation, and pendingCas cleared!
+  expect(agent.rosterHistory({ strict: true }).at(-1)?.signature).toBe(sentRoster.signature);
+  expect(agent.rosterAnchorHost()).toBe(targetDev.id);
+  expect(agent.rosterPendingCas()).toBeUndefined();
+
+  // 7. Now that self is no longer host in roster-history, another transfer-host fails pre-flight with 403 host-transfer-not-host!
+  const callsBeforeNonHost = sentCommands.length;
+  const nonHostRes = await transfer(alex);
+  expect(nonHostRes.status).toBe(403);
+  expect(await nonHostRes.json()).toMatchObject({ code: 'host-transfer-not-host' });
+  expect(sentCommands.length).toBe(callsBeforeNonHost);
+
+  // 8. Dropped HTTP response AFTER coordinator commit reconciles cleanly once status.roster carries v2 (zero second signature!).
+  const recRoomId = crypto.randomUUID();
+  const recAgent = recordPersonRoom({ roomId: recRoomId, origin: service.origin, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
+  const recSelf = await recAgent.ensureIdentity();
+  const recSelfEnc = await recAgent.encBinding();
+  const recSelfCap = await signDeviceCapability(v => recAgent.sign(v), { room: recRoomId, deviceId: recSelf.id, ...recSelfEnc, at: now });
+  const recTargetKeys = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])) as CryptoKeyPair;
+  const recTargetEncKeys = await generateEncKeyPair(false);
+  const recTargetPub = Buffer.from(await crypto.subtle.exportKey('raw', recTargetKeys.publicKey)).toString('base64');
+  const recTargetEnc = await exportRawPublicKey(recTargetEncKeys.publicKey);
+  const recTargetId = await deviceId(recTargetPub);
+  const recTargetSign = async (value: unknown) =>
+    Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, recTargetKeys.privateKey, new TextEncoder().encode(JSON.stringify(value)))).toString('base64');
+  const recTargetEncSig = await signEncBinding(recTargetSign, { room: recRoomId, deviceId: recTargetId, enc: recTargetEnc, encVersion: 1 });
+  const recTargetCap = await signDeviceCapability(recTargetSign, { room: recRoomId, deviceId: recTargetId, enc: recTargetEnc, encVersion: 1, at: now });
+  const recEntries: RosterEntry[] = [
+    { id: recSelf.id, sign: recSelf.publicKey, ...recSelfEnc, cap: recSelfCap, memberId: me, role: 'human' as const, admittedAt: now - 5_000 },
+    { id: recTargetId, sign: recTargetPub, enc: recTargetEnc, encVersion: 1, encSig: recTargetEncSig, cap: recTargetCap, memberId: alex, role: 'human' as const, admittedAt: now - 4_000 },
+  ].sort((a, b) => a.id.localeCompare(b.id));
+  const recV1 = await signRoster({
+    v: 1, room: recRoomId, version: 1, prev: '', at: now - 1_000, host: recSelf.id,
+    devices: recEntries, removed: [], memberJoins: nextMemberJoins(undefined, recEntries).memberJoins,
+  }, v => recAgent.sign(v));
+  recAgent.recordVerifiedRoster(recV1, recSelf.id);
+  const recStatusBase = {
+    roomId: recRoomId, title: 'Reconcile Room', epoch: 'e1', hostOnline: true, deviceId: recSelf.id, memberId: me, ownerId: me,
+    relayUrl: 'wss://relay.example/api/relay/v1',
+    members: [{ id: me, name: 'Robin', role: 'human' }, { id: alex, name: 'Alex', role: 'human' }],
+    devices: [
+      { id: recSelf.id, publicKey: recSelf.publicKey, label: 'Desktop', memberId: me, admittedAt: now - 5_000, online: true },
+      { id: recTargetId, publicKey: recTargetPub, label: 'Alex Mac', memberId: alex, admittedAt: now - 4_000, online: true },
+    ],
+    trust: { unconfirmed: [], host: recSelf.id, hostMember: me, ownMember: me },
+  };
+  runnerWrote(recAgent.dir, recStatusBase);
+  mode = 'unconfirmed';
+  const dropRes = await call(`/api/local/rooms/${recRoomId}/command`, {
+    method: 'POST',
+    headers: as(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ action: 'transfer-host', payload: { memberId: alex } }),
+  });
+  expect(dropRes.status).toBe(502);
+  const committedOnServer = sentCommands.at(-1)!.payload.roster as SignedRoster;
+  expect(recAgent.rosterPendingCas()?.signature).toBe(committedOnServer.signature);
+  // Coordinator had actually committed v2; once runner status delivers v2, retry reconciles cleanly with ZERO new command!
+  runnerWrote(recAgent.dir, { ...recStatusBase, ownerId: alex, roster: committedOnServer });
+  const callsBeforeReconcile = sentCommands.length;
+  const reconciledRes = await call(`/api/local/rooms/${recRoomId}/command`, {
+    method: 'POST',
+    headers: as(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ action: 'transfer-host', payload: { memberId: alex } }),
+  });
+  expect(reconciledRes.status).toBe(200);
+  expect(sentCommands.length).toBe(callsBeforeReconcile);
+  expect(recAgent.rosterHistory({ strict: true }).at(-1)?.signature).toBe(committedOnServer.signature);
+  expect(recAgent.rosterPendingCas()).toBeUndefined();
+
+  // 9. Non-rostered room fallback forwards ONLY `{ memberId }` (never arbitrary extra fields from request body).
+  const bareRoomId = crypto.randomUUID();
+  const bareAgent = recordPersonRoom({ roomId: bareRoomId, origin: service.origin, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
+  const bareSelf = await bareAgent.ensureIdentity();
+  runnerWrote(bareAgent.dir, {
+    roomId: bareRoomId, title: 'Bare Room', epoch: 'e1', hostOnline: true, deviceId: bareSelf.id, memberId: me, ownerId: me,
+    members: [{ id: me, name: 'Robin', role: 'human' }, { id: alex, name: 'Alex', role: 'human' }],
+    devices: [{ id: bareSelf.id, publicKey: bareSelf.publicKey, label: 'Desktop', memberId: me, admittedAt: now - 5_000, online: true }],
+    trust: { unconfirmed: [] },
+  });
+  const bareRes = await call(`/api/local/rooms/${bareRoomId}/command`, {
+    method: 'POST',
+    headers: as(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ action: 'transfer-host', payload: { memberId: alex, extraField: 'should-not-forward' } }),
+  });
+  expect(bareRes.status).toBe(200);
+  expect(sentCommands.at(-1)).toEqual({ action: 'transfer-host', payload: { memberId: alex } });
+});
+
+test('local-api set-admins & admin parity: atomic CAS-first set-admins, dropped-response reconcile, bare fallback, and admin settings/share-workspace/trust-confirm/remove', async () => {
+  const sentCommands: { action: string; payload: Record<string, unknown> }[] = [];
+  let mode: 'ok' | '409' | 'unconfirmed' = 'ok';
+  const service = await fakeService({}, signed => {
+    const action = signed.command.action;
+    const payload = signed.command.payload;
+    sentCommands.push({ action, payload });
+    if (action === 'set-admins' && payload.roster) {
+      if (mode === '409') return { refuse: 409, code: 'stale-roster', error: 'Roster version is stale.' };
+      if (mode === 'unconfirmed') return { ok: true };
+      return { ok: true, roster: payload.roster };
+    }
+    return { ok: true };
+  });
+  const room = await servedOn(service.origin);
+  const { call, as, token, agent } = room;
+  const postCmd = (rId: string, action: string, payload: Record<string, unknown>) =>
+    call(`/api/local/rooms/${rId}/command`, {
+      method: 'POST',
+      headers: as(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ action, payload }),
+    });
+
+  const makePeer = async (rId: string, at: number) => {
+    const keys = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])) as CryptoKeyPair;
+    const encKeys = await generateEncKeyPair(false);
+    const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', keys.publicKey)).toString('base64');
+    const enc = await exportRawPublicKey(encKeys.publicKey);
+    const id = await deviceId(publicKey);
+    const sign = async (value: unknown) =>
+      Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(JSON.stringify(value)))).toString('base64');
+    const encSig = await signEncBinding(sign, { room: rId, deviceId: id, enc, encVersion: 1 });
+    const cap = await signDeviceCapability(sign, { room: rId, deviceId: id, enc, encVersion: 1, at });
+    return { id, publicKey, enc, encSig, cap, sign };
+  };
+
+  const now = Date.now();
+  const self = await agent.ensureIdentity();
+  const selfEnc = await agent.encBinding();
+  const selfCap = await signDeviceCapability(v => agent.sign(v), { room: roomId, deviceId: self.id, ...selfEnc, at: now });
+  const peerAlex = await makePeer(roomId, now);
+  const peerWren = await makePeer(roomId, now);
+
+  const selfEntry: RosterEntry = {
+    id: self.id, sign: self.publicKey, ...selfEnc, cap: selfCap, memberId: me, role: 'human', admittedAt: now - 5_000,
+  };
+  const alexEntry: RosterEntry = {
+    id: peerAlex.id, sign: peerAlex.publicKey, enc: peerAlex.enc, encVersion: 1, encSig: peerAlex.encSig, cap: peerAlex.cap,
+    memberId: alex, role: 'human', admittedAt: now - 4_000,
+  };
+  const wrenEntry: RosterEntry = {
+    id: peerWren.id, sign: peerWren.publicKey, enc: peerWren.enc, encVersion: 1, encSig: peerWren.encSig, cap: peerWren.cap,
+    memberId: wren, role: 'human', admittedAt: now - 3_000,
+  };
+  const v1Entries = [selfEntry, alexEntry, wrenEntry].sort((a, b) => a.id.localeCompare(b.id));
+  const v1 = await signRoster({
+    v: 1, room: roomId, version: 1, prev: '', at: now - 1_000, host: self.id,
+    devices: v1Entries, removed: [], memberJoins: nextMemberJoins(undefined, v1Entries).memberJoins,
+  }, v => agent.sign(v));
+  agent.recordVerifiedRoster(v1, self.id);
+
+  const hostStatus = {
+    roomId, title: 'Admins Desktop', epoch: 'e1', hostOnline: true, deviceId: self.id, memberId: me, ownerId: me,
+    relayUrl: 'wss://relay.example/api/relay/v1',
+    members: [
+      { id: me, name: 'Robin', role: 'human' },
+      { id: alex, name: 'Alex', role: 'human' },
+      { id: wren, name: 'Wren', role: 'human' },
+    ],
+    devices: [
+      { id: self.id, publicKey: self.publicKey, label: 'Desktop', memberId: me, admittedAt: now - 5_000, online: true, hostFailover: true, roomAdmins: true },
+      { id: peerAlex.id, publicKey: peerAlex.publicKey, label: 'Alex', memberId: alex, admittedAt: now - 4_000, online: true, hostFailover: true, roomAdmins: true },
+      { id: peerWren.id, publicKey: peerWren.publicKey, label: 'Wren', memberId: wren, admittedAt: now - 3_000, online: true, hostFailover: true, roomAdmins: true },
+    ],
+    trust: { unconfirmed: [], host: self.id, hostMember: me, ownMember: me },
+  };
+  runnerWrote(agent.dir, hostStatus);
+
+  // 1. Validation: host cannot be listed as admin; invalid/duplicate ids refused with 400 and zero network calls.
+  expect((await postCmd(roomId, 'set-admins', { adminIds: [me] })).status).toBe(400);
+  expect((await postCmd(roomId, 'set-admins', { adminIds: [alex, alex] })).status).toBe(400);
+  expect((await postCmd(roomId, 'set-admins', { adminIds: ['not-a-uuid'] })).status).toBe(400);
+  expect(sentCommands).toHaveLength(0);
+
+  // 2. CAS-first 409 stale-roster & 502 unconfirmed preserve identical pendingCas signature with zero local adoption!
+  mode = '409';
+  const staleRes = await postCmd(roomId, 'set-admins', { adminIds: [alex] });
+  expect(staleRes.status).toBe(409);
+  expect(await staleRes.json()).toMatchObject({ code: 'set-admins-unsent' });
+  expect(agent.rosterHistory({ strict: true }).at(-1)?.body.version).toBe(1);
+  const pendingSig = agent.rosterPendingCas()?.signature;
+  expect(pendingSig).toBeTruthy();
+  const expectedPendingSig = pendingSig!;
+
+  mode = 'unconfirmed';
+  const unconfRes = await postCmd(roomId, 'set-admins', { adminIds: [alex] });
+  expect(unconfRes.status).toBe(502);
+  expect((sentCommands.at(-1)!.payload.roster as SignedRoster).signature).toBe(expectedPendingSig);
+  expect(agent.rosterHistory({ strict: true }).at(-1)?.body.version).toBe(1);
+
+  // 3. Atomic commit succeeds with exact same signature, persists v2, clears pendingCas!
+  mode = 'ok';
+  const okRes = await postCmd(roomId, 'set-admins', { adminIds: [alex] });
+  expect(okRes.status).toBe(200);
+  const committed = sentCommands.at(-1)!.payload.roster as SignedRoster;
+  expect(committed.signature).toBe(expectedPendingSig);
+  expect(sentCommands.at(-1)!.payload.expectedPrevVersion).toBe(1);
+  expect(committed.body.admins).toEqual([alex]);
+  expect((await verifyRoster(committed, { roomId, previous: v1 })).ok).toBe(true);
+  expect(agent.rosterHistory({ strict: true }).at(-1)?.signature).toBe(committed.signature);
+  expect(agent.rosterPendingCas()).toBeUndefined();
+
+  // 4. Non-rostered room bare fallback forwards ONLY `{ adminIds }`.
+  const bareRoomId = crypto.randomUUID();
+  const bareAgent = recordPersonRoom({ roomId: bareRoomId, origin: service.origin, kind: 'person', name: 'Robin', created: true, joinedAt: 1_000 }, room.home);
+  const bareSelf = await bareAgent.ensureIdentity();
+  runnerWrote(bareAgent.dir, {
+    roomId: bareRoomId, title: 'Bare Admins Room', epoch: 'e1', hostOnline: true, deviceId: bareSelf.id, memberId: me, ownerId: me,
+    members: [{ id: me, name: 'Robin', role: 'human' }, { id: alex, name: 'Alex', role: 'human' }],
+    devices: [{ id: bareSelf.id, publicKey: bareSelf.publicKey, label: 'Desktop', memberId: me, admittedAt: now - 5_000, online: true }],
+    trust: { unconfirmed: [] },
+  });
+  const bareRes = await postCmd(bareRoomId, 'set-admins', { adminIds: [alex], extra: 'strip-me' });
+  expect(bareRes.status).toBe(200);
+  expect(sentCommands.at(-1)).toEqual({ action: 'set-admins', payload: { adminIds: [alex] } });
+
+  // 5. Admin device parity on local-api.ts: self is Admin (`me`) while `alex` is Host!
+  const adminRoomId = crypto.randomUUID();
+  const adminAgent = recordPersonRoom({ roomId: adminRoomId, origin: service.origin, kind: 'person', name: 'Robin', joinedAt: 1_000 }, room.home);
+  const adminSelf = await adminAgent.ensureIdentity();
+  const adminSelfEnc = await adminAgent.encBinding();
+  const adminSelfCap = await signDeviceCapability(v => adminAgent.sign(v), { room: adminRoomId, deviceId: adminSelf.id, ...adminSelfEnc, at: now });
+  const realHost = await makePeer(adminRoomId, now);
+  const otherAdmin = await makePeer(adminRoomId, now);
+  const otherAdminMember = crypto.randomUUID();
+  const regularPeer = await makePeer(adminRoomId, now);
+  const unconfirmedPeer = await makePeer(adminRoomId, now);
+  const unconfirmedMember = crypto.randomUUID();
+
+  const aHostEntry: RosterEntry = {
+    id: realHost.id, sign: realHost.publicKey, enc: realHost.enc, encVersion: 1, encSig: realHost.encSig, cap: realHost.cap,
+    memberId: alex, role: 'human', admittedAt: now - 6_000,
+  };
+  const aSelfEntry: RosterEntry = {
+    id: adminSelf.id, sign: adminSelf.publicKey, ...adminSelfEnc, cap: adminSelfCap,
+    memberId: me, role: 'human', admittedAt: now - 5_000,
+  };
+  const aOtherAdminEntry: RosterEntry = {
+    id: otherAdmin.id, sign: otherAdmin.publicKey, enc: otherAdmin.enc, encVersion: 1, encSig: otherAdmin.encSig, cap: otherAdmin.cap,
+    memberId: otherAdminMember, role: 'human', admittedAt: now - 4_000,
+  };
+  const aRegEntry: RosterEntry = {
+    id: regularPeer.id, sign: regularPeer.publicKey, enc: regularPeer.enc, encVersion: 1, encSig: regularPeer.encSig, cap: regularPeer.cap,
+    memberId: wren, role: 'human', admittedAt: now - 3_000,
+  };
+  const adminEntries = [aHostEntry, aSelfEntry, aOtherAdminEntry, aRegEntry].sort((a, b) => a.id.localeCompare(b.id));
+  const adminRoster = await signRoster({
+    v: 1, room: adminRoomId, version: 2, prev: '', at: now - 1_000, host: realHost.id,
+    devices: adminEntries, removed: [], memberJoins: nextMemberJoins(undefined, adminEntries).memberJoins,
+    admins: [me, otherAdminMember].sort(),
+  }, realHost.sign);
+  adminAgent.recordVerifiedRoster(adminRoster, realHost.id);
+
+  const adminCapStatus = {
+    roomId: adminRoomId, title: 'Admin Room', epoch: 'e1', hostOnline: false, deviceId: adminSelf.id, memberId: me, ownerId: alex,
+    adminIds: [me, otherAdminMember].sort(),
+    relayUrl: 'wss://relay.example/api/relay/v1',
+    members: [
+      { id: alex, name: 'Alex', role: 'human' },
+      { id: me, name: 'Robin', role: 'human' },
+      { id: otherAdminMember, name: 'Sam', role: 'human' },
+      { id: wren, name: 'Wren', role: 'human' },
+      { id: unconfirmedMember, name: 'New', role: 'human' },
+    ],
+    devices: [
+      { id: realHost.id, publicKey: realHost.publicKey, label: 'Host', memberId: alex, admittedAt: now - 6_000, online: false, hostFailover: true, roomAdmins: true },
+      { id: adminSelf.id, publicKey: adminSelf.publicKey, label: 'Admin', memberId: me, admittedAt: now - 5_000, online: true, hostFailover: true, roomAdmins: true },
+      { id: otherAdmin.id, publicKey: otherAdmin.publicKey, label: 'Sam', memberId: otherAdminMember, admittedAt: now - 4_000, online: false, hostFailover: true, roomAdmins: true },
+      { id: regularPeer.id, publicKey: regularPeer.publicKey, label: 'Wren', memberId: wren, admittedAt: now - 3_000, online: true, hostFailover: true, roomAdmins: true },
+      { id: unconfirmedPeer.id, publicKey: unconfirmedPeer.publicKey, label: 'New', memberId: unconfirmedMember, admittedAt: now - 1_000, online: true, hostFailover: true, roomAdmins: true },
+    ],
+    trust: { unconfirmed: [unconfirmedPeer.id], host: realHost.id, hostMember: alex, ownMember: me, isAdmin: true as const, canAdminRoster: true as const },
+  };
+  runnerWrote(adminAgent.dir, adminCapStatus);
+
+  // Admin cannot call set-admins (403 set-admins-not-host, zero network calls).
+  const callsBeforeAdminDenied = sentCommands.length;
+  const adminSetDenied = await postCmd(adminRoomId, 'set-admins', { adminIds: [] });
+  expect(adminSetDenied.status).toBe(403);
+  expect(await adminSetDenied.json()).toMatchObject({ code: 'set-admins-not-host' });
+  expect(sentCommands.length).toBe(callsBeforeAdminDenied);
+
+  // Admin CAN toggle newcomers history, share workspace, confirm unconfirmed regular devices, and record removal of regular member (while ignoring removals of Host or other Admin!).
+  expect((await postCmd(adminRoomId, 'settings', { newcomers: 'since', historyForNewcomers: true })).status).toBe(200);
+  expect(existsSync(join(adminAgent.dir, HISTORY_WANTED_FILE))).toBe(true);
+  expect((await postCmd(adminRoomId, 'share-workspace', { memberId: wren })).status).toBe(200);
+  expect(existsSync(join(adminAgent.dir, WORKSPACE_SHARE_FILE))).toBe(true);
+  expect((await postCmd(adminRoomId, 'trust-confirm', {
+    devices: [
+      { id: unconfirmedPeer.id, publicKey: unconfirmedPeer.publicKey, member: { memberId: unconfirmedMember, role: 'human' } },
+    ],
+  })).status).toBe(200);
+  expect(readLocalAdmissions(adminAgent.dir).some(a => a.id === unconfirmedPeer.id)).toBe(true);
+
+  // Admin removing Host or other Admin does NOT record local removal of protected devices, whereas removing regular member DOES!
+  await postCmd(adminRoomId, 'remove', { memberId: alex });
+  await postCmd(adminRoomId, 'remove', { memberId: otherAdminMember });
+  expect(readLocalRemovals(adminAgent.dir)).toEqual([]);
+  await postCmd(adminRoomId, 'remove', { memberId: wren });
+  expect(readLocalRemovals(adminAgent.dir).map(r => r.id)).toEqual([regularPeer.id]);
+
+  // Capability gate on Desktop local-api: when a legacy peer lacks `roomAdmins: true`, admin settings(newcomers)/share-workspace/trust-confirm refuse with 409/403!
+  runnerWrote(adminAgent.dir, {
+    ...adminCapStatus,
+    devices: adminCapStatus.devices.map(d => d.id === regularPeer.id ? { ...d, roomAdmins: undefined } : d),
+    trust: { unconfirmed: [unconfirmedPeer.id], host: realHost.id, hostMember: alex, ownMember: me, isAdmin: true as const },
+  });
+  expect((await postCmd(adminRoomId, 'settings', { newcomers: 'after', historyForNewcomers: false })).status).toBe(409);
+  expect((await postCmd(adminRoomId, 'share-workspace', { memberId: wren })).status).toBe(409);
+  expect((await postCmd(adminRoomId, 'trust-confirm', {
+    devices: [{ id: unconfirmedPeer.id, publicKey: unconfirmedPeer.publicKey, member: { memberId: unconfirmedMember, role: 'human' } }],
+  })).status).toBe(403);
 });

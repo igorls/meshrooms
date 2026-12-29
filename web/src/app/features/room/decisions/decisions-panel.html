@@ -5,8 +5,11 @@
   [heading]="dec.panelHeading"
   [closeLabel]="dec.closePanel"
   [open]="open()"
+  [nav]="true"
+  [takesFocus]="!sidePanel.panel().restored"
   (dismiss)="closed.emit()"
 >
+  <mr-work-nav heading />
   <section class="mr-decisions-panel__section" role="region" aria-labelledby="mr-decisions-open-heading">
     <h3 id="mr-decisions-open-heading" class="mr-decisions-panel__heading">
       {{ dec.openSection }}
@@ -39,10 +42,20 @@
       aria-labelledby="mr-decisions-closed-heading"
     >
       <h3 id="mr-decisions-closed-heading" class="mr-decisions-panel__heading">
-        {{ dec.closedSection }}
-        <span class="mr-muted mr-tabular">{{ closedDecisions().length }}</span>
+        <button
+          type="button"
+          class="mr-decisions-panel__fold mr-focus-ring"
+          [attr.aria-expanded]="closedOpen()"
+          [attr.aria-controls]="closedOpen() ? 'mr-decisions-closed-list' : null"
+          (click)="closedOpen.set(!closedOpen())"
+        >
+          <svg mrIcon name="chevron-right" [size]="14" class="mr-decisions-panel__chevron" />
+          {{ dec.closedSection }}
+          <span class="mr-muted mr-tabular">{{ closedDecisions().length }}</span>
+        </button>
       </h3>
-      <ul class="mr-decisions-panel__list">
+      @if (closedOpen()) {
+      <ul id="mr-decisions-closed-list" class="mr-decisions-panel__list">
         @for (item of closedDecisions(); track item.key) {
           <li>
             <button
@@ -56,6 +69,7 @@
           </li>
         }
       </ul>
+      }
     </section>
   }
 </aside>

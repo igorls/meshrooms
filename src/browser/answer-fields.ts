@@ -27,6 +27,8 @@ export function answerFieldsFor(action: string, sent: Record<string, unknown>): 
     // roster the service holds once one is published (the host checks it is the one it sent).
     case 'roster-chain': return ['steps', 'complete'];
     case 'roster-publish': return ['roster'];
+    case 'transfer-host': return sent.roster !== undefined ? ['roster'] : [];
+    case 'set-admins': return sent.roster !== undefined ? ['roster'] : [];
     default: return [];
   }
 }

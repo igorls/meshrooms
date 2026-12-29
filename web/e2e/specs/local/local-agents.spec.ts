@@ -22,7 +22,7 @@ test.describe('Local agents panel & new-agent dialog @F26 @F34 @mobile', () => {
       await page.goto(daemon.ticketUrl);
       await home.createRoom('Alice', 'Local Agents Suite');
 
-      await room.openDetails();
+      await room.openMembers();
       await expect(local.root()).toBeVisible();
       await expect(local.root().locator('select')).toHaveCount(0);
 

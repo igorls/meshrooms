@@ -1,0 +1,67 @@
+@let h = room().header;
+@let rs = t().roomSettings;
+
+<section mrSettingsGroup [heading]="h.roomName" [hint]="canRename() ? nameHint() : h.renameRoomHostOnly">
+  @if (canRename()) {
+    <form class="mr-room-general__name" (submit)="saveName($event)">
+      <input
+        #nameInput
+        class="mr-field-control mr-room-general__field"
+        type="text"
+        dir="auto"
+        autocomplete="off"
+        data-room-name
+        [value]="draft()"
+        [maxLength]="maxLen + 8"
+        [readonly]="saving()"
+        [attr.aria-label]="h.roomName"
+        [attr.aria-invalid]="nameError() ? 'true' : null"
+        [attr.aria-describedby]="nameError() ? 'mr-room-name-error' : null"
+        (input)="onDraftInput($event)"
+      />
+      <button mrButton variant="secondary" type="submit" data-room-name-save [busy]="saving()" [disabled]="saving() || !changed()">
+        {{ saving() ? h.renameRoomSaving : h.renameRoomSave }}
+      </button>
+    </form>
+    @if (nameError(); as message) {
+      <p id="mr-room-name-error" class="mr-room-general__error" role="alert">{{ message }}</p>
+    }
+    <p class="sr-only" role="status">{{ saved() ? rs.you.notifySaved : '' }}</p>
+  } @else {
+    <p class="mr-room-general__title" dir="auto">{{ title() }}</p>
+  }
+</section>
+
+<section mrSettingsGroup [heading]="common().roomColor.label" [hint]="common().roomColor.hint">
+  <mr-room-tone-picker [roomId]="roomId()" />
+</section>
+
+<section mrSettingsGroup [heading]="rs.storageHeading">
+  <p class="mr-room-general__note">{{ isLocal ? rs.rules.storageNoteLocal : rs.rules.storageNoteHosted }}</p>
+</section>
+
+@if (isHost()) {
+  <section mrSettingsGroup [heading]="rs.deleteHeading" [hint]="rs.rules.dangerDescription">
+    @if (confirmingDelete()) {
+      <mr-inline-confirm
+        [message]="deleteConfirmMessage()"
+        [confirmLabel]="rs.rules.deleteRoomButton"
+        [busy]="busy()"
+        tone="danger"
+        (confirmed)="deleteRoom()"
+        (cancelled)="confirmingDelete.set(false)"
+      />
+    } @else {
+      <button
+        mrButton
+        variant="danger"
+        type="button"
+        class="mr-room-general__delete"
+        [disabled]="busy()"
+        (click)="confirmingDelete.set(true)"
+      >
+        {{ rs.rules.deleteRoomButton }}
+      </button>
+    }
+  </section>
+}

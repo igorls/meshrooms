@@ -99,6 +99,7 @@ export class MeshDialog {
   private readonly devices = computed(() => readMaybeSignal(this.data?.devices, []));
   private readonly memberId = computed(() => readMaybeSignal(this.data?.memberId, undefined));
   private readonly ownerId = computed(() => readMaybeSignal(this.data?.ownerId, undefined));
+  private readonly adminIds = computed(() => readMaybeSignal(this.data?.adminIds, []));
   private readonly activity = computed(() => readMaybeSignal(this.data?.activity, {}));
   private readonly connected = computed(() => readMaybeSignal(this.data?.connected, []));
   private readonly tasks = computed(() => readMaybeSignal(this.data?.tasks, []));
@@ -113,6 +114,7 @@ export class MeshDialog {
       devices: this.devices(),
       memberId: this.memberId(),
       ownerId: this.ownerId(),
+      adminIds: this.adminIds(),
       activity: this.activity(),
       connected: this.connected(),
       paths: this.connections() ? this.pathsSnapshot() : null,

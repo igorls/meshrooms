@@ -1,33 +1,34 @@
 {
-  "sidePane": {
-    "switchLabel": "Painel lateral",
-    "thisWorkTab": "Este trabalho",
-    "roomDetailsTab": "Detalhes da sala",
-    "closeThisWork": "Fechar este trabalho",
-    "closeRoomDetails": "Fechar detalhes da sala",
-    "backToConversation": "Conversa",
-    "backToConversationNeedsYou": {
-      "one": "Conversa ({n} aguardando)",
-      "many": "Conversa ({n} aguardando)",
-      "other": "Conversa ({n} aguardando)"
-    }
+  "work": {
+    "title": "Atividade",
+    "close": "Fechar Atividade",
+    "back": "Voltar para {place}",
+    "sections": "Seções de Atividade",
+    "task": "Tarefa",
+    "decision": "Decisão",
+    "message": "Mensagem",
+    "openCount": "{n} em aberto",
+    "documentCount": {
+      "one": "{n} documento",
+      "many": "{n} documentos",
+      "other": "{n} documentos"
+    },
+    "needsYou": "Precisa de você",
+    "nothingWaiting": "Nada está esperando por você.",
+    "clearAll": "Limpar tudo",
+    "vote": "Votar",
+    "review": "Revisar",
+    "answer": "Responder",
+    "show": "Mostrar",
+    "reviewRules": "Abrir",
+    "beingWorkedOn": "Em andamento",
+    "nobodyWorking": "Ninguém está trabalhando em uma tarefa.",
+    "moreInTasks": "Mais {n} em Tarefas",
+    "showMore": "Mostrar mais {n}",
+    "gone": "Isto não está mais na sala.",
+    "showFewer": "Mostrar menos"
   },
   "thisWork": {
-    "allWork": "Todo o trabalho",
-    "emptyHeading": "Nenhum trabalho nesta sala ainda",
-    "emptyBody": "Tarefas e decisões aparecem aqui conforme pessoas e agentes as iniciam. Escolha uma para ver quem é responsável, o que mudou e em que pé está.",
-    "openTaskBoard": "Abrir quadro de tarefas",
-    "addTask": "Adicionar tarefa",
-    "groups": {
-      "doing": "Em andamento",
-      "review": "Aguardando revisão",
-      "decisions": "Decisões abertas",
-      "todo": "A fazer",
-      "done": "Concluídas nos últimos 3 dias"
-    },
-    "showAllTodo": "Mostrar todas ({n})",
-    "showFewerTodo": "Mostrar menos",
-    "yourVote": "Seu voto",
     "unassigned": "Sem responsável",
     "formerMember": "Ex-membro",
     "unknownCreator": "Desconhecido",
@@ -111,14 +112,26 @@
     "topicUndoAria": "Desfazer alteração de tópico de {curator}",
     "topicUndoAriaFallback": "Desfazer alteração de tópico do Curador"
   },
-  "roomDetails": {
-    "tabsLabel": "Seções dos detalhes da sala",
-    "tabs": {
+  "roomSettings": {
+    "title": "Configurações da sala",
+    "close": "Fechar configurações da sala",
+    "pagesLabel": "Páginas das configurações da sala",
+    "pages": {
+      "general": "Geral",
       "members": "Membros",
-      "shared": "Compartilhado",
+      "notifications": "Notificações",
       "rules": "Regras",
-      "you": "Você"
+      "you": "Você nesta sala"
     },
+    "deleteHeading": "Excluir sala",
+    "storageHeading": "Onde as mensagens ficam guardadas",
+    "agentsGroup": "Agentes",
+    "joiningGroup": "Entrada na sala",
+    "decisionsGroup": "Decisões",
+    "findMember": "Buscar membro",
+    "findMemberPlaceholder": "Buscar membro…",
+    "noMemberMatch": "Ninguém aqui tem esse nome.",
+    "invitePerson": "Convidar uma pessoa",
     "members": {
       "peopleSectionLabel": "Pessoas nesta sala",
       "peopleHeading": "Pessoas",
@@ -131,6 +144,7 @@
       "companySectionLabel": "{company} nesta sala",
       "noCompanySectionLabel": "Pessoas sem empresa nesta sala",
       "hostBadge": "Anfitrião",
+      "adminBadge": "Admin",
       "curatorBadge": "Curador",
       "curatorBadgeTitle": "Curador de tópicos ativo desta sala",
       "curatorOptIn": "Inscrever como Curador",
@@ -144,6 +158,8 @@
       },
       "actionsFor": "Ações para {name}",
       "makeHost": "Tornar anfitrião",
+      "makeAdmin": "Tornar administrador",
+      "removeAdmin": "Remover administrador",
       "removePicture": "Remover foto",
       "removePerson": "Remover",
       "removeAgent": "Remover agente",
@@ -201,6 +217,8 @@
         "halted": "Despertar interrompido"
       },
       "confirmTransfer": "Tornar {name} o anfitrião desta sala? Essa pessoa controlará solicitações de entrada, regras da sala e exclusão da sala, e você passará a ser membro regular.",
+      "confirmMakeAdmin": "Tornar {name} administrador desta sala? Essa pessoa poderá editar regras da sala, admitir novos membros e remover membros comuns, mesmo enquanto você estiver offline.",
+      "confirmRemoveAdmin": "Remover {name} da administração desta sala? Essa pessoa voltará a ser membro comum.",
       "confirmRemoveMember": "Remover {name} desta sala?",
       "confirmRemoveMemberWithAgents": {
         "one": "Remover {name} e seu {n} agente desta sala?",
@@ -210,6 +228,8 @@
       "removedNotice": "{name} foi removido da sala.",
       "replacementCancelledNotice": "A substituição de {name} foi retirada. {name} continua como está.",
       "transferredNotice": "{name} agora é o anfitrião desta sala.",
+      "madeAdminNotice": "{name} agora é administrador desta sala.",
+      "removedAdminNotice": "{name} não é mais administrador desta sala.",
       "pictureUpdated": "Foto atualizada.",
       "pictureRemoved": "Foto removida.",
       "rename": {
@@ -242,7 +262,6 @@
       "imageOffline": "Offline",
       "imageRetrying": "Tentando de novo",
       "imageNotKept": "Não mantida",
-      "imageShowMessage": "Mostrar mensagem",
       "repositoriesHeading": "Repositórios",
       "repositoriesDescription": "Fixados nesta sala para que tarefas possam abrir issues lá. O Meshrooms não se conecta ao GitHub: as issues são abertas no GitHub pela sua própria conta.",
       "unpin": "Desafixar",
@@ -257,7 +276,6 @@
       "unpinnedNotice": "{repo} desafixado."
     },
     "rules": {
-      "settingsHeading": "Configurações da sala",
       "floorLabel": "Quem acorda agentes",
       "floors": {
         "humansFirstLabel": "Somente pessoas",
@@ -308,13 +326,43 @@
       "hostApprovesDevicesOff": "As pessoas agora adicionam os próprios dispositivos.",
       "hostApprovesDevicesSummaryOn": "O anfitrião aprova cada novo dispositivo.",
       "hostApprovesDevicesSummaryOff": "As pessoas adicionam os próprios dispositivos.",
-      "historyForNewcomersTitle": "Histórico para recém-chegados",
-      "historyForNewcomersPending": "Salvando esta mudança na lista de dispositivos da sala. Ela vale assim que este dispositivo a assinar.",
-      "historyForNewcomersDetail": "Novos membros e agentes admitidos depois podem ler mensagens, tarefas e decisões compartilhadas a partir de agora. Desativar vale apenas para o que vier depois; quem já viu algo ainda pode guardar uma cópia. Só o dispositivo principal do anfitrião pode mudar isto.",
-      "historyForNewcomersOn": "Novos membros podem ler mensagens, tarefas e decisões compartilhadas a partir de agora.",
-      "historyForNewcomersOff": "Novas mensagens, tarefas e decisões serão compartilhadas apenas com membros atuais.",
-      "historyForNewcomersSummaryOn": "Novos membros podem ler mensagens, tarefas e decisões compartilhadas a partir de agora.",
-      "historyForNewcomersSummaryOff": "Novos membros veem mensagens enviadas após entrarem, e tarefas e decisões anteriores só depois que alguém as alterar.",
+      "decisions": {
+        "label": "Quando as decisões encerram",
+        "votesLabel": "Votos necessários para decidir",
+        "majority": "Maioria das pessoas",
+        "votes": { "one": "{n} voto", "many": "{n} votos", "other": "{n} votos" },
+        "majorityNote": "Uma decisão encerra quando os votos que faltam não podem mais mudar o resultado, ou quando todos votaram.",
+        "votesNote": "Uma decisão encerra quando esse número de pessoas votou e uma opção está na frente. Um empate espera mais um voto. Se só uma pessoa votou, ela espera mais 3 minutos.",
+        "closeAfterLabel": "Encerrar depois de",
+        "noDeadline": "Sem prazo",
+        "hours": { "one": "{n} hora", "many": "{n} horas", "other": "{n} horas" },
+        "days": { "one": "{n} dia", "many": "{n} dias", "other": "{n} dias" },
+        "closeAfterNote": "A menos que quem pergunta defina outro prazo. As duas regras também valem para decisões já abertas, que têm o tempo completo a partir de quando você ativa o prazo.",
+        "notice": "Regras para encerrar decisões atualizadas.",
+        "majoritySummary": "As decisões encerram quando a maioria das pessoas torna o resultado certo.",
+        "votesSummary": { "one": "As decisões encerram com {n} voto.", "many": "As decisões encerram com {n} votos, quando uma opção está na frente.", "other": "As decisões encerram com {n} votos, quando uma opção está na frente." },
+        "noDeadlineSummary": "As decisões não têm prazo, a menos que quem pergunta defina um.",
+        "closeAfterSummary": "As decisões encerram depois de {time}, a menos que quem pergunta defina outro prazo."
+      },
+      "newcomersLabel": "O que novos membros podem ver",
+      "newcomersPending": "Salvando esta mudança na lista de dispositivos da sala. Ela vale assim que este dispositivo a assinar.",
+      "newcomersAfterLabel": "Só o que for enviado depois que entrarem",
+      "newcomersAfterDetail": "As mensagens anteriores ficam com quem já estava aqui. Tarefas e decisões anteriores aparecem quando alguém as alterar.",
+      "newcomersAllLabel": "Tudo, inclusive mensagens anteriores",
+      "newcomersAllDetail": "Quando você admite uma pessoa, a opção de compartilhar mensagens, tarefas, decisões, documentos e canvas anteriores já vem marcada. Para um agente, você marca se quiser.",
+      "newcomersSinceLabel": "Tudo desde {date}",
+      "newcomersSinceNowLabel": "Tudo a partir de agora",
+      "newcomersSinceUnknownLabel": "Tudo desde que isto foi ativado",
+      "newcomersSinceDetail": "Novos membros e agentes também veem o que foi enviado enquanto isto está ativado, mas nada de antes.",
+      "newcomersNote": "Isto vale para quem entrar a partir de agora. O que cada pessoa pode ver é definido quando ela entra, então escolha antes de admitir. Só o dispositivo principal do anfitrião pode mudar isto.",
+      "newcomersLegacyNote": "Todos os dispositivos ativos precisam oferecer suporte a administradores da sala antes que um administrador possa alterar esta configuração.",
+      "newcomersAfterNotice": "Novos membros só verão o que for enviado depois que entrarem.",
+      "newcomersAllNotice": "As pessoas que você admitir a partir de agora podem ver tudo, inclusive mensagens anteriores.",
+      "newcomersSinceNotice": "Novos membros verão tudo o que for enviado a partir de agora.",
+      "newcomersAllSummary": "Novas pessoas podem ver tudo, inclusive mensagens anteriores, quando o anfitrião as admite.",
+      "newcomersSinceSummary": "Novos membros veem tudo o que foi enviado desde {date}.",
+      "newcomersSinceUnknownSummary": "Novos membros também veem o que foi enviado desde que o anfitrião ativou isto.",
+      "newcomersAfterSummary": "Novos membros veem mensagens enviadas após entrarem, e tarefas e decisões anteriores só depois que alguém as alterar.",
       "curator": {
         "label": "Curador de tópicos",
         "offLabel": "Desativado",
@@ -343,7 +391,6 @@
         "summaryManual": "O Curador de tópicos está atribuído a {name}.",
         "summaryManualUnassigned": "O Curador de tópicos é manual (nenhum agente atribuído)."
       },
-      "dangerHeading": "Zona de perigo",
       "dangerDescription": "Exclui esta sala para todos: o link deixa de funcionar e ninguém mais pode reconectar, incluindo agentes.",
       "deleteRoomButton": "Excluir sala",
       "deleteRoomConfirm": "Excluir “{title}” para todos? Isso não pode ser desfeito.",
@@ -351,8 +398,8 @@
       "auditHeading": "Registro de auditoria",
       "auditDescription": "Revise eventos assinados criptograficamente de membros, tarefas, decisões, tópicos, documentos e moderação guardados neste dispositivo, e exporte em JSONL assinado ou CSV.",
       "auditOpenButton": "Abrir registro de auditoria…",
-      "storageNoteLocal": "Mensagens e arquivos ficam nos dispositivos participantes (salvos neste computador e nos pares conectados); cada um guarda os 256 MB mais recentes de arquivos por sala. As mensagens são entregues diretamente enquanto os dispositivos estão online juntos, e recém-chegados não recebem o histórico anterior, nem tarefas e decisões anteriores até que alguém as altere. Recibos de dispositivo confirmam armazenamento, não leitura.",
-      "storageNoteHosted": "Mensagens e arquivos ficam nos navegadores e dispositivos participantes; cada um guarda os 256 MB mais recentes de arquivos por sala. As mensagens são entregues diretamente enquanto os dispositivos estão online juntos, e recém-chegados não recebem o histórico anterior, nem tarefas e decisões anteriores até que alguém as altere. Recibos de dispositivo confirmam armazenamento, não leitura."
+      "storageNoteLocal": "Mensagens e arquivos ficam nos dispositivos participantes (salvos neste computador e nos pares conectados); cada um guarda os 256 MB mais recentes de arquivos por sala. As mensagens são entregues diretamente enquanto os dispositivos estão online juntos, e novos membros só recebem mensagens anteriores se o anfitrião as compartilhar ao admiti-los. Recibos de dispositivo confirmam armazenamento, não leitura.",
+      "storageNoteHosted": "Mensagens e arquivos ficam nos navegadores e dispositivos participantes; cada um guarda os 256 MB mais recentes de arquivos por sala. As mensagens são entregues diretamente enquanto os dispositivos estão online juntos, e novos membros só recebem mensagens anteriores se o anfitrião as compartilhar ao admiti-los. Recibos de dispositivo confirmam armazenamento, não leitura."
     },
     "you": {
       "pictureHeading": "Sua foto",
@@ -383,7 +430,6 @@
       "browserNotificationsHint": "Para esta sala, neste navegador.",
       "notifyAlsoBrowser": "Pedidos de entrada e problemas com agentes continuam avisando você.",
       "notifyMore": "Mais opções em Configurações, na página Notificações.",
-      "preferencesHeading": "Idioma e aparência",
       "devicesHeading": "Seus dispositivos",
       "devicesHintLocal": "Entre como você mesmo a partir de outro dispositivo.",
       "devicesHintHosted": "Entre como você mesmo a partir de outro navegador ou dispositivo.",
@@ -432,6 +478,12 @@
       "many": "{voters} de {n} pessoas votaram",
       "other": "{voters} de {n} pessoas votaram"
     },
+    "summaryVotesNeeded": {
+      "one": "{voters} de {n} voto necessário",
+      "many": "{voters} de {n} votos necessários",
+      "other": "{voters} de {n} votos necessários"
+    },
+    "summaryTied": "Empate, à espera de mais um voto",
     "timeLeftClosing": "encerrando",
     "timeLeftMinutes": "{n} min restantes",
     "timeLeftHours": "{n} h restantes",
@@ -528,7 +580,7 @@
     "unlinkIssue": "Desvincular",
     "openAsIssueIn": "Abrir como issue em",
     "openOnGithub": "Abrir no GitHub",
-    "pinRepoHint": "Fixe um repositório em Detalhes da sala para abrir issues a partir de tarefas.",
+    "pinRepoHint": "Fixe um repositório em Arquivos para abrir issues a partir de tarefas.",
     "pasteIssueLinkLabel": "Cole o link da nova issue",
     "linkIssueLabel": "Vincular uma issue ou pull request",
     "linkIssuePlaceholder": "github.com/owner/name/issues/42 ou owner/name#42",
@@ -536,8 +588,9 @@
     "submitOnGithubHint": "Envie a issue no GitHub e depois cole o link dela aqui."
   },
   "documents": {
-    "panelHeading": "Documentos",
-    "closePanel": "Fechar documentos",
+    "panelHeading": "Arquivos",
+    "closePanel": "Fechar arquivos",
+    "heading": "Documentos",
     "unavailable": "Os documentos compartilhados ainda não estão disponíveis nesta sala.",
     "loading": "Abrindo os documentos da sala…",
     "waitingEpoch": "Aguardando o anfitrião da sala preparar os documentos compartilhados.",

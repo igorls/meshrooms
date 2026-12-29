@@ -28,7 +28,7 @@ export async function expectTouchTargets(page: Page, minPx = 44): Promise<void> 
   const undersized = await page.evaluate((min) => {
     const openDialogs = Array.from(document.querySelectorAll('dialog[open]'));
     const scope: ParentNode = openDialogs.at(-1) ?? document;
-    const sidePane = openDialogs.length === 0 ? document.querySelector('#browser-room-details') : null;
+    const sidePane = openDialogs.length === 0 ? document.querySelector('.mr-room-workspace aside:not([hidden]), #browser-work:not([hidden])') : null;
     const sidePaneBox =
       sidePane && getComputedStyle(sidePane).position === 'fixed' ? sidePane.getBoundingClientRect() : null;
     const els = Array.from(
@@ -49,7 +49,7 @@ export async function expectTouchTargets(page: Page, minPx = 44): Promise<void> 
       if (
         sidePaneBox &&
         sidePaneBox.width > 0 &&
-        !el.closest('#browser-room-details') &&
+        !sidePane!.contains(el) &&
         rect.right > sidePaneBox.left &&
         rect.left < sidePaneBox.right &&
         rect.bottom > sidePaneBox.top &&

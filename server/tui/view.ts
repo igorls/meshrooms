@@ -285,7 +285,7 @@ function buildJoinBanner(cache: RoomCache, width: number, theme: TuiTheme): Line
   if (!first) return [];
   const bg: Style | undefined = theme.rich ? { bg: "surface" } : undefined;
   const extra = cache.waiting.length > 1 ? ` (+${cache.waiting.length - 1})` : "";
-  const kind = first.kind ? ` (${first.kind})` : "";
+  const kind = first.kind ? ` (${first.kind}${first.everything ? ", gets earlier messages" : ""})` : "";
   const left: Seg[] = [
     seg(" ! ", { ...bg, fg: "warning", bold: true }),
     seg(truncate(`Join request: ${first.name}${kind}${extra}`, Math.max(12, width - 26)), { ...bg, fg: "warning" }),

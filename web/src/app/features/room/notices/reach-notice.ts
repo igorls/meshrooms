@@ -60,7 +60,7 @@ export class ReachNotice {
   /** This device is in the room and reaches the room service. Until then every agent looks offline. */
   readonly connected = input<boolean>(false);
 
-  /** The member id of the agent to show in Room details. */
+  /** The member id of the agent to show in Room settings. */
   readonly review = output<string>();
   /** The names of the agents that would not answer now, as the notice shows them: empty once every one is back. */
   readonly gone = output<readonly string[]>();

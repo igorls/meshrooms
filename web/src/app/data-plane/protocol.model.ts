@@ -60,7 +60,10 @@ import type {
   BrowserDevice,
   BrowserMember,
   FormerDevice,
+  HostHandover,
   JoinRequest,
+  NewcomerMode,
+  NewcomersView,
   RenameNotice,
   RoomRenameNotice,
   RoomSettings,
@@ -203,8 +206,8 @@ export interface Health {
 }
 
 export type RoomInfo =
-  | { readonly title: string; readonly historyForNewcomers?: boolean; readonly closed?: undefined }
-  | { readonly closed: string; readonly title?: undefined; readonly historyForNewcomers?: undefined };
+  | { readonly title: string; readonly newcomers?: NewcomerMode; readonly closed?: undefined }
+  | { readonly closed: string; readonly title?: undefined; readonly newcomers?: undefined };
 
 export interface TimelineView {
   readonly zoom: TimelineZoom;
@@ -451,6 +454,26 @@ export type TimelineRowView =
       readonly estimate: number;
     }
   | {
+      /** The earlier history was shared with a member, or opened to whoever the host admits: a divider everyone sees. */
+      readonly kind: 'history-line';
+      readonly key: string;
+      readonly history: 'shared' | 'opened';
+      readonly sharedName: string | null;
+      readonly sharedIsSelf: boolean;
+      readonly at: number;
+      readonly estimate: number;
+    }
+  | {
+      /** The room went to another person: a divider everyone sees. `by`: who handed it over, where this device knows. */
+      readonly kind: 'host-line';
+      readonly key: string;
+      readonly hostName: string | null;
+      readonly hostIsSelf: boolean;
+      readonly by: { readonly name: string | null; readonly isSelf: boolean } | null;
+      readonly at: number;
+      readonly estimate: number;
+    }
+  | {
       /** The host renamed the room: a divider across the conversation, not a message. */
       readonly kind: 'room-rename-line';
       readonly key: string;
@@ -492,6 +515,10 @@ export type TimelineRowView =
       readonly options: readonly DecisionOption[];
       readonly askAgents: boolean | readonly string[];
       readonly closesAt: number | null;
+      /** What the host's rules make of it while open (decision-rules.ts). */
+      readonly roomClosesAt?: number;
+      readonly votesNeeded?: number;
+      readonly settlesAt?: number;
       readonly createdBy: string;
       readonly creatorName: string | null;
       readonly creatorKnown: boolean;
@@ -549,7 +576,8 @@ export type TimelineRowView =
   | {
       readonly kind: 'history-note';
       readonly key: string;
-      readonly noteKind: 'gap' | 'equivocation' | 'collision';
+      /** `unshared`, `getting` and `waiting`: the messages from before the viewer joined (RoomTrustView.earlier). */
+      readonly noteKind: 'gap' | 'equivocation' | 'collision' | 'unshared' | 'getting' | 'waiting';
       readonly deviceId?: string;
       readonly messageId?: string;
       readonly messageKey?: string;
@@ -594,6 +622,7 @@ export interface StatusParts {
   readonly hostOnline: boolean;
   readonly memberId: string | undefined;
   readonly ownerId: string | undefined;
+  readonly adminIds: readonly string[];
   readonly deviceId: string;
   readonly request: JoinRequest | undefined;
   readonly requests: readonly JoinRequest[];
@@ -621,6 +650,12 @@ export interface StatusParts {
   readonly relayUrl: string | undefined;
 }
 
+/** What the host ticked to share with whom it admits or adds. */
+export interface ShareTicks {
+  readonly workspace?: boolean;
+  readonly history?: boolean;
+}
+
 export interface RoomTrustView {
   readonly unconfirmed: readonly string[];
   readonly waiting: boolean;
@@ -633,8 +668,8 @@ export interface RoomTrustView {
    * them; `full` once so many wait that it makes no more changes to the list until the service accepts them.
    */
   readonly unpublished?: 'retrying' | 'full';
-  /** Host only: what it asked for that its signed device list does not carry yet (history for newcomers, workspace shares). */
-  readonly asked?: { readonly history?: boolean; readonly share?: readonly string[] };
+  /** Host only: what it asked for that its signed device list does not carry yet (what new members can see, workspace shares). */
+  readonly asked?: { readonly history?: NewcomerMode; readonly share?: readonly string[] };
   /** Host only: what it asked for was dropped unsigned, as another device became the room's host first. */
   readonly askDropped?: boolean;
   /** This device can no longer verify the room's roster and takes none until it joins again with the host's link. */
@@ -657,6 +692,12 @@ export interface RoomTrustView {
   readonly ignoredRoster?: boolean;
   /** The verified roster's host device, for the pin in agent links this device makes. */
   readonly host?: string;
+  /** True when this secondary host device can perform same-member host failover (#363/#494). */
+  readonly canFailoverHost?: boolean;
+  /** Room admin only (never the host): true when this device's verified member is listed in `roster.body.admins`. */
+  readonly isAdmin?: boolean;
+  /** True when this capable non-delegated admin device can cryptographically co-publish rosters (`roomAdmins`). */
+  readonly canAdminRoster?: boolean;
   /** The member the verified roster lists this device under, which it signs as; absent until the roster lists it. */
   readonly member?: string;
   /** The fragment for the room link this device shares (`k=…&h=…`), made on this device and never sent to the service. */
@@ -667,6 +708,12 @@ export interface RoomTrustView {
   readonly noWorkspace?: boolean;
   /** Members the documents and canvas are not shared with yet (history off), for the host's share action. */
   readonly withoutWorkspace?: readonly string[];
+  /** What new members can see by the verified roster, and who joined with the earlier history (roster-newcomers.ts). */
+  readonly newcomers?: NewcomersView;
+  /** When the room went to another person, by the device lists this device verified (roster-hosts.ts), oldest first. */
+  readonly handovers?: readonly HostHandover[];
+  /** Messages from before this device's member joined: not shared with it, on their way, or waiting for a device that has them. */
+  readonly earlier?: 'unshared' | 'getting' | 'waiting';
   /** Waiting companions a device of their member vouched for by a statement this device checked for exactly that key. */
   readonly attestedRequests?: readonly string[];
   /** Devices trusted on a certificate alone: listed once the host's device signs its next roster (device-listing.ts). */
@@ -702,10 +749,21 @@ export interface SharedFileEntryView {
   readonly at: number;
 }
 
+/** A message that carries images, with all of them: a picture sent again is here again, under each message. */
+export interface ImageMessageView {
+  readonly messageId: string;
+  readonly authorId: string;
+  readonly authorName: string | null;
+  readonly at: number;
+  readonly images: readonly AttachmentRef[];
+}
+
 export interface FilesDelta {
   readonly files: Readonly<Record<string, FileView>>;
   readonly evicted: readonly string[];
   readonly sharedFiles?: readonly SharedFileEntryView[];
+  /** Oldest first, as the conversation runs. */
+  readonly imageMessages?: readonly ImageMessageView[];
 }
 
 export type MessageRowView = Extract<TimelineRowView, { readonly kind: 'message' }>;
@@ -1010,8 +1068,8 @@ export interface LocalAgentsApi {
   sessions(harness: HarnessId): Promise<SessionListing>;
   create(input: { readonly name: string; readonly harness: HarnessId; readonly model?: string }): Promise<LocalAgent>;
   remove(identityId: string): Promise<void>;
-  /** `shareWorkspace`: the host's tick, with history for newcomers off, to share the room's documents and canvas. */
-  putIntoRoom(roomId: string, identityId: string, shareWorkspace?: boolean): Promise<{ readonly state: 'connected' | 'waiting' }>;
+  /** `share`: the host's ticks, for the room's documents and canvas and for its earlier messages, tasks and decisions. */
+  putIntoRoom(roomId: string, identityId: string, share?: ShareTicks): Promise<{ readonly state: 'connected' | 'waiting' }>;
   bind(roomId: string, member: string, session: string): Promise<{ readonly state: 'bound' | 'starting' } | { readonly approval: 'pending' }>;
   unbind(roomId: string, member: string): Promise<{ readonly wakes: string }>;
 }

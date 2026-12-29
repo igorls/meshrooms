@@ -14,6 +14,7 @@ import { NO_ROSTER_CLAIM, TrustedDevices } from './roster-trust';
 import { nextMemberJoins, stampAdmissions } from './roster-stamp';
 import { acceptDelegations, listsDevice } from './roster-check';
 import { deviceHasWorkspace } from './roster-workspace';
+import { hostFailoverRoster, hostTransferRoster } from './roster-publish';
 import type { RoomStatus } from './protocol';
 import { buildTopicAssignOp, curationRoomContextFrom, foldTopicCuration, type TopicCurationState } from './topic-curation';
 
@@ -678,7 +679,8 @@ describe('the browser engine (peers.ts)', () => {
 
   test('a host transfer carries the waiting devices', async () => {
     const me1 = await self(), next = await fresh(), guest = await fresh();
-    const { engine, calls } = await engineWith();
+    const { engine, calls } = await engineWith({ now: 30_000 }, (action, payload) =>
+      action === 'roster-publish' ? { roster: payload.roster } : {});
     const v1 = await rosterBy(me1, 1, [entryOf(me1, me, 1000), entryOf(next, me, 1500)], { waiting: [entryOf(guest, them, 2000, null)], at: 2000 });
     await engine.update(statusWith({ ownerId: me, roster: v1, devices: [recordOf(me1, me), recordOf(next, me, 's-next'), recordOf(guest, them, 's-guest', null)] }));
     expect(engine.verifiedRoster).toEqual(v1);
@@ -779,6 +781,38 @@ describe('the browser engine (peers.ts)', () => {
     expect(fresh.ncEntry).toMatchObject({ memberId: fresh.freshMember });
     expect(await ask(fresh.engine, fresh.nc.id)).toEqual([]);
     await fresh.engine.close();
+  });
+});
+
+describe('a member gets the earlier history when it joins or never (roster-newcomers.ts)', () => {
+  test('a roster that adds a member with it verifies; one that gives it to a member already there does not', async () => {
+    const host = await fresh(), a = await fresh(), hostEntry = entryOf(host, them, 1000);
+    const next = async (prev: SignedRoster, devices: RosterEntry[], joins: MemberJoin[]) => signRoster({
+      v: 1, room: roomId, version: prev.body.version + 1, prev: await hashRosterBody(prev.body), at: prev.body.at + 1, host: host.id,
+      devices: [...devices].sort((x, y) => x.id.localeCompare(y.id)), removed: [], memberJoins: [...joins].sort((x, y) => (x.id < y.id ? -1 : 1)),
+    }, host.sign);
+    const v1 = await rosterBy(host, 1, [hostEntry]), first = v1.body.memberJoins!;
+    const both = [hostEntry, entryOf(a, me, 2000)];
+    const withIt = await next(v1, both, [...first, { id: me, at: 2000, history: true }]);
+    expect((await verify(withIt, v1)).ok).toBe(true);
+    const without = await next(v1, both, [...first, { id: me, at: 2000 }]);
+    expect((await verify(without, v1)).ok).toBe(true);
+    const later = await next(without, both, [...first, { id: me, at: 2000, history: true }]);
+    expect(await verify(later, without)).toMatchObject({ ok: false, reason: expect.stringContaining('the earlier history after it joined') });
+    const bad = await next(v1, both, [...first, { id: me, at: 2000, history: 5 as never }]);
+    expect(await verify(bad, v1)).toMatchObject({ ok: false, reason: 'Malformed roster history share' });
+  });
+
+  test('handing the room to another host, or to another device of the host, keeps the setting and who joined with it', async () => {
+    const host = await fresh(), a = await fresh(), devices = [entryOf(host, them, 1000), entryOf(a, me, 2000)].sort((x, y) => x.id.localeCompare(y.id));
+    const joins: MemberJoin[] = [{ id: them, at: 1000 }, { id: me, at: 2000, history: true as const }].sort((x, y) => (x.id < y.id ? -1 : 1));
+    for (const setting of [{ newcomersSeeAll: 5000 }, { historyForNewcomers: true as const, historySince: 6000 }, {}]) {
+      const v1 = await signRoster({ v: 1, room: roomId, version: 1, prev: '', at: Date.now(), host: host.id, devices, removed: [], memberJoins: joins, ...setting }, host.sign);
+      const { historyForNewcomers, historySince, newcomersSeeAll, memberJoins, host: next } = (await hostTransferRoster(roomId, v1, a.id, Date.now(), host.sign)).body;
+      expect({ next, memberJoins, set: JSON.parse(JSON.stringify({ historyForNewcomers, historySince, newcomersSeeAll })) }).toEqual({ next: a.id, memberJoins: joins, set: setting });
+      expect((await verify(await hostTransferRoster(roomId, v1, a.id, Date.now(), host.sign), v1)).ok).toBe(true);
+      expect((await hostFailoverRoster(roomId, v1, a.id, Date.now(), a.sign)).body).toMatchObject({ host: a.id, memberJoins: joins, ...setting });
+    }
   });
 });
 

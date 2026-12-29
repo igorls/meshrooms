@@ -94,6 +94,8 @@ test.describe('M2 detached new-messages pill & unread divider position @F10 @F11
     await expect(hostRoom.requestRow('Grace')).toBeVisible({ timeout: 15_000 });
     await hostRoom.admitButton('Grace').click();
     await expect(guestRoom.title()).toHaveText('Unread Position', { timeout: 15_000 });
+    // Work closed: beside the chat its first page lists what needs you, instead of the bar this test looks at.
+    await guestRoom.closePanel();
 
     for (let i = 1; i <= 25; i++) {
       await hostComposer.sendMessage(`Warmup message ${i}`);

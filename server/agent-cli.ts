@@ -3216,7 +3216,7 @@ async function personCommand(sub: string, positional: string[], values: Record<s
   if (sub === 'companion') {
     const joined = await joinRoom({ url: link(), kind: 'companion', label: 'Meshrooms app' }, ensureRunner, folder);
     return { ...joined, ...(joined.state === 'waiting' ? { next: joined.code
-      ? `On a device of yours that is already in this room, open Room details, then Add another device, and enter ${joined.code}.`
+      ? `On a device of yours that is already in this room, open Room settings, then You in this room, then Add another device, and enter ${joined.code}.`
       : 'Run person rooms in a moment for the code to enter on your other device.' } : {}) };
   }
   // The app's half of pairing with the person's browser. The browser's secret comes on stdin (one line), never on the

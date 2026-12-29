@@ -1,8 +1,8 @@
-/* The room's side panels (room details and this work, tasks, decisions, documents, canvas) come in from the edge they
+/* The parts of the room's one side panel, Work (its first page, tasks, decisions, files, canvas) come in from the edge they
    sit on and leave the same way. Beside the conversation a panel slides its whole width and the conversation's edge
    travels with it, both ways. Where a panel covers the conversation instead, it slides a little way in from that edge
    as it fades in, and on closing the conversation is back at once while the panel slides out over it.
-   Going from one panel to another, the new one is already in place and the old one dissolves off it.
+   Going from one part to another, the new one is already in place and the old one dissolves off it.
 
    Each panel is hidden with the hidden attribute: on the component's own element, or on the aside inside it for the
    panels built on the shared side panel. The display change is part of the transition, so a hidden panel stays drawn
@@ -72,7 +72,7 @@
   transition: display var(--dur-panel-out) allow-discrete;
 }
 
-/* Room details sits in the row like the others, covering the conversation without a sheet's edge or shadow... */
+/* Work's first page sits in the row like the others, covering the conversation without a sheet's edge or shadow... */
 .mr-room-workspace > mr-side-pane[hidden] {
   position: absolute;
   inset-block: 0;

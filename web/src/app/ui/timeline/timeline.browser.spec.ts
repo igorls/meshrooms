@@ -221,6 +221,31 @@ describe('mr-timeline (M2 virtualized transcript)', () => {
     expect(positions).toEqual([false, true]);
   });
 
+  it('is where the reader left it after a panel covered it (not drawn for a while)', async () => {
+    const fixture = TestBed.createComponent(TimelineHost);
+    fixture.componentInstance.seed(60);
+    await fixture.whenStable();
+    await settleLayout();
+    const box = fixture.nativeElement.querySelector('.host-box') as HTMLElement;
+    const scroller = fixture.nativeElement.querySelector('.mr-timeline__scroller') as HTMLElement;
+    const cover = async (): Promise<void> => {
+      box.style.display = 'none';
+      await settleLayout(150);
+      box.style.display = '';
+      await settleLayout(150);
+    };
+    const fromEnd = (): number => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+
+    await cover();
+    expect(fromEnd()).toBeLessThan(2);
+
+    scroller.scrollTop = Math.round(scroller.scrollHeight / 2);
+    await settleLayout(150);
+    const middle = scroller.scrollTop;
+    await cover();
+    expect(Math.abs(scroller.scrollTop - middle)).toBeLessThan(2);
+  });
+
   it('follows appends only when atLiveEnd is true and preserves anchor on prepend', async () => {
     const fixture = TestBed.createComponent(TimelineHost);
     fixture.componentInstance.seed(120);

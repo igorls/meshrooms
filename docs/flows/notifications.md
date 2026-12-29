@@ -79,7 +79,7 @@ What the page offers:
 - the master switch, and a pause for an hour or until tomorrow morning (also in the app's tray menu, and
   `person notify-pause --for hour|tomorrow|off`);
 - a switch per kind, grouped by tier;
-- each room's message level: Mentions and replies (the default), All messages, or Off. Room details has the same
+- each room's message level: Mentions and replies (the default), All messages, or Off. Room settings has the same
   control for the open room;
 - the sound (all, only when someone is waiting, none), whether message text is shown, and whether a count is shown;
 - quiet hours.

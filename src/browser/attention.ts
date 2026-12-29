@@ -7,6 +7,7 @@
  * Opening a message or a task from the strip marks it seen on this device, and Clear marks all of it seen (decisions
  * included); voting clears a decision anywhere.
  */
+import { deadlineOf } from './decision-rules';
 import { readableMessage } from '../message-display';
 import { mentionedIds, type Task } from '../collab';
 import type { Participant } from '../room';
@@ -16,6 +17,12 @@ export const MESSAGE_WINDOW_MS = 24 * 60 * 60_000;
 export const TASK_WINDOW_MS = 3 * 24 * 60 * 60_000;
 /** How long an open decision with no deadline asks for a vote. One with a deadline asks until it closes. */
 export const DECISION_WINDOW_MS = 3 * 24 * 60 * 60_000;
+/**
+ * Whether an open decision still asks for votes: until a steward closes it when its asker set a deadline, until the
+ * room's own deadline (decision-rules.ts) when the host set one, and in any case for the window above.
+ */
+export const stillAsks = (d: Pick<Decision, 'closesAt' | 'roomClosesAt' | 'createdAt'>, now: number): boolean =>
+  d.closesAt !== null || (d.roomClosesAt !== undefined && now < d.roomClosesAt) || now - d.createdAt <= DECISION_WINDOW_MS;
 /** How many seen marks a room keeps: enough for a busy day, small enough for localStorage. */
 export const MAX_SEEN = 300;
 
@@ -106,8 +113,8 @@ export function attentionAt(forYou: ForYou[], { memberId, participants, decision
   // Only people's votes count, so only a person is asked for one.
   const asked = viewer?.role === 'human'
     ? decisions.filter(d => d.state === 'open' && !d.votes.some(v => v.memberId === memberId && voteOptionIds(v).length > 0)
-      && (d.closesAt !== null || now - d.createdAt <= DECISION_WINDOW_MS) && !seen.has(decisionMark(d)))
-      .sort((a, b) => (a.closesAt ?? Infinity) - (b.closesAt ?? Infinity) || a.createdAt - b.createdAt)
+      && stillAsks(d, now) && !seen.has(decisionMark(d)))
+      .sort((a, b) => (deadlineOf(a) ?? Infinity) - (deadlineOf(b) ?? Infinity) || a.createdAt - b.createdAt)
     : [];
 
   const review = tasks.filter(t => {
@@ -152,17 +159,25 @@ export function markSeen(roomId: string, current: ReadonlySet<string>, marks: st
  * time and drops what this device has marked seen (`digestNow`), so a digest stays right while only time passes.
  */
 export type DigestMessage = { kind: 'message'; id: string; memberId: string; name: string; how: ForYou['how']; at: number; threadId?: string; topicTag?: string; excerpt?: string };
-export type DigestDecision = { name?: string; context?: string; choices?: { label: string; n: number }[]; kind: 'decision'; key: string; question: string; at: number; closesAt: number | null; topicTag?: string };
+export type DigestDecision = { name?: string; context?: string; choices?: { label: string; n: number }[]; kind: 'decision'; key: string; question: string; at: number; closesAt: number | null; /** `closesAt` is the room's deadline, not one the asker set. */ byRoom?: true; topicTag?: string };
 /** `mark` is the task's seen mark (it names the finish), `name` who finished it. */
 export type DigestTask = { notes?: string; kind: 'task'; id: string; title: string; mark: string; memberId: string; name: string; at: number; topicTag?: string };
-export type DigestItem = DigestMessage | DigestDecision | DigestTask;
+/** `earlier`: from before this person joined, handed to them later (roster-newcomers.ts): listed, and never notified. */
+export type DigestItem = (DigestMessage | DigestDecision | DigestTask) & { earlier?: true };
 export type AttentionDigest = { memberId: string; items: DigestItem[] };
 export type DigestInput = Viewer & {
   messages: (AttentionMessage & { topicTag?: string })[];
   reactions: { messageId: string; memberIds: string[] }[];
   decisions: Decision[];
   tasks: Task[];
+  /** When this person joined the room, on the room service's clock (BrowserMember.joinedAt). */
+  joinedAt?: number;
 };
+
+/** How far an author's clock may run behind and its message still count as sent after someone joined. */
+const EARLIER_SLACK_MS = 5 * 60_000;
+/** Whether something of `at` is from before a person who joined at `joinedAt`, whom nothing of it is news to. */
+export const beforeJoining = (at: number, joinedAt: number | undefined) => joinedAt !== undefined && at < joinedAt - EARLIER_SLACK_MS;
 
 /** A digest names at most this many messages (the newest), decisions and tasks each: a list, not a second history. */
 export const DIGEST_MAX_EACH = 30;
@@ -188,14 +203,15 @@ export function digestOf(input: DigestInput, now: number): AttentionDigest {
   const decisions: DigestDecision[] = a.decisions.slice(0, DIGEST_MAX_EACH).map(d => ({
     kind: 'decision', key: d.key, question: d.question,
     name: nameOf(d.createdBy), context: d.context.slice(0, 2048),
-    choices: d.options.map(o => ({ label: o.label, n: d.tally.tally[o.id] ?? 0 })), at: d.createdAt, closesAt: d.closesAt, ...(d.topicTag ? { topicTag: d.topicTag } : {}),
+    choices: d.options.map(o => ({ label: o.label, n: d.tally.tally[o.id] ?? 0 })), at: d.createdAt, closesAt: deadlineOf(d), ...(d.roomClosesAt !== undefined ? { byRoom: true as const } : {}), ...(d.topicTag ? { topicTag: d.topicTag } : {}),
   }));
   const tasks: DigestTask[] = a.tasks.slice(-DIGEST_MAX_EACH).map(t => {
     const finish = finishOf(t);
     return { kind: 'task', id: t.id, title: t.title, notes: t.notes.slice(0, 2048), mark: taskMark(t), memberId: finish.by, name: nameOf(finish.by), at: Date.parse(finish.at),
       ...(t.topicTag ? { topicTag: t.topicTag } : {}) };
   });
-  return { memberId: input.memberId, items: [...messages, ...decisions, ...tasks] };
+  const items: DigestItem[] = [...messages, ...decisions, ...tasks];
+  return { memberId: input.memberId, items: items.map(i => beforeJoining(i.at, input.joinedAt) ? { ...i, earlier: true as const } : i) };
 }
 
 /** The seen mark of a digest item, as `markSeen` takes it. */
@@ -209,7 +225,7 @@ export function digestNow(digest: AttentionDigest | undefined, seen: ReadonlySet
     if (item.kind === 'message') return now - item.at <= MESSAGE_WINDOW_MS;
     // A decision with a deadline asks until a steward closes it (an operation, which makes a new digest); one
     // without asks for its window. The same rule the room applies to its own list.
-    if (item.kind === 'decision') return item.closesAt !== null || now - item.at <= DECISION_WINDOW_MS;
+    if (item.kind === 'decision') return (item.closesAt !== null && (!item.byRoom || now < item.closesAt)) || now - item.at <= DECISION_WINDOW_MS;
     return now - item.at <= TASK_WINDOW_MS;
   });
 }
@@ -222,7 +238,7 @@ export function isDigest(value: unknown): value is AttentionDigest {
   const d = value as AttentionDigest | null;
   if (!d || typeof d !== 'object' || !str(d.memberId, 100) || !Array.isArray(d.items) || d.items.length > DIGEST_MAX_EACH * 3) return false;
   return d.items.every((i: DigestItem | null) => {
-    if (!i || typeof i !== 'object' || !time(i.at) || !optStr(i.topicTag)) return false;
+    if (!i || typeof i !== 'object' || !time(i.at) || !optStr(i.topicTag) || (i.earlier !== undefined && i.earlier !== true)) return false;
     if (i.kind === 'message') return str(i.id, 100) && str(i.memberId, 100) && str(i.name, 200) && (i.how === 'mention' || i.how === 'reply' || i.how === 'needs-human') && optStr(i.threadId) && optStr(i.excerpt);
     if (i.kind === 'decision') return optStr(i.name) && (i.context === undefined || str(i.context, 2048))
       && (i.choices === undefined || (Array.isArray(i.choices) && i.choices.length <= 100 && i.choices.every(c => c && str(c.label) && Number.isSafeInteger(c.n) && c.n >= 0)))

@@ -3,6 +3,7 @@ import { isValidTopicTag } from './work-topics';
 import { validStateAudience, type StateAudience } from './audience';
 import { canonicalJson } from './relay-crypto';
 import { sha256Hex } from './sha256';
+import { deadlineOf, ruledClose, type DecisionRules, type RuledClose } from './decision-rules';
 
 /**
  * Browser-room decisions: a question the room settles by majority of people's votes. Agents open them (the multiplayer
@@ -69,6 +70,8 @@ export type RoomMembers = {
   former?: { id: string; role?: 'human' | 'agent' }[];
   /** When false, members whose `joinedAt` is after a members-only decision's audience cannot see it and do not count in `people`. */
   historyForNewcomers?: boolean;
+  /** The host's rules for when decisions close (decision-rules.ts). They change when one closes, never what a close is checked for. */
+  rules?: DecisionRules;
 };
 export type Vote = { op: string; hash?: string; memberId: string; optionId: string | null; optionIds?: readonly string[]; comment: string; at: number; counts: boolean };
 export type Decision = {
@@ -87,7 +90,7 @@ export type Decision = {
   contested?: boolean;
   /** SHA-256 hashes of pinned ballots referenced by a standing close that this device does not yet hold. */
   missingPins?: string[];
-};
+} & Omit<RuledClose, 'settled'>;
 
 export const MAX_DECISION_OPS = 8000;
 /**
@@ -620,6 +623,9 @@ export function foldDecisions(ops: (DecisionBody | VoteBody)[], room: RoomMember
     const eligiblePeople = visiblePeopleCount(people, confirmed, opsByDecision.get(key) ?? [], first, room.historyForNewcomers);
     const live = tallyVotes(current.options, votes, eligiblePeople, multiSelect);
 
+    const ruled = current.state === 'open'
+      ? ruledClose(room.rules, live, votes, { closesAt: current.closesAt, createdAt: first.at }) : { settled: true };
+
     let uncounted = 0;
     let verified = true;
     let missingPins: string[] | undefined;
@@ -645,7 +651,7 @@ export function foldDecisions(ops: (DecisionBody | VoteBody)[], room: RoomMember
       closesAt: current.closesAt, state: current.state, ...(current.outcome ? { outcome: current.outcome } : {}),
       ...(first.topicTag ? { topicTag: first.topicTag } : {}), createdBy: first.memberId, createdAt: first.at,
       updatedAt: current.at, revision: current.revision, votes, tally: current.outcome ?? live.tally,
-      settled: current.state !== 'open' || live.settled, verified, uncounted,
+      ...ruled, verified, uncounted,
       ...(headHashes ? { headHashes } : {}),
       ...(contested ? { contested: true } : {}),
       ...(missingPins ? { missingPins } : {}),
@@ -654,8 +660,15 @@ export function foldDecisions(ops: (DecisionBody | VoteBody)[], room: RoomMember
   return decisions.sort((a, b) => a.createdAt - b.createdAt || compareStr(a.id, b.id));
 }
 
-/** Whether a steward's device should close a decision now: a majority is reached (the result can no longer change) or the deadline passed. */
-export function due(decision: Decision, now: number) { return decision.state === 'open' && (decision.settled || (decision.closesAt !== null && now >= decision.closesAt)); }
+/**
+ * Whether a steward's device should close a decision now: a majority is reached (the result can no longer change), the
+ * votes the host asked for are in and one option leads, or its deadline (its own or the room's) passed.
+ */
+export function due(decision: Decision, now: number) {
+  const deadline = deadlineOf(decision);
+  return decision.state === 'open' && (decision.settled || (decision.settlesAt !== undefined && now >= decision.settlesAt)
+    || (deadline !== null && now >= deadline));
+}
 
 type Author = { roomId: string; deviceId: string; memberId: string };
 const stampOf = (a: Author & { id?: string }) => ({ roomId: a.roomId, id: a.id ?? crypto.randomUUID(), deviceId: a.deviceId, memberId: a.memberId, at: Date.now() });

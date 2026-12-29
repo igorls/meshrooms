@@ -44,15 +44,15 @@ test.describe('A room wears one of the logo\'s caps, in a color the person can c
     await expect(shell.roomLink('Customer app').locator('mr-room-glyph')).toHaveClass(/is-resting/);
     await shot('1-rail-open');
 
-    // The header carries the same cap, and it opens the six colors.
+    // The header carries the same cap; Room settings, which its button opens, has the six colors.
     const own = await glyph.getAttribute('data-tone');
-    const button = page.locator('[data-room-color]');
+    const button = room.titleButton();
     await expect(button.locator('mr-room-glyph')).toHaveAttribute('data-tone', own!);
     await button.click();
     const group = page.getByRole('radiogroup', { name: 'Room color' });
     await expect(group).toBeVisible();
     await expect(group.getByRole('radio')).toHaveCount(6);
-    await expect(group.getByRole('radio', { checked: true })).toBeFocused();
+    await expect(group.getByRole('radio', { checked: true })).toHaveCount(1);
     await shot('2-picker');
 
     const next = String((Number(own) + 2) % 6);

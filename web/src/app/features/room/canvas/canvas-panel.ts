@@ -59,6 +59,7 @@ import { CanvasOutline } from './canvas-outline';
 import { CanvasStore, type CanvasTool, type CanvasViewMode } from './canvas-store';
 import { buildRendererStrings, resolveCanvasTheme } from './canvas-theme';
 import { Tooltip } from '../../../ui/tooltip/tooltip';
+import { WorkNav } from '../side-pane/work-nav';
 
 type GestureState =
   | { readonly kind: 'none' }
@@ -90,6 +91,7 @@ type GestureState =
     CanvasCardPicker,
     CanvasOutline,
     Tooltip,
+    WorkNav,
   ],
   providers: [CanvasStore],
   templateUrl: './canvas-panel.html',
@@ -546,7 +548,7 @@ export class CanvasPanel {
       this.sidePanel?.openWork({ kind: 'decision', key: ref.id });
       this.openDecision.emit(ref.id);
     } else if (ref.kind === 'document') {
-      this.sidePanel?.openDocuments('canvas');
+      this.sidePanel?.openDocuments();
       this.openDocument.emit(ref.id);
     } else {
       this.openMessage.emit(ref.id);

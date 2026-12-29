@@ -5,6 +5,8 @@ import { vi } from 'vitest';
 import { BOOT_NAMESPACES } from '../../../../i18n/catalog.generated';
 import { DATA_PLANE, type DataPlane } from '../../../data-plane/data-plane';
 import { loadCatalog } from '../../../platform/i18n/catalog-loader';
+import type { MemberView } from '../../../ui/avatar/avatar';
+import { SidePanelStore } from '../../../state/prefs/side-panel-store';
 import { RoomHeader } from './room-header';
 
 const ROOM_ID = '11111111-1111-4111-8111-111111111111';
@@ -14,7 +16,7 @@ const plane: DataPlane = {
   label: 'Meshrooms',
   start: async () => ({ deviceId: 'd-self', recent: [], name: 'Ada' }),
   health: async () => ({}),
-  roomInfo: async () => ({ title: 'Core Room', historyForNewcomers: false }),
+  roomInfo: async () => ({ title: 'Core Room' }),
   roomOrigin: () => 'http://localhost',
   open: async () => undefined,
   close: async () => undefined,
@@ -143,5 +145,58 @@ describe('RoomHeader: the actions menu while its code arrives', () => {
     await arrive(fixture);
     await fixture.whenStable();
     expect(document.activeElement).toBe(invite);
+  });
+});
+
+describe('RoomHeader: what is in the bar', () => {
+  beforeEach(() => {
+    TestBed.inject(SidePanelStore).resetInMemory();
+    TestBed.resetTestingModule();
+  });
+
+  it('opens Room settings from the name and the members from the button that says so', async () => {
+    const { fixture, el } = await render();
+    const faces: MemberView[] = [
+      { id: 'a-1', name: 'Scout', initials: 'S', role: 'agent' } as unknown as MemberView,
+      { id: 'm-1', name: 'Ada', initials: 'A', role: 'human' } as unknown as MemberView,
+    ];
+    fixture.componentRef.setInput('faces', faces);
+    fixture.componentRef.setInput('peopleCount', 5);
+    fixture.componentRef.setInput('agentsCount', 2);
+    await fixture.whenStable();
+    const asked: string[] = [];
+    fixture.componentInstance.settingsRequested.subscribe(page => asked.push(page));
+
+    const name = el.querySelector<HTMLButtonElement>('button[data-room-settings]')!;
+    expect(name.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(name.textContent).toContain('Core Room');
+    const members = el.querySelector<HTMLButtonElement>('button[data-room-members]')!;
+    expect(members.textContent).toContain('Members');
+    expect(members.textContent).toContain('7');
+    expect(members.querySelectorAll('mr-avatar').length).toBe(2);
+    name.click();
+    members.click();
+    expect(asked).toEqual(['general', 'members']);
+  });
+
+  it('opens and closes the Work panel, and counts what waits for this person only while it is closed', async () => {
+    const { fixture, el } = await render();
+    fixture.componentRef.setInput('needsYou', 3);
+    await fixture.whenStable();
+    const panel = TestBed.inject(SidePanelStore);
+    const work = el.querySelector<HTMLButtonElement>('button[data-room-work]')!;
+    expect(work.getAttribute('aria-expanded')).toBe('false');
+    expect(work.textContent).toContain('3');
+    work.click();
+    await fixture.whenStable();
+    expect(panel.kind()).toBe('home');
+    expect(work.getAttribute('aria-expanded')).toBe('true');
+    expect(work.textContent).not.toContain('3');
+    // Any part of the panel is Work: the button closes it from there too.
+    panel.openTasks();
+    await fixture.whenStable();
+    work.click();
+    await fixture.whenStable();
+    expect(panel.isOpen()).toBe(false);
   });
 });

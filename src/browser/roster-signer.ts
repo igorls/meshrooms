@@ -3,7 +3,7 @@
  * what the roster and the rosters kept before it say. Reached through roster-check.ts, so the room page loads it with
  * the other roster checks, out of the first page load; a device holds a verified roster only once those are loaded.
  */
-import { rosterKnown } from './roster-crypto';
+import { canDeviceAdminRoster, rosterKnown } from './roster-crypto';
 import type { SignedRoster } from './relay-crypto';
 import type { FormerDevice } from './protocol';
 import type { TrustedDevices } from './roster-trust';
@@ -103,17 +103,20 @@ export type PriorHostTenure = {
   toVersion: number;
 };
 
-/** Verified prior host tenures and the roster version where the current host's active tenure began. */
+/** Verified prior host & admin tenures and the roster versions where active tenures began. */
 export type VerifiedHostChain = {
   trustedPriorHosts?: Record<string, PriorHostTenure[]>;
   currentHostFromVersion: number;
+  trustedPriorAdmins?: Record<string, PriorHostTenure[]>;
+  currentAdminFromVersion?: Record<string, number>;
 };
 
 /**
  * Extracts every former host's verified signing key and roster-version tenure bounds `[fromVersion, toVersion]`
  * from the verified roster chain (`history` + `roster`), plus `currentHostFromVersion` where `roster.body.host`'s
- * current uninterrupted tenure began. Each host transfer step `v_N (host A) -> v_{N+1} (host B, signed by A)`
- * partitions authority disjointly: `A` up to `v_N`, `B` from `v_{N+1}` onward.
+ * current uninterrupted tenure began, and likewise verified historical & active tenures for room admin devices
+ * (`canDeviceAdminRoster`) for VFS epoch >= 2 verification. Each host transfer step `v_N (host A) -> v_{N+1}
+ * (host B, signed by A)` partitions authority disjointly: `A` up to `v_N`, `B` from `v_{N+1}` onward.
  */
 export function verifiedPriorHosts(input: {
   roster: SignedRoster;
@@ -134,6 +137,20 @@ export function verifiedPriorHosts(input: {
   let runFrom = 1;
   const prior: Record<string, PriorHostTenure[]> = {};
 
+  const activeAdminRuns = new Map<string, { sign: string; fromVersion: number }>();
+  const priorAdmins: Record<string, PriorHostTenure[]> = {};
+  const eligibleAdminsOf = (r: SignedRoster): Map<string, string> => {
+    const out = new Map<string, string>();
+    if (!r.body.admins?.length) return out;
+    for (const d of r.body.devices) {
+      if (canDeviceAdminRoster(r.body, d.id)) out.set(d.id, d.sign);
+    }
+    return out;
+  };
+  for (const [devId, sign] of eligibleAdminsOf(first)) {
+    activeAdminRuns.set(devId, { sign, fromVersion: first.body.version });
+  }
+
   for (let i = 1; i < chain.length; i++) {
     const prev = chain[i - 1]!, curr = chain[i]!;
     if (curr.body.host !== runHost) {
@@ -150,10 +167,35 @@ export function verifiedPriorHosts(input: {
     } else if (!runSign) {
       runSign = curr.body.devices.find(d => d.id === runHost)?.sign;
     }
+
+    const currAdmins = eligibleAdminsOf(curr);
+    for (const [devId, run] of [...activeAdminRuns]) {
+      const nextSign = currAdmins.get(devId);
+      if (!nextSign || nextSign !== run.sign) {
+        (priorAdmins[devId] ??= []).push({
+          signPublicKey: run.sign,
+          fromVersion: run.fromVersion,
+          toVersion: prev.body.version,
+        });
+        activeAdminRuns.delete(devId);
+      }
+    }
+    for (const [devId, sign] of currAdmins) {
+      if (!activeAdminRuns.has(devId)) {
+        activeAdminRuns.set(devId, { sign, fromVersion: curr.body.version });
+      }
+    }
+  }
+
+  const currentAdminFromVersion: Record<string, number> = {};
+  for (const [devId, run] of activeAdminRuns) {
+    currentAdminFromVersion[devId] = run.fromVersion;
   }
 
   return {
     ...(Object.keys(prior).length > 0 ? { trustedPriorHosts: prior } : {}),
     currentHostFromVersion: runFrom,
+    ...(Object.keys(priorAdmins).length > 0 ? { trustedPriorAdmins: priorAdmins } : {}),
+    ...(Object.keys(currentAdminFromVersion).length > 0 ? { currentAdminFromVersion } : {}),
   };
 }

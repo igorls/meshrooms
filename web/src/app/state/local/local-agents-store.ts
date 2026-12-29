@@ -2,6 +2,7 @@ import { Service, computed, inject, signal } from '@angular/core';
 import type { AgentAppListing, CodexDelivery } from '@domain/browser/agent-app-listing';
 import type { HarnessId, HarnessScan, LocalAgent, SessionListing } from '@domain/browser/source';
 import { DATA_PLANE } from '../../data-plane/data-plane';
+import type { ShareTicks } from '../../data-plane/protocol.model';
 import { Visibility } from '../../platform/visibility';
 
 @Service()
@@ -108,13 +109,13 @@ export class LocalAgentsStore {
     }
   }
 
-  async putIntoRoom(roomId: string, identityId: string, shareWorkspace = false): Promise<{ readonly state: 'connected' | 'waiting' } | null> {
+  async putIntoRoom(roomId: string, identityId: string, share?: ShareTicks): Promise<{ readonly state: 'connected' | 'waiting' } | null> {
     const api = this.plane.localAgents;
     if (!api) return null;
     this._busy.set(true);
     this._error.set(null);
     try {
-      const res = await api.putIntoRoom(roomId, identityId, shareWorkspace);
+      const res = await api.putIntoRoom(roomId, identityId, share);
       await this.refresh(true);
       return res;
     } catch (error) {

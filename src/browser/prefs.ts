@@ -4,7 +4,7 @@
  * browsers keep their preferences.
  */
 import { isPromptHarness, type PromptHarness } from './prompt-harness';
-import type { DetailsTab, TimelineZoom } from './work-stream';
+import type { TimelineZoom } from './work-stream';
 
 export const ANNOUNCED_KEY = 'meshrooms:announced';
 export const SIDE_PANEL_KEY = 'meshrooms:side-panel';
@@ -46,14 +46,21 @@ export function saveAnnouncedRequests(ids: Iterable<string>, storage: Pick<Stora
   try { storage?.setItem(ANNOUNCED_KEY, serializeAnnouncedRequests(ids)); } catch { /* Announced again after a reload. */ }
 }
 
-const DETAILS_TAB_SET = new Set<DetailsTab>(['members', 'shared', 'rules', 'you']);
-export type SavedSidePanel = { panel?: 'details' | 'work' | 'tasks' | 'decisions' | 'documents'; tab?: DetailsTab };
+/** What the side panel was left on. `home` is the Work panel's first page; `closed`, that the person closed the panel. */
+export type SavedSidePanel = { panel?: 'closed' | 'home' | 'tasks' | 'decisions' | 'documents' | 'canvas'; canvasId?: string };
 
+/**
+ * Anything else opens the Work panel's first page: nothing saved yet, and what earlier versions kept (`none`, which left
+ * the room overview showing, `work`, and `details:<tab>`, which is a dialog now).
+ */
 export function parseSidePanel(raw: string | null | undefined): SavedSidePanel {
-  const [panel, tab] = (raw || '').split(':');
-  if (panel === 'tasks' || panel === 'decisions' || panel === 'work' || panel === 'documents') return { panel };
-  if (panel === 'details') return { panel, ...(DETAILS_TAB_SET.has(tab as DetailsTab) ? { tab: tab as DetailsTab } : {}) };
-  return {};
+  const value = raw || '';
+  if (value === 'closed' || value === 'tasks' || value === 'decisions' || value === 'documents') return { panel: value };
+  if (value === 'canvas' || value.startsWith('canvas:')) {
+    const canvasId = value.slice(7);
+    return { panel: 'canvas', ...(canvasId ? { canvasId } : {}) };
+  }
+  return { panel: 'home' };
 }
 export function readSidePanel(wide = true, storage: StorageRead | undefined = localStore()): SavedSidePanel {
   if (!wide) return {};

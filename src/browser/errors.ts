@@ -45,13 +45,17 @@ export const DOMAIN_ERROR_CODES = [
   'direct-file-changed',
   'direct-file-too-large',
 
-  // Room ownership & host transfer (`peers.ts`)
+  // Room ownership, multi-admin & host transfer (`peers.ts`)
   'room-not-claimed',
   'host-transfer-no-roster',
   'host-transfer-not-host',
   'host-transfer-target-missing',
   'not-roster-host',
   'host-transfer-unsent',
+  'set-admins-no-roster',
+  'set-admins-not-host',
+  'set-admins-invalid-target',
+  'set-admins-unsent',
   'room-held',
   'admission-roster-upgrading',
   'roster-history-unreadable',

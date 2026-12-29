@@ -6,13 +6,13 @@
  */
 import { canonicalize, canonicalJson, hashRosterBody, MAX_CLAIM_TRANSFERS, type DeviceCapability, type RosterEntry, type RosterTransfer, type SignedRoster } from './relay-crypto';
 import type { MemberCertLimiter } from './roster-bounds';
-import { authorizedHostSignKeys, canDeviceFailoverHost, rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster, verifyRosterHead, verifyRosterTransfer } from './roster-crypto';
+import { authorizedHostSignKeys, authorizedRosterSignKeys, canDeviceAdminRoster, canDeviceFailoverHost, rosterKnown, verifyDelegatedRosterEntry, verifyDeviceCapability, verifyRoster, verifyRosterHead, verifyRosterTransfer } from './roster-crypto';
 
 /** A device signs its own capability statement, and checks the one the room service relays for it, on first use too. */
 export { rosterSignedAt, signDeviceCapability, verifyDeviceCapability } from './roster-crypto';
 import { verifiedPriorHosts, type VerifiedHostChain } from './roster-signer';
 export { formerSigner, rosterSigner, verifiedPriorHosts, type PriorHostTenure, type VerifiedHostChain } from './roster-signer';
-import { compareToAnchor, ROSTER_CATCH_UP_RETRY_MS, ROSTER_MAX_AHEAD_MS, ROSTER_STALE_MS, type RosterClaim } from './roster-trust';
+import { addedActiveAdminDevice, adminsEqual, compareToAnchor, ROSTER_CATCH_UP_RETRY_MS, ROSTER_MAX_AHEAD_MS, ROSTER_STALE_MS, type RosterClaim } from './roster-trust';
 import { HOST_PIN } from './join-proof';
 import { deviceHasWorkspace, workspaceOpen } from './roster-workspace';
 import { VFS_EPOCH_HEADER_SIG_DOMAIN, VFS_KEY_GRANT_SIG_DOMAIN, VFS_KEY_WRAP_SIG_DOMAIN } from './vfs/constants';
@@ -35,15 +35,16 @@ export { messageAudience, rosterServeRule } from './history-roster';
  * transfer list (`cache`).
  */
 export async function proveClaim(roomId: string, roster: SignedRoster, claim: RosterClaim, cache: Map<string, boolean>): Promise<boolean> {
+  const signerKeys = authorizedRosterSignKeys(roster);
   const hostKeys = authorizedHostSignKeys(roster);
-  if (!hostKeys.length || claim.s.length !== 88) return false;
+  if (!signerKeys.length || claim.s.length !== 88) return false;
   const tKey = claim.t?.length ? `|${claim.t.map(tr => `${tr.v}:${tr.h}:${tr.k}:${tr.s}`).join(',')}` : '';
-  const key = `${roomId}|${roster.body.version}|${hostKeys.join(',')}|${claim.v}|${claim.h}|${claim.s}${tKey}`;
+  const key = `${roomId}|${roster.body.version}|${signerKeys.join(',')}|${claim.v}|${claim.h}|${claim.s}${tKey}`;
   let proven = cache.get(key);
   if (proven === undefined) {
     proven = false;
-    for (const hostKey of hostKeys) {
-      if (await verifyRosterHead(hostKey, roomId, claim)) { proven = true; break; }
+    for (const signerKey of signerKeys) {
+      if (await verifyRosterHead(signerKey, roomId, claim)) { proven = true; break; }
     }
     if (!proven && claim.t?.length && claim.v > roster.body.version) {
       const applicable = claim.t.filter(tr => tr.v > roster.body.version && tr.v < claim.v);
@@ -375,7 +376,19 @@ export async function resumeRosterAnchor(input: {
     for (let i = start + 1; i < history.length; i++) {
       const next = history[i]!;
       const consecutive = next.body.version === current.body.version + 1;
-      const step = await verifyRoster(next, { roomId: input.roomId, expectedHostPin: host, legacy: current.body.hv !== 1, ...(consecutive ? { previous: current } : {}) });
+      // Across a local compaction gap, `current` was already verified along the chain from the standalone
+      // self-signed host roster at `history[start]`, so it establishes admin authority (including any companion
+      // admin device added in a pinned admin step before the gap).
+      const gapAdminAuthority = !consecutive && next.body.by !== undefined && current.body.host === host
+        ? current
+        : undefined;
+      const step = await verifyRoster(next, {
+        roomId: input.roomId,
+        expectedHostPin: host,
+        legacy: current.body.hv !== 1,
+        ...(consecutive ? { previous: current } : {}),
+        ...(gapAdminAuthority ? { adminAuthority: gapAdminAuthority } : {}),
+      });
       if (!step.ok) { reason = step.reason; reached = false; break; }
       current = next; host = step.hostDeviceId;
     }
@@ -409,10 +422,17 @@ export async function catchUpRoster(input: {
   now?: number;
 }): Promise<{ reached: SignedRoster; host: string; before?: SignedRoster; handoffs?: SignedRoster[]; reason?: string; gap?: true }> {
   let current = input.anchor, host = input.anchorHost, before: SignedRoster | undefined;
+  let lastSelfSignedHost: SignedRoster | undefined =
+    current.body.by === undefined && current.body.tv === undefined ? current : undefined;
   const handoffByVersion = new Map<number, SignedRoster>();
   const target = input.target ? await targetOf(input.target) : undefined;
   const latest = (input.now ?? Date.now()) + ROSTER_MAX_AHEAD_MS;
-  const withHandoffs = () => handoffByVersion.size ? { handoffs: [...handoffByVersion.values()] } : {};
+  const withHandoffs = () => {
+    if (current.body.by !== undefined && lastSelfSignedHost) {
+      handoffByVersion.set(lastSelfSignedHost.body.version, lastSelfSignedHost);
+    }
+    return handoffByVersion.size ? { handoffs: [...handoffByVersion.values()] } : {};
+  };
   const stop = (reason: string) => ({ reached: current, host, ...(before ? { before } : {}), ...withHandoffs(), reason });
   for (const step of input.steps) {
     let candidate: SignedRoster;
@@ -441,7 +461,14 @@ export async function catchUpRoster(input: {
     if (typeof candidate.body.at === 'number' && candidate.body.at > latest) return stop(`roster version ${version} is dated ahead of this device's clock`);
     const verdict = await verifyRoster(candidate, { roomId: input.roomId, previous: current, expectedHostPin: host, legacy: true, ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}) });
     if (!verdict.ok) return stop(`roster version ${version}: ${verdict.reason}`);
-    if (candidate.body.host !== current.body.host) {
+    if (candidate.body.by === undefined && candidate.body.tv === undefined) {
+      lastSelfSignedHost = candidate;
+    }
+    if (
+      candidate.body.host !== current.body.host
+      || !adminsEqual(candidate.body.admins, current.body.admins)
+      || addedActiveAdminDevice(current, candidate)
+    ) {
       handoffByVersion.set(current.body.version, current);
       handoffByVersion.set(candidate.body.version, candidate);
     }
@@ -548,7 +575,13 @@ export function planDelegatedHaveGrant(input: {
     if (ep > input.have.latestEpoch) {
       if (ep === topCandidate) {
         const tipHost = input.getEpochHost(ep);
-        if (input.isCurrentRosterHost || tipHost === input.roster.body.host) accepted.add(ep);
+        if (
+          input.isCurrentRosterHost
+          || tipHost === input.roster.body.host
+          || (ep >= 2 && !!tipHost && canDeviceAdminRoster(input.roster.body, tipHost) !== undefined)
+        ) {
+          accepted.add(ep);
+        }
       } else if (accepted.has(ep + 1)) {
         accepted.add(ep);
       }
@@ -653,19 +686,38 @@ function isHostCoveredInChain(
   rosterVersion: number | undefined,
   roster: SignedRoster,
   chain: VerifiedHostChain,
+  epoch?: number,
 ): boolean {
+  const allowAdmin = epoch === undefined || epoch >= 2;
   if (rosterVersion !== undefined) {
     if (hostId === roster.body.host && rosterVersion >= chain.currentHostFromVersion && rosterVersion <= roster.body.version) {
       return true;
     }
+    if (allowAdmin && canDeviceAdminRoster(roster.body, hostId) !== undefined) {
+      const adminFrom = chain.currentAdminFromVersion?.[hostId] ?? 1;
+      if (rosterVersion >= adminFrom && rosterVersion <= roster.body.version) return true;
+    }
     const tenures = chain.trustedPriorHosts?.[hostId];
-    return !!tenures?.some(
-      t => rosterVersion >= t.fromVersion && rosterVersion <= t.toVersion && t.toVersion < roster.body.version,
-    );
+    if (tenures?.some(t => rosterVersion >= t.fromVersion && rosterVersion <= t.toVersion && t.toVersion < roster.body.version)) {
+      return true;
+    }
+    if (allowAdmin) {
+      const adminTenures = chain.trustedPriorAdmins?.[hostId];
+      if (adminTenures?.some(t => rosterVersion >= t.fromVersion && rosterVersion <= t.toVersion && t.toVersion < roster.body.version)) {
+        return true;
+      }
+    }
+    return false;
   }
   if (hostId === roster.body.host) return true;
+  if (allowAdmin && canDeviceAdminRoster(roster.body, hostId) !== undefined) return true;
   const tenures = chain.trustedPriorHosts?.[hostId];
-  return !!tenures?.some(t => t.fromVersion <= t.toVersion && t.toVersion < roster.body.version);
+  if (tenures?.some(t => t.fromVersion <= t.toVersion && t.toVersion < roster.body.version)) return true;
+  if (allowAdmin) {
+    const adminTenures = chain.trustedPriorAdmins?.[hostId];
+    if (adminTenures?.some(t => t.fromVersion <= t.toVersion && t.toVersion < roster.body.version)) return true;
+  }
+  return false;
 }
 
 function isHostPinCoveredInChain(
@@ -697,24 +749,28 @@ async function neededIntervalsForKeyPacket(
     if (b.epoch < 1 || keyring.getRecord(b.epoch)) return [];
     if (b.epoch >= keyring.activeEpoch) {
       if (!pinMissing) return [];
-      if (b.hostDeviceId !== roster.body.host) return [];
+      const activeAdmin = b.epoch >= 2 ? canDeviceAdminRoster(roster.body, b.hostDeviceId) : undefined;
+      if (b.hostDeviceId !== roster.body.host && !activeAdmin) return [];
+      const minFrom = b.hostDeviceId === roster.body.host
+        ? chain.currentHostFromVersion
+        : (chain.currentAdminFromVersion?.[b.hostDeviceId] ?? 1);
       if (
-        b.rosterVersion < Math.max(chain.currentHostFromVersion, keyring.highestSeenRosterVersion)
+        b.rosterVersion < Math.max(minFrom, keyring.highestSeenRosterVersion)
         || b.rosterVersion > roster.body.version
       ) {
         return [];
       }
-      const hostSign = roster.body.devices.find(d => d.id === roster.body.host)?.sign;
-      if (!hostSign) return [];
+      const signerSign = activeAdmin?.sign ?? roster.body.devices.find(d => d.id === roster.body.host)?.sign;
+      if (!signerSign) return [];
       const sigOk = await verify(
-        hostSign,
+        signerSign,
         canonicalize({ d: VFS_EPOCH_HEADER_SIG_DOMAIN, body: b }),
         packet.header.signature,
       );
       return sigOk ? [...intervals] : [];
     }
     if (b.rosterVersion < 1 || b.rosterVersion >= roster.body.version) return [];
-    const covered = isHostCoveredInChain(b.hostDeviceId, b.rosterVersion, roster, chain);
+    const covered = isHostCoveredInChain(b.hostDeviceId, b.rosterVersion, roster, chain, b.epoch);
     if (covered && !pinMissing) return [];
     const next = keyring.getRecord(b.epoch + 1);
     if (!next || b.rosterVersion > next.rosterVersion) return [];
@@ -728,11 +784,13 @@ async function neededIntervalsForKeyPacket(
     if (cb.epoch < 1) return [];
     if (!Object.prototype.hasOwnProperty.call(cb.wraps, keyring.selfDeviceId)) return [];
     if (cb.epoch >= keyring.activeEpoch) {
-      if (!pinMissing || cb.senderDeviceId !== roster.body.host) return [];
-      const hostSign = roster.body.devices.find(d => d.id === roster.body.host)?.sign;
-      if (!hostSign) return [];
+      if (!pinMissing) return [];
+      const activeAdmin = cb.epoch >= 2 ? canDeviceAdminRoster(roster.body, cb.senderDeviceId) : undefined;
+      if (cb.senderDeviceId !== roster.body.host && !activeAdmin) return [];
+      const signerSign = activeAdmin?.sign ?? roster.body.devices.find(d => d.id === roster.body.host)?.sign;
+      if (!signerSign) return [];
       const sigOk = await verify(
-        hostSign,
+        signerSign,
         canonicalize({ d: VFS_KEY_WRAP_SIG_DOMAIN, body: cb }),
         packet.chunk.signature,
       );
@@ -741,12 +799,12 @@ async function neededIntervalsForKeyPacket(
     const existing = keyring.getRecord(cb.epoch);
     if (existing) {
       if (existing.headerHash !== cb.headerHash) return [];
-      const covered = isHostCoveredInChain(cb.senderDeviceId, existing.rosterVersion, roster, chain);
+      const covered = isHostCoveredInChain(cb.senderDeviceId, existing.rosterVersion, roster, chain, cb.epoch);
       if (covered && !pinMissing) return [];
       if (pinMissing) return [...intervals];
       return intervals.filter(iv => existing.rosterVersion >= iv.minVersion && existing.rosterVersion <= iv.maxVersion);
     }
-    const covered = isHostCoveredInChain(cb.senderDeviceId, undefined, roster, chain);
+    const covered = isHostCoveredInChain(cb.senderDeviceId, undefined, roster, chain, cb.epoch);
     if (covered && !pinMissing) return [];
     const next = keyring.getRecord(cb.epoch + 1);
     if (!next || next.header.body.prevEpochHash !== cb.headerHash) return [];
@@ -802,7 +860,7 @@ async function neededIntervalsForKeyPacket(
         && eh.rosterVersion <= nextEntry.rosterVersion;
       const isTopForwardTip =
         i === gb.entries.length - 1 && eh.epoch >= keyring.activeEpoch && !heldNext;
-      const covered = isHostCoveredInChain(eh.hostDeviceId, eh.rosterVersion, roster, chain);
+      const covered = isHostCoveredInChain(eh.hostDeviceId, eh.rosterVersion, roster, chain, eh.epoch);
 
       if (matchesHeldNext || matchesStagedNext || (isTopForwardTip && (covered || grantedByCurrentHost))) {
         anchored.add(eh.epoch);
@@ -1555,7 +1613,7 @@ export async function judgeIncomingRoster(input: {
   tried: CatchUpAttempt | undefined;
   mark: (attempt: CatchUpAttempt) => void;
   retryMs: number;
-  fetch: (since: number) => Promise<unknown>;
+  fetch: (since: number, options?: { fromHost?: true }) => Promise<unknown>;
   selfId?: string;
   delegations?: unknown;
   now?: number;
@@ -1611,6 +1669,36 @@ export async function judgeIncomingRoster(input: {
   if (!anchor && input.lost && !input.pinnedHost) return { notice: ['roster-lost', ROSTER_NOTICES.lost] };
   if (!anchor && input.floorLost) return { notice: ['roster-floor-lost', ROSTER_NOTICES.floorLost] };
   const minVersion = Math.max(highest, anchor ? anchor.body.version + 1 : 0);
+  // Newcomer joining while host is offline and the latest served roster is admin-signed (`body.by`):
+  // fetch from the latest host-signed roster (`fromHost: true`), verify that host-signed base directly
+  // under `expectedHostPin`, and walk every step consecutively up to `incoming`.
+  if (!anchor && incoming.body.by !== undefined) {
+    if (minVersion > 0 && version < minVersion) {
+      return { notice: [`roster-bad:${version}:Roster rollback rejected`, ROSTER_NOTICES.bad(version, `Roster rollback rejected: version ${version} < minVersion ${minVersion}`)] };
+    }
+    const tried = input.tried;
+    if (tried?.running || (tried && tried.version >= version && Date.now() - tried.at < input.retryMs)) return { pending: true };
+    input.mark({ version, at: Date.now(), running: true });
+    try {
+      const verifiedChain = await verifyAdminTipFromHostChain({
+        roomId: input.roomId,
+        incoming,
+        expectedHostPin: input.pinnedHost,
+        fetch: input.fetch,
+        entryChecks: input.entryChecks,
+        now,
+      });
+      if (!verifiedChain.ok) {
+        return { notice: [`roster-bad:${version}:${verifiedChain.reason}`, ROSTER_NOTICES.bad(version, verifiedChain.reason)] };
+      }
+      if (input.selfId && !await listsDevice(verifiedChain.roster, input.roomId, input.selfId, input.delegations)) {
+        return { notice: [`roster-unlisted:${version}`, ROSTER_NOTICES.unlisted(version)], unlisted: true };
+      }
+      return take({ adopted: verifiedChain.roster, host: verifiedChain.host, before: verifiedChain.before, handoffs: verifiedChain.handoffs });
+    } finally {
+      input.mark({ version, at: Date.now() });
+    }
+  }
   const result = await verifyRoster(incoming, {
     roomId: input.roomId,
     expectedHostPin: input.pinnedHost,
@@ -1622,6 +1710,100 @@ export async function judgeIncomingRoster(input: {
     return { notice: [`roster-unlisted:${version}`, ROSTER_NOTICES.unlisted(version)], unlisted: true };
   }
   return take({ adopted: incoming, host: result.hostDeviceId, before: anchor });
+}
+
+/**
+ * Verifies an admin-signed incoming roster (`incoming.body.by !== undefined`) when a device has no local anchor yet
+ * (e.g. newcomer joining while the Host is offline): fetches the chain starting from the latest host-signed roster
+ * (`fromHost: true`), verifies that host-signed base standalone against `expectedHostPin`, and walks every subsequent
+ * admin-signed step consecutively to `incoming`, returning the verified chain (including the host-signed base in
+ * `handoffs` so restart recovery keeps it).
+ */
+export async function verifyAdminTipFromHostChain(input: {
+  roomId: string;
+  incoming: SignedRoster;
+  expectedHostPin?: string;
+  fetch: (since: number, options?: { fromHost?: true }) => Promise<unknown>;
+  entryChecks?: Map<string, string | undefined>;
+  now?: number;
+}): Promise<{ ok: true; roster: SignedRoster; host: string; before?: SignedRoster; handoffs: SignedRoster[] } | { ok: false; reason: string }> {
+  const { roomId, incoming } = input;
+  const version = incoming.body.version;
+  const now = input.now ?? Date.now();
+  let answer: unknown;
+  try {
+    answer = await input.fetch(0, { fromHost: true });
+  } catch (error) {
+    return { ok: false, reason: `the room service did not send the host-signed roster chain (${error instanceof Error ? error.message : String(error)})` };
+  }
+  const steps = isRecord(answer) && Array.isArray(answer.steps) ? answer.steps : undefined;
+  if (!steps || steps.length === 0) {
+    return { ok: false, reason: 'Admin-signed roster requires previous roster' };
+  }
+  let baseIdx = -1;
+  let baseRoster: SignedRoster | undefined;
+  let baseHost = '';
+  let lastErr = 'Admin-signed roster requires a verified host-signed base roster';
+  const latest = now + ROSTER_MAX_AHEAD_MS;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i];
+    if (!isRecord(s) || !isRecord(s.roster)) continue;
+    const cand = s.roster as unknown as SignedRoster;
+    if (!isRecord(cand.body) || cand.body.by !== undefined || cand.body.tv === 1 || typeof cand.body.version !== 'number' || cand.body.version >= version) continue;
+    if (typeof cand.body.at === 'number' && cand.body.at > latest) {
+      lastErr = `roster version ${cand.body.version} is dated ahead of this device's clock`;
+      continue;
+    }
+    const v = await verifyRoster(cand, {
+      roomId,
+      expectedHostPin: input.expectedHostPin,
+      legacy: true,
+      ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}),
+    });
+    if (v.ok) {
+      baseIdx = i;
+      baseRoster = cand;
+      baseHost = v.hostDeviceId;
+      break;
+    }
+    lastErr = v.reason;
+  }
+  if (!baseRoster) return { ok: false, reason: lastErr };
+  const walked = await catchUpRoster({
+    roomId,
+    anchor: baseRoster,
+    anchorHost: baseHost,
+    steps: steps.slice(baseIdx + 1),
+    target: incoming,
+    ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}),
+    now,
+  });
+  let reached = walked.reached, host = walked.host, before = walked.before;
+  const handoffByVer = new Map<number, SignedRoster>([[baseRoster.body.version, baseRoster]]);
+  for (const h of walked.handoffs ?? []) handoffByVer.set(h.body.version, h);
+  if (walked.reason) return { ok: false, reason: walked.reason };
+  if (reached.body.version < version) {
+    const more = await catchUpToRoster({
+      roomId,
+      anchor: reached,
+      anchorHost: host,
+      target: incoming,
+      ...(input.entryChecks ? { entryChecks: input.entryChecks } : {}),
+      fetch: since => input.fetch(since),
+      now,
+    });
+    if (!more.reached || !more.host) {
+      return { ok: false, reason: more.reason ?? 'the room service did not send every roster to verify admin authority' };
+    }
+    reached = more.reached;
+    host = more.host;
+    before = more.before ?? before;
+    for (const h of more.handoffs ?? []) handoffByVer.set(h.body.version, h);
+  }
+  if (reached.body.version !== version || await hashRosterBody(reached.body) !== await hashRosterBody(incoming.body)) {
+    return { ok: false, reason: 'Admin-signed roster chain did not reach served roster' };
+  }
+  return { ok: true, roster: reached, host, ...(before ? { before } : {}), handoffs: [...handoffByVer.values()] };
 }
 
 /** Whether `roster` lists device `id`: in its body, or by a certificate among `delegations` that verifies against it. */

@@ -9,11 +9,10 @@ import { DevicesPageObject } from '../../pages/devices.page';
 import { InviteDialogPageObject } from '../../pages/invite.page';
 import { LobbyPage } from '../../pages/lobby.page';
 import { MeshDialogPageObject } from '../../pages/mesh.page';
-import { RoomDetailsPage } from '../../pages/room-details.page';
+import { RoomSettingsPageObject } from '../../pages/room-settings.page';
 import { RoomPageObject } from '../../pages/room.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { SidePanePage } from '../../pages/side-pane.page';
-import { ThisWorkPage } from '../../pages/this-work.page';
 import { TranscriptPage } from '../../pages/transcript.page';
 
 async function tabWalkAndVerifyVisibleFocus(
@@ -54,7 +53,7 @@ async function tabWalkAndVerifyVisibleFocus(
 }
 
 test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @F22', () => {
-  test('walks Home, Lobby, Room header/conversation/find/composer, SidePane tabs & This work, Mesh, Invite, and /devices with zero traps and focus restoration', async ({
+  test('walks Home, Lobby, Room header/conversation/find/composer, the Work panel, Room settings, Mesh, Invite, and /devices with zero traps and focus restoration', async ({
     page,
     people,
     relayCoordinator,
@@ -71,8 +70,7 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       const transcript = new TranscriptPage(page);
       const composer = new ComposerPage(page);
       const pane = new SidePanePage(page);
-      const work = new ThisWorkPage(page);
-      const details = new RoomDetailsPage(page);
+      const settings = new RoomSettingsPageObject(page);
       const board = new BoardPage(page);
       const decisions = new DecisionsPage(page);
       const invite = new InviteDialogPageObject(page);
@@ -122,7 +120,7 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       await board.addTaskButton().click();
       await expect(board.taskCard('Keyboard walk task')).toBeVisible();
       await board.closeButton().click();
-      await expect(room.tasksToggle()).toBeFocused();
+      await expect(room.workToggle()).toBeFocused();
 
       await composer.decideButton().click();
       await expect(composer.decisionForm()).toBeVisible();
@@ -157,7 +155,7 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
         return false;
       }, { timeout: 20_000 }).toBe(true);
       await page.mouse.move(0, 0);
-      await expect(page.locator('mr-agent-strip:not(.roster-only)')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mr-agent-strip')).toBeVisible({ timeout: 15_000 });
 
       // 4. Find bar keyboard open + Escape focus restoration
       await transcript.findButton().focus();
@@ -173,55 +171,58 @@ test.describe('M6 A11y keyboard walk across all surfaces @F1 @F2 @F7 @F10 @F18 @
       await expect(transcript.findBar()).toBeHidden();
       await expect(transcript.findButton()).toBeFocused();
 
-      // 5. Room header -> Decisions Escape focus restore
-      await room.decisionsToggle().focus();
+      // 5. Room header -> Work by keyboard: a section, the arrow back to the first page, and Escape to the button
+      await room.workToggle().focus();
+      await page.keyboard.press('Enter');
+      await expect(pane.home()).toBeVisible();
+      await pane.sectionRow('decisions').focus();
       await page.keyboard.press('Enter');
       await expect(decisions.panel()).toBeVisible();
-      await decisions.closeButton().focus();
+      await expect(room.sectionsMenuTrigger()).toContainText('Decisions');
+      // The title lists the sections; Escape closes that list and leaves the panel.
+      await room.sectionsMenuTrigger().focus();
+      await page.keyboard.press('Enter');
+      await expect(room.actionsMenu()).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(decisions.panel()).toBeHidden();
-      await expect(room.decisionsToggle()).toBeFocused();
-
-      // 6. SidePane 4 tabs arrow navigation + This work detail h3 / Back / Escape focus contract
-      await room.detailsToggle().focus();
+      await expect(room.actionsMenu()).toBeHidden();
+      await expect(decisions.panel()).toBeVisible();
+      await decisions.panel().locator('[data-work-back]').focus();
       await page.keyboard.press('Enter');
-      await expect(room.sidePanel()).toBeVisible();
-
-      await details.tab('Members').focus();
-      await page.keyboard.press('ArrowRight');
-      await expect(details.tab('Shared')).toHaveAttribute('aria-selected', 'true');
-      await page.keyboard.press('ArrowRight');
-      await expect(details.tab('Rules')).toHaveAttribute('aria-selected', 'true');
-      await page.keyboard.press('ArrowRight');
-      await expect(details.tab('You')).toHaveAttribute('aria-selected', 'true');
-      await page.keyboard.press('ArrowLeft');
-      await expect(details.tab('Rules')).toHaveAttribute('aria-selected', 'true');
-
-      // Switch to This work via pane switch tabs
-      await pane.thisWorkTab().focus();
-      await page.keyboard.press('Enter');
-      await expect(pane.workPanel()).toBeVisible();
-      await work.workRow('Keyboard walk task').focus();
-      await page.keyboard.press('Enter');
-      await expect(work.detailTitle()).toBeFocused();
-      await work.allWorkBackButton().focus();
-      await page.keyboard.press('Enter');
-      await expect(work.workRow('Keyboard walk task')).toBeFocused();
-
-      // Escape closes SidePane and returns focus to opener
+      await expect(pane.home()).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(room.sidePanel()).toBeHidden();
-      await expect(room.detailsToggle()).toBeFocused();
+      await expect(room.workToggle()).toBeFocused();
 
-      // 7. MeshDialog keyboard open -> first node focus -> Escape returns to stack button
-      const rosterBtn = page.locator('button.mr-agent-strip__roster');
-      await rosterBtn.focus();
+      // 6. Room settings by keyboard: Members opens on its page, the arrows walk the pages, Escape returns the focus
+      await room.membersButton().focus();
+      await page.keyboard.press('Enter');
+      await expect(settings.tab('members')).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(settings.tab('notifications')).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('ArrowDown');
+      await expect(settings.tab('rules')).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('End');
+      await expect(settings.tab('you')).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('Home');
+      await expect(settings.tab('general')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(settings.root()).toHaveCount(0);
+      await expect(room.membersButton()).toBeFocused();
+
+      // 7. MeshDialog keyboard open -> first node focus -> Escape returns to the header's menu button
+      await room.actionsMenuTrigger().focus();
+      await page.keyboard.press('Enter');
+      const meshItem = room.actionsMenu().locator('button[value="mesh"]');
+      for (let i = 0; i < 8 && !(await meshItem.evaluate(el => el === document.activeElement)); i++) await page.keyboard.press('ArrowDown');
+      await expect(meshItem).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(mesh.dialog()).toBeVisible();
       await expect(mesh.nodes().first()).toBeFocused();
+      // The menu is on its way out for a moment more, and would take Escape.
+      await expect(room.actionsMenu()).toHaveCount(0);
       await page.keyboard.press('Escape');
       await expect(mesh.dialog()).toHaveCount(0);
-      await expect(rosterBtn).toBeFocused();
+      await expect(room.actionsMenuTrigger()).toBeFocused();
 
       await expectAccessible(page);
 

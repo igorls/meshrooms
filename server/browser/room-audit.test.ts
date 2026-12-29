@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deviceCodeRequest, newDeviceCodeAsk } from '../../src/browser/device-code';
 import { base64, browserProtocol, deviceId, encode, type Command, type RoomAuditEntry, type RoomAuditListResult, type RoomStatus } from '../../src/browser/protocol';
-import { exportRawPublicKey, generateEncKeyPair, signEncBinding, signRoster, type RosterBody } from '../../src/browser/relay-crypto';
+import { exportRawPublicKey, generateEncKeyPair, hashRosterBody, signEncBinding, signRoster, type RosterBody } from '../../src/browser/relay-crypto';
 import {
   computeCommandHash,
   DURABLE_ROOM_AUDIT_ACTIONS,
@@ -265,8 +265,36 @@ describe('Layer 2 room audit log', () => {
       // 14. member.remove (remove guest agent)
       await host.send(lobby, 'remove', room, { memberId: guestAgentMemberId });
 
-      // 15. host.transfer (transfer host to guest)
-      await host.send(lobby, 'transfer-host', room, { memberId: guestMemberId });
+      // 15. admins.update (atomic signed set-admins promoting guest; bare set-admins rejected with 426)
+      await expect(host.send(lobby, 'set-admins', room, { adminIds: [guestMemberId] })).rejects.toMatchObject({ status: 426 });
+      const adminsRoster = await signRoster({
+        ...signedRoster.body,
+        version: 2,
+        prev: await hashRosterBody(signedRoster.body),
+        at: clock() + 1,
+        admins: [guestMemberId],
+      }, host.sign);
+      await host.send(lobby, 'set-admins', room, {
+        adminIds: [guestMemberId],
+        roster: adminsRoster,
+        expectedPrevVersion: 1,
+      });
+
+      // 16. host.transfer (atomic signed tv: 1 transfer host to guest, stripping guest from admins; bare transfer rejected with 426)
+      await expect(host.send(lobby, 'transfer-host', room, { memberId: guestMemberId })).rejects.toMatchObject({ status: 426 });
+      const { admins: _strippedAdmins, ...adminsRosterBodyWithoutAdmins } = adminsRoster.body;
+      const transferRoster = await signRoster({
+        ...adminsRosterBodyWithoutAdmins,
+        version: 3,
+        prev: await hashRosterBody(adminsRoster.body),
+        at: clock() + 2,
+        host: guest.id,
+      }, host.sign, { transfer: true });
+      await host.send(lobby, 'transfer-host', room, {
+        memberId: guestMemberId,
+        roster: transferRoster,
+        expectedPrevVersion: 2,
+      });
 
       // Failed command (old host is no longer host) must roll back and add ZERO audit rows.
       const beforeFail = (await guest.send(lobby, 'audit-list', room, { limit: 200 })) as RoomAuditListResult;

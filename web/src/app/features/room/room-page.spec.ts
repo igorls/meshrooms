@@ -11,8 +11,6 @@ import { DATA_PLANE, type DataPlane } from '../../data-plane/data-plane';
 import { Copy } from '../../platform/i18n/copy';
 import { loadCatalog } from '../../platform/i18n/catalog-loader';
 import { SidePanelStore } from '../../state/prefs/side-panel-store';
-import { BoardStore } from '../../state/room/board-store';
-import { TimelineStore } from '../../state/room/timeline-store';
 import { PresenceStore } from '../../state/room/presence-store';
 import { RoomStore } from '../../state/room/room-store';
 import { FakeRoomVfs } from '../../data-plane/fake-room-vfs';
@@ -27,7 +25,7 @@ describe('RoomPage & RoomHeader', () => {
       label: 'Meshrooms',
       start: async () => ({ deviceId: 'd-self', recent: [], name: 'Ada' }),
       health: async () => ({}),
-      roomInfo: async () => ({ title: 'Core Room', historyForNewcomers: true }),
+      roomInfo: async () => ({ title: 'Core Room', newcomers: 'since' as const }),
       roomOrigin: () => 'http://localhost',
       open: async () => undefined,
       close: async () => undefined,
@@ -147,7 +145,7 @@ describe('RoomPage & RoomHeader', () => {
       label: 'Meshrooms',
       start: async () => ({ deviceId: 'd-self', recent: [], name: 'Ada' }),
       health: async () => ({}),
-      roomInfo: async () => ({ title: 'Core Room', historyForNewcomers: false }),
+      roomInfo: async () => ({ title: 'Core Room' }),
       roomOrigin: () => 'http://localhost',
       open: async () => undefined,
       close: async () => undefined,
@@ -204,7 +202,7 @@ describe('RoomPage & RoomHeader', () => {
       label: 'Meshrooms',
       start: async () => ({ deviceId: 'd-self', recent: [], name: 'Ada' }),
       health: async () => ({}),
-      roomInfo: async () => ({ title: 'SKALDHEIM', historyForNewcomers: false }),
+      roomInfo: async () => ({ title: 'SKALDHEIM' }),
       roomOrigin: () => 'http://localhost',
       open: async () => {
         openCalls++;
@@ -324,7 +322,7 @@ describe('RoomPage & RoomHeader', () => {
       label: 'Meshrooms',
       start: async () => ({ deviceId: 'd-self', recent: [], name: 'Ada' }),
       health: async () => ({}),
-      roomInfo: async () => ({ title: 'Docs Room', historyForNewcomers: false }),
+      roomInfo: async () => ({ title: 'Docs Room' }),
       roomOrigin: () => 'http://localhost',
       open: async () => undefined,
       close: async () => undefined,
@@ -367,83 +365,54 @@ describe('RoomPage & RoomHeader', () => {
     return fixture;
   };
 
-  it('shows current agent notes, tasks and reply recipients in the overview, clearing stale work', async () => {
+  it('shows who is here on the Members button: agents at work first, then people, then other agents', async () => {
     const fixture = await mountWideRoom();
     const el = fixture.nativeElement as HTMLElement;
-    const injector = fixture.debugElement.injector;
-    const presence = injector.get(PresenceStore);
+    const presence = fixture.debugElement.injector.get(PresenceStore);
     const now = Date.now();
-    const work = { state: 'working' as const, since: now - 1000, heartbeat: now, receivedAt: now };
-    const reply = { messages: ['msg1', 'msg2'] };
-    const on = { ...reply, tasks: ['task'] };
-    const detail = () => el.querySelector('mr-room-overview .agent .activity')?.textContent;
-    injector.get(BoardStore).apply(1, {
-      tasks: [{ id: 'task', title: 'Compare caches', status: 'doing', notes: '', updatedBy: 'agent',
-        revision: 1, updatedAt: new Date(now).toISOString() }],
-      ops: [],
-    });
-    vi.spyOn(injector.get(TimelineStore), 'messageSummaryById').mockReturnValue(new Map(
-      reply.messages.map(id => [id, { id, memberId: 'm-1', at: now, replyToMemberId: null }])
-    ));
-
-    presence.apply(1, { connected: ['device'], activity: { device: { ...work, on, note: 'Timing warm reads' } } });
+    const faces = () => Array.from(el.querySelectorAll('[data-room-members] [data-initial]')).map(a => a.getAttribute('data-initial'));
+    expect(el.querySelector('[data-room-members]')?.textContent).toContain('2');
+    expect(faces()).toEqual(['A', 'Wr']);
+    const working = { state: 'working' as const, since: now - 1000, heartbeat: now, receivedAt: now, note: 'Timing warm reads' };
+    presence.apply(1, { connected: ['device'], activity: { device: working } });
     await fixture.whenStable();
-    expect(detail()).toBe('Timing warm reads');
-    expect(el.querySelector('mr-room-overview .agent svg[mrAgentMark]')).toBeTruthy();
-    presence.apply(2, { connected: ['device'], activity: { device: { ...work, on } } });
-    await fixture.whenStable();
-    expect(detail()).toContain('Compare caches');
-    presence.apply(3, { connected: ['device'], activity: { device: { ...work, on: reply } } });
-    await fixture.whenStable();
-    expect(detail()).toBe('Replying to Ada');
-
+    expect(faces()).toEqual(['Wr', 'A']);
     const old = now - 40 * 60_000;
-    presence.apply(4, { connected: ['device'], activity: {
-      device: { ...work, on, since: old, heartbeat: old, note: 'Old progress' },
-    } });
+    presence.apply(2, { connected: ['device'], activity: { device: { ...working, since: old, heartbeat: old } } });
     await fixture.whenStable();
-    expect(detail()).toBeUndefined();
-    presence.apply(5, { connected: [], activity: { device: { ...work, on, note: 'Disconnected' } } });
-    await fixture.whenStable();
-    expect(detail()).toBeUndefined();
-    expect(el.querySelector('mr-room-overview .agent small')?.textContent).toContain('Offline');
+    expect(faces()).toEqual(['A', 'Wr']);
   });
 
-  it('offers Documents in the header only where the data plane runs them, and opens the panel', async () => {
-    const button = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('button[aria-controls="browser-documents"]');
-
-    const without = await mountWideRoom(undefined);
-    expect(button(without.nativeElement as HTMLElement)).toBeNull();
-    // A Documents panel saved from another visit closes again here.
-    TestBed.inject(SidePanelStore).openDocuments();
-    await without.whenStable();
-    expect(TestBed.inject(SidePanelStore).kind()).toBe('none');
-    TestBed.resetTestingModule();
-
+  it('opens the Work panel from its one button, turns to Files in the same place, and closes it from there', async () => {
     const vfs = new FakeRoomVfs();
     await vfs.write(ROOM_ID, 'notes/plan.md', 'Plan\n');
     const fixture = await mountWideRoom(vfs);
     const el = fixture.nativeElement as HTMLElement;
-    expect(button(el)?.textContent).toContain('Documents');
-    button(el)!.click();
+    const panel = TestBed.inject(SidePanelStore);
+    const button = el.querySelector<HTMLButtonElement>('button[data-room-work]')!;
+    panel.close();
+    await fixture.whenStable();
+    expect(el.querySelector('.mr-room-workspace > .mr-resize-handle')).toBeNull();
+    button.click();
+    await vi.waitFor(async () => {
+      await fixture.whenStable();
+      expect(el.querySelector('mr-side-pane#browser-work mr-work-home')).toBeTruthy();
+    });
+    expect(button.getAttribute('aria-controls')).toBe('browser-work');
+    expect(el.querySelector('.mr-resize-handle[aria-controls="browser-work"]')).toBeTruthy();
+
+    el.querySelector<HTMLButtonElement>('[data-work-section="documents"]')!.click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
       // The row shows the name and its folder apart; the whole path is its title.
       expect(el.querySelector('mr-documents-panel [title="notes/plan.md"]')?.textContent).toContain('plan.md');
     });
-    expect(TestBed.inject(SidePanelStore).kind()).toBe('documents');
-    expect(button(el)?.getAttribute('aria-expanded')).toBe('true');
-    const overview = el.querySelector<HTMLButtonElement>('button[aria-controls="browser-overview"]');
-    expect(overview).toBeTruthy();
-    expect(el.querySelector('.mr-resize-handle[aria-controls="browser-documents"]')).toBeTruthy();
-    overview!.click();
+    expect(panel.kind()).toBe('documents');
+    expect(button.getAttribute('aria-controls')).toBe('browser-documents');
+    button.click();
     await fixture.whenStable();
-    expect(el.querySelector('mr-room-overview#browser-overview')).toBeTruthy();
-    expect(el.querySelector('.mr-resize-handle[aria-controls="browser-overview"]')).toBeTruthy();
-    expect(overview!.getAttribute('aria-expanded')).toBe('true');
-    overview!.click();
-    await fixture.whenStable();
-    expect(el.querySelector('.mr-room-workspace > .mr-resize-handle')).toBeNull();
+    expect(panel.isOpen()).toBe(false);
+    expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
   describe('with the desktop app paired', () => {
@@ -470,7 +439,7 @@ describe('RoomPage & RoomHeader', () => {
         label: 'Meshrooms',
         start: async () => ({ deviceId: SELF, recent: [], name: 'Ada' }),
         health: async () => ({}),
-        roomInfo: async () => ({ title: 'Later Room', historyForNewcomers: false }),
+        roomInfo: async () => ({ title: 'Later Room' }),
         roomOrigin: () => 'http://localhost',
         open: async () => undefined,
         close: async () => undefined,

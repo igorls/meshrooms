@@ -6,9 +6,14 @@
   [heading]="d.panelHeading"
   [closeLabel]="d.closePanel"
   [open]="open()"
-  [detail]="!!selected() && !!vfs() && !notShared()"
+  [nav]="true"
+  [takesFocus]="!sidePanel.panel().restored"
+  [detail]="editing()"
   (dismiss)="closed.emit()"
 >
+  @if (!editing()) {
+    <mr-work-nav heading />
+  }
   <ng-container headerActions>
     @if (vfs() && !notShared() && !selected() && !creating() && state().status === 'ready') {
       <button mrButton variant="text" size="compact" type="button" data-documents-new (click)="startNew()">
@@ -17,6 +22,9 @@
       </button>
     }
   </ng-container>
+  @if (!editing()) {
+    <h3 class="mr-documents__section">{{ d.heading }}</h3>
+  }
   @if (!vfs()) {
     <p class="mr-documents__status mr-muted">{{ d.unavailable }}</p>
   } @else if (notShared()) {
@@ -91,7 +99,7 @@
       }
 
       <div class="nav">
-        @if (rows().length > 0) {
+        @if (searchable()) {
           <div class="search">
             <svg mrIcon name="search" [size]="15" class="search-ico"></svg>
             <input
@@ -120,7 +128,7 @@
             }
           </div>
 
-          @if (!isSearching()) {
+          @if (!isSearching() && rows().length > 0) {
             <mr-segmented-toggle
               class="mode"
               data-documents-view-mode
@@ -140,7 +148,7 @@
       </div>
 
       @if (rows().length === 0) {
-        @if (!creating()) {
+        @if (!creating() && !isSearching()) {
           <mr-documents-empty [heading]="d.emptyTitle" [body]="d.emptyBody" />
         }
       } @else {
@@ -237,6 +245,20 @@
         }
       }
     </div>
+  }
+  @if (!editing()) {
+    @defer (on immediate) {
+      <section
+        mrSharedFiles
+        class="mr-documents__shared"
+        [roomIdInput]="roomId()"
+        [active]="open()"
+        [query]="state().status === 'ready' ? searchQuery() : ''"
+        (showMessage)="showMessage.emit($event)"
+      ></section>
+    } @error {
+      <mr-defer-error />
+    }
   }
 </aside>
 

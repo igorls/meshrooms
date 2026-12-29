@@ -2,6 +2,7 @@ import { expect, test } from '../../fixtures/test';
 import { ComposerPage } from '../../pages/composer.page';
 import { LobbyPage } from '../../pages/lobby.page';
 import { RoomPageObject } from '../../pages/room.page';
+import { SidePanePage } from '../../pages/side-pane.page';
 import { RoomsHomePage } from '../../pages/rooms-home.page';
 import { TranscriptPage } from '../../pages/transcript.page';
 import type { Page } from '@playwright/test';
@@ -85,13 +86,7 @@ test.describe('Default-on lazy P2P Canvas between two people @canvas', () => {
   const openCanvasPanel = async (page: Page): Promise<void> => {
     const room = new RoomPageObject(page);
     await room.header().waitFor({ state: 'visible', timeout: 15_000 });
-    const btn = page.locator('mr-room-header button[aria-controls="browser-canvas"]');
-    if (await btn.isVisible()) {
-      await btn.click();
-    } else {
-      await room.actionsMenuTrigger().click();
-      await room.actionsMenu().getByRole('menuitem', { name: /^Canvas$/i }).click();
-    }
+    await room.openCanvas();
     await expect(page.locator('mr-canvas-panel')).toBeVisible({ timeout: 20_000 });
   };
 
@@ -149,9 +144,10 @@ test.describe('Default-on lazy P2P Canvas between two people @canvas', () => {
     await new ComposerPage(guest.page).sendMessage('hello');
     await expect(new TranscriptPage(host.page).messageByText('hello')).toBeVisible({ timeout: 20_000 });
 
-    // Before either user opens Canvas: button is present by default, but 0 canvas chunks/IDB/live channels/packets exist.
-    await expect(host.page.locator('mr-room-header button[aria-controls="browser-canvas"]')).toBeVisible();
-    await expect(guest.page.locator('mr-room-header button[aria-controls="browser-canvas"]')).toBeVisible();
+    // Before either user opens Canvas: its row in Work is present by default, but 0 canvas chunks/IDB/live channels/packets exist.
+    for (const room of [hostRoom, new RoomPageObject(guest.page)]) await room.openWork();
+    await expect(new SidePanePage(host.page).sectionRow('canvas')).toBeVisible();
+    await expect(new SidePanePage(guest.page).sectionRow('canvas')).toBeVisible();
     expect(await hostChunks.count()).toBe(0);
     expect(await guestChunks.count()).toBe(0);
 
@@ -316,31 +312,25 @@ test.describe('Default-on lazy P2P Canvas between two people @canvas', () => {
     await host.page.locator('mr-canvas-panel button[aria-label="Close Canvas"]').click();
     await expectCanvasClosedAndConversationVisible();
 
-    // 2. Reopen Canvas -> maximize -> click header Canvas toggle -> hidden + conversation visible.
+    // 2. Reopen Canvas -> maximize -> click the header's Work button -> hidden + conversation visible.
     await openCanvasPanel(host.page);
     await expect(canvasHost).not.toHaveClass(/is-maximized/);
     await host.page.locator('mr-canvas-panel button[aria-label="Maximize Canvas"]').click();
     await expect(canvasHost).toHaveClass(/is-maximized/);
     await expect(conversation).toBeHidden();
 
-    await host.page.locator('mr-room-header button[aria-controls="browser-canvas"]').click();
+    await room.workToggle().click();
     await expectCanvasClosedAndConversationVisible();
 
-    // 3. Reopen Canvas -> maximize -> switch to Tasks (and Documents if available) -> Canvas hidden + conversation visible.
+    // 3. Reopen Canvas -> maximize -> switch to Tasks from the panel's title -> Canvas hidden + conversation visible.
     await openCanvasPanel(host.page);
     await expect(canvasHost).not.toHaveClass(/is-maximized/);
     await host.page.locator('mr-canvas-panel button[aria-label="Maximize Canvas"]').click();
     await expect(canvasHost).toHaveClass(/is-maximized/);
     await expect(conversation).toBeHidden();
 
-    const docsBtn = host.page.locator('mr-room-header button[aria-controls="browser-documents"]');
-    if (await docsBtn.isVisible()) {
-      await docsBtn.click();
-      await expect(host.page.locator('mr-documents-panel')).toBeVisible({ timeout: 15_000 });
-    } else {
-      await room.openTasks();
-      await expect(host.page.locator('mr-task-board')).toBeVisible({ timeout: 15_000 });
-    }
+    await room.openTasks();
+    await expect(host.page.locator('mr-task-board')).toBeVisible({ timeout: 15_000 });
     await expectCanvasClosedAndConversationVisible();
   });
 });

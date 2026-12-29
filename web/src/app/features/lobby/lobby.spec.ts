@@ -30,7 +30,7 @@ describe('Lobby', () => {
     fixture.componentRef.setInput('title', 'Design Review');
     fixture.componentRef.setInput('hasStatus', true);
     fixture.componentRef.setInput('hostOnline', false);
-    fixture.componentRef.setInput('historyForNewcomers', true);
+    fixture.componentRef.setInput('newcomers', 'since');
     fixture.componentRef.setInput('initialName', 'Grace');
     await fixture.whenStable();
 
@@ -42,7 +42,14 @@ describe('Lobby', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain('Design Review');
     expect(el.textContent).toContain('The host appears to be offline right now');
-    expect(el.textContent).toContain('History for newcomers is on');
+    // Each setting says what this person will get, and none promises earlier messages by itself.
+    expect(el.textContent).toContain('sent since the host turned that on, but nothing from before');
+    fixture.componentRef.setInput('newcomers', 'all');
+    await fixture.whenStable();
+    expect(el.textContent).toContain('earlier messages, tasks and decisions when the host admits you');
+    fixture.componentRef.setInput('newcomers', 'after');
+    await fixture.whenStable();
+    expect(el.textContent).toContain('unless the host shares the earlier messages when admitting you');
 
     const buttons = Array.from(el.querySelectorAll('button'));
     const companionBtn = buttons.find(b => b.textContent?.includes('Use my existing identity'));

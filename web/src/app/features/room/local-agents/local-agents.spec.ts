@@ -114,6 +114,42 @@ describe('mr-local-agents', () => {
     expect(listSpy.mock.calls.length).toBe(afterInactive);
   });
 
+  it('shares earlier messages with an added agent only when the host ticks it', async () => {
+    const agent: LocalAgent = {
+      id: 'id-1', name: 'Ada', harness: 'claude', label: 'Claude Code', model: null, custom: false, createdAt: '2026-11-28T10:00:00Z', rooms: [],
+    };
+    const { plane } = createMockLocalPlane([agent]);
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DATA_PLANE, useValue: plane },
+        provideTranslation({ defaultLang: 'en', supportedLangs: ['en'], coreNamespaces: [...BOOT_NAMESPACES], loader: loadCatalog }),
+      ],
+    });
+    await TestBed.inject(TranslationService).ensureNamespaces([...BOOT_NAMESPACES, 'local']);
+    const fixture = TestBed.createComponent(LocalAgents);
+    fixture.componentRef.setInput('roomId', 'room-1');
+    fixture.componentRef.setInput('offerHistory', true);
+    await fixture.whenStable();
+    await Promise.resolve();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    const tick = el.querySelector<HTMLInputElement>('[data-local-agents-share-history] input')!;
+    expect(tick.checked).toBe(false);
+    expect(el.querySelector('[data-local-agents-share]')).toBeNull();
+    const add = async () => {
+      Array.from(el.querySelectorAll<HTMLButtonElement>('li button')).find(b => /add to|put into/i.test(b.textContent ?? ''))!.click();
+      await fixture.whenStable();
+    };
+    await add();
+    tick.click();
+    await fixture.whenStable();
+    await add();
+    expect(vi.mocked(plane.localAgents!).putIntoRoom.mock.calls).toEqual([
+      ['room-1', 'id-1', { workspace: false, history: false }],
+      ['room-1', 'id-1', { workspace: false, history: true }],
+    ]);
+  });
+
   it('binds/unbinds using room memberId and uses inline confirmation for agent deletion', async () => {
     const agent: LocalAgent = {
       id: 'id-1',

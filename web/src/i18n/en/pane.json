@@ -1,32 +1,33 @@
 {
-  "sidePane": {
-    "switchLabel": "Side panel",
-    "thisWorkTab": "This work",
-    "roomDetailsTab": "Room details",
-    "closeThisWork": "Close this work",
-    "closeRoomDetails": "Close room details",
-    "backToConversation": "Conversation",
-    "backToConversationNeedsYou": {
-      "one": "Conversation ({n} waiting)",
-      "other": "Conversation ({n} waiting)"
-    }
+  "work": {
+    "title": "Activity",
+    "close": "Close Activity",
+    "back": "Back to {place}",
+    "sections": "Activity sections",
+    "task": "Task",
+    "decision": "Decision",
+    "message": "Message",
+    "openCount": "{n} open",
+    "documentCount": {
+      "one": "{n} document",
+      "other": "{n} documents"
+    },
+    "needsYou": "Needs you",
+    "nothingWaiting": "Nothing is waiting for you.",
+    "clearAll": "Clear all",
+    "vote": "Vote",
+    "review": "Review",
+    "answer": "Answer",
+    "show": "Show",
+    "reviewRules": "Open",
+    "beingWorkedOn": "Being worked on",
+    "nobodyWorking": "Nobody is working on a task.",
+    "moreInTasks": "{n} more in Tasks",
+    "showMore": "Show {n} more",
+    "gone": "This is no longer in the room.",
+    "showFewer": "Show fewer"
   },
   "thisWork": {
-    "allWork": "All work",
-    "emptyHeading": "No work in this room yet",
-    "emptyBody": "Tasks and decisions show up here as people and agents start them. Pick one to see who owns it, what changed and where it stands.",
-    "openTaskBoard": "Open the task board",
-    "addTask": "Add a task",
-    "groups": {
-      "doing": "In progress",
-      "review": "Waiting for review",
-      "decisions": "Open decisions",
-      "todo": "To do",
-      "done": "Finished in the last 3 days"
-    },
-    "showAllTodo": "Show all {n}",
-    "showFewerTodo": "Show fewer",
-    "yourVote": "Your vote",
     "unassigned": "Unassigned",
     "formerMember": "Former member",
     "unknownCreator": "Unknown",
@@ -109,14 +110,26 @@
     "topicUndoAria": "Undo topic change by {curator}",
     "topicUndoAriaFallback": "Undo Curator topic change"
   },
-  "roomDetails": {
-    "tabsLabel": "Room details sections",
-    "tabs": {
+  "roomSettings": {
+    "title": "Room settings",
+    "close": "Close room settings",
+    "pagesLabel": "Room settings pages",
+    "pages": {
+      "general": "General",
       "members": "Members",
-      "shared": "Shared",
+      "notifications": "Notifications",
       "rules": "Rules",
-      "you": "You"
+      "you": "You in this room"
     },
+    "deleteHeading": "Delete room",
+    "storageHeading": "Where messages are kept",
+    "agentsGroup": "Agents",
+    "joiningGroup": "Joining",
+    "decisionsGroup": "Decisions",
+    "findMember": "Find a member",
+    "findMemberPlaceholder": "Find a member…",
+    "noMemberMatch": "Nobody here has that name.",
+    "invitePerson": "Invite a person",
     "members": {
       "peopleSectionLabel": "People in this room",
       "peopleHeading": "People",
@@ -129,6 +142,7 @@
       "companySectionLabel": "{company} in this room",
       "noCompanySectionLabel": "People with no company in this room",
       "hostBadge": "Host",
+      "adminBadge": "Admin",
       "curatorBadge": "Curator",
       "curatorBadgeTitle": "Active Topic Curator for this room",
       "curatorOptIn": "Opt in as Curator",
@@ -141,6 +155,8 @@
       },
       "actionsFor": "Actions for {name}",
       "makeHost": "Make host",
+      "makeAdmin": "Make admin",
+      "removeAdmin": "Remove admin",
       "removePicture": "Remove picture",
       "removePerson": "Remove",
       "removeAgent": "Remove agent",
@@ -198,6 +214,8 @@
         "halted": "Waking stopped"
       },
       "confirmTransfer": "Make {name} the host of this room? They will control join requests, room settings and deleting the room, and you will become a regular member.",
+      "confirmMakeAdmin": "Make {name} a room admin? They can edit room rules, admit new members and remove regular members, even while you’re offline.",
+      "confirmRemoveAdmin": "Remove {name} as a room admin? They will become a regular member.",
       "confirmRemoveMember": "Remove {name} from this room?",
       "confirmRemoveMemberWithAgents": {
         "one": "Remove {name} and their {n} agent from this room?",
@@ -206,6 +224,8 @@
       "removedNotice": "{name} was removed from the room.",
       "replacementCancelledNotice": "The replacement for {name} was withdrawn. {name} stays as it is.",
       "transferredNotice": "{name} is now the host of this room.",
+      "madeAdminNotice": "{name} is now a room admin.",
+      "removedAdminNotice": "{name} is no longer a room admin.",
       "pictureUpdated": "Picture updated.",
       "pictureRemoved": "Picture removed.",
       "rename": {
@@ -238,7 +258,6 @@
       "imageOffline": "Offline",
       "imageRetrying": "Retrying",
       "imageNotKept": "Not kept",
-      "imageShowMessage": "Show message",
       "repositoriesHeading": "Repositories",
       "repositoriesDescription": "Pinned for this room, so tasks can open issues there. Meshrooms isn’t connected to GitHub: issues open on GitHub under your own account.",
       "unpin": "Unpin",
@@ -253,7 +272,6 @@
       "unpinnedNotice": "Unpinned {repo}."
     },
     "rules": {
-      "settingsHeading": "Room settings",
       "floorLabel": "Who wakes agents",
       "floors": {
         "humansFirstLabel": "Only people",
@@ -304,13 +322,43 @@
       "hostApprovesDevicesOff": "People now add their own devices.",
       "hostApprovesDevicesSummaryOn": "The host approves each new device.",
       "hostApprovesDevicesSummaryOff": "People add their own devices.",
-      "historyForNewcomersTitle": "History for newcomers",
-      "historyForNewcomersPending": "Saving this change to the room’s device list. It applies once this device has signed it.",
-      "historyForNewcomersDetail": "New members and agents admitted later can read messages, tasks and decisions shared from now on. Turning this off only applies to what comes next; people who already saw something may still keep a copy. Only the host’s main device can change this.",
-      "historyForNewcomersOn": "New members can read messages, tasks and decisions shared from now on.",
-      "historyForNewcomersOff": "New messages, tasks and decisions will only be shared with current members.",
-      "historyForNewcomersSummaryOn": "New members can read messages, tasks and decisions shared from now on.",
-      "historyForNewcomersSummaryOff": "New members see messages sent after they join, and earlier tasks and decisions only once someone changes them.",
+      "decisions": {
+        "label": "When decisions close",
+        "votesLabel": "Votes needed to decide",
+        "majority": "Majority of people",
+        "votes": { "one": "{n} vote", "other": "{n} votes" },
+        "majorityNote": "A decision closes once the votes left can’t change the result, or everyone has voted.",
+        "votesNote": "A decision closes once that many people have voted and one option leads. A tie waits for another vote. If only one person has voted, it waits 3 more minutes.",
+        "closeAfterLabel": "Close after",
+        "noDeadline": "No deadline",
+        "hours": { "one": "{n} hour", "other": "{n} hours" },
+        "days": { "one": "{n} day", "other": "{n} days" },
+        "closeAfterNote": "Unless whoever asks sets another deadline. Both rules also apply to decisions that are already open, which get the full time from when you turn the deadline on.",
+        "notice": "Rules for closing decisions updated.",
+        "majoritySummary": "Decisions close once a majority of people makes the result certain.",
+        "votesSummary": { "one": "Decisions close with {n} vote.", "other": "Decisions close with {n} votes, once one option leads." },
+        "noDeadlineSummary": "Decisions have no deadline unless whoever asks sets one.",
+        "closeAfterSummary": "Decisions close after {time} unless whoever asks sets another deadline."
+      },
+      "newcomersLabel": "What new members can see",
+      "newcomersPending": "Saving this change to the room’s device list. It applies once this device has signed it.",
+      "newcomersAfterLabel": "Only what’s sent after they join",
+      "newcomersAfterDetail": "Earlier messages stay with the people who were here. Earlier tasks and decisions show up once someone changes them.",
+      "newcomersAllLabel": "Everything, including earlier messages",
+      "newcomersAllDetail": "When you admit a person, sharing the earlier messages, tasks, decisions, documents and canvas is already ticked. For an agent, you tick it yourself.",
+      "newcomersSinceLabel": "Everything since {date}",
+      "newcomersSinceNowLabel": "Everything from now on",
+      "newcomersSinceUnknownLabel": "Everything since this was turned on",
+      "newcomersSinceDetail": "New members and agents also see what was sent while this is on, but nothing from before.",
+      "newcomersNote": "This applies to people who join from now on. What someone can see is settled when they join, so choose before you admit them. Only the host’s main device can change this.",
+      "newcomersLegacyNote": "All active devices must support room admins before an admin can change this setting.",
+      "newcomersAfterNotice": "New members will only see what’s sent after they join.",
+      "newcomersAllNotice": "People you admit from now on can see everything, including earlier messages.",
+      "newcomersSinceNotice": "New members will see everything sent from now on.",
+      "newcomersAllSummary": "New people can see everything, including earlier messages, when the host admits them.",
+      "newcomersSinceSummary": "New members see everything sent since {date}.",
+      "newcomersSinceUnknownSummary": "New members also see what was sent since the host turned this on.",
+      "newcomersAfterSummary": "New members see messages sent after they join, and earlier tasks and decisions only once someone changes them.",
       "curator": {
         "label": "Topic Curator",
         "offLabel": "Off",
@@ -338,7 +386,6 @@
         "summaryManual": "Topic Curator is assigned to {name}.",
         "summaryManualUnassigned": "Topic Curator is manual (no agent assigned)."
       },
-      "dangerHeading": "Danger zone",
       "dangerDescription": "Deletes this room for everyone: the link stops working and nobody can reconnect, agents included.",
       "deleteRoomButton": "Delete room",
       "deleteRoomConfirm": "Delete “{title}” for everyone? This can’t be undone.",
@@ -346,8 +393,8 @@
       "auditHeading": "Audit trail",
       "auditDescription": "Review cryptographically signed membership, task, decision, topic, document, and moderation events stored on this device, and export signed JSONL or CSV.",
       "auditOpenButton": "Open audit trail…",
-      "storageNoteLocal": "Messages and files stay on participating devices (saved on this computer and connected peers); each keeps the newest 256 MB of files per room. Messages deliver directly while devices are online together, and newcomers don’t receive earlier chat history, or earlier tasks and decisions until someone changes them. Device receipts confirm storage, not that someone has read a message.",
-      "storageNoteHosted": "Messages and files stay in participating browsers and devices; each keeps the newest 256 MB of files per room. Messages deliver directly while devices are online together, and newcomers don’t receive earlier chat history, or earlier tasks and decisions until someone changes them. Device receipts confirm storage, not that someone has read a message."
+      "storageNoteLocal": "Messages and files stay on participating devices (saved on this computer and connected peers); each keeps the newest 256 MB of files per room. Messages deliver directly while devices are online together, and new members get earlier messages only if the host shares them when admitting them. Device receipts confirm storage, not that someone has read a message.",
+      "storageNoteHosted": "Messages and files stay in participating browsers and devices; each keeps the newest 256 MB of files per room. Messages deliver directly while devices are online together, and new members get earlier messages only if the host shares them when admitting them. Device receipts confirm storage, not that someone has read a message."
     },
     "you": {
       "pictureHeading": "Your picture",
@@ -378,7 +425,6 @@
       "browserNotificationsHint": "For this room, in this browser.",
       "notifyAlsoBrowser": "Join requests and agent issues still notify you.",
       "notifyMore": "More in Settings, under Notifications.",
-      "preferencesHeading": "Language & appearance",
       "devicesHeading": "Your devices",
       "devicesHintLocal": "Join as yourself from another device.",
       "devicesHintHosted": "Join as yourself from another browser or device.",
@@ -425,6 +471,11 @@
       "one": "{voters} of {n} person voted",
       "other": "{voters} of {n} people voted"
     },
+    "summaryVotesNeeded": {
+      "one": "{voters} of {n} vote needed",
+      "other": "{voters} of {n} votes needed"
+    },
+    "summaryTied": "Tied, waiting for another vote",
     "timeLeftClosing": "closing",
     "timeLeftMinutes": "{n} min left",
     "timeLeftHours": "{n} h left",
@@ -518,7 +569,7 @@
     "unlinkIssue": "Unlink",
     "openAsIssueIn": "Open as an issue in",
     "openOnGithub": "Open on GitHub",
-    "pinRepoHint": "Pin a repository in Room details to open issues from tasks.",
+    "pinRepoHint": "Pin a repository in Files to open issues from tasks.",
     "pasteIssueLinkLabel": "Paste the new issue’s link",
     "linkIssueLabel": "Link an issue or pull request",
     "linkIssuePlaceholder": "github.com/owner/name/issues/42 or owner/name#42",
@@ -526,8 +577,9 @@
     "submitOnGithubHint": "Submit the issue on GitHub, then paste its link here."
   },
   "documents": {
-    "panelHeading": "Documents",
-    "closePanel": "Close documents",
+    "panelHeading": "Files",
+    "closePanel": "Close files",
+    "heading": "Documents",
     "unavailable": "Shared documents aren’t available in this room yet.",
     "loading": "Opening the room’s documents…",
     "waitingEpoch": "Waiting for the room’s host to set up shared documents.",

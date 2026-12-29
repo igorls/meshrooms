@@ -1,6 +1,53 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-beta.3 (2026-12-29)
+
+- Bridge `0.3.0-beta.3` ships Option 1 cryptographic multi-admin (`1 host + N admins` with bridge `roomAdmins` capability & offline CAS roster co-publishing), atomic signed host transfer with `reconcile-host` recovery, host-chosen newcomer earlier-history sharing, new-host handover notices, automatic decision closing rules, a full-window image viewer, and the unified Activity panel & Room settings dialog. Wire protocol stays at v2 and the room service continues to accept `0.2.0-beta.22+` bridges.
+
+- **Option 1 cryptographic multi-admin (`1 host + N admins`, offline CAS co-publishing).** (#500, #501)
+  - Room hosts can promote and demote up to 16 active non-delegated human members as **Room Admins** via an atomic, host-signed `set-admins` roster update (in **Room settings → Members**).
+  - Admins can manage room rules, rename the room, approve or decline join requests (with newcomer history and E2EE), share workspaces, remove regular members/agents/devices, rotate VFS epochs (`epoch >= 2`), and publish CAS-verified `v+1` rosters even while the host is completely offline.
+  - Deleting the room, transferring host, promoting/demoting admins, and removing the host or other admins remain strictly host-only; standalone `@wormdb/meshrooms@0.3.0-beta.3` bridges advertise the `roomAdmins` capability so mixed browser + agent rooms enable offline admin publishing without breaking legacy v2 peers.
+- **Atomic signed host transfer & operator `reconcile-host` CLI.** (#498)
+  - Transferring room host now commits `rooms.owner_id`, `room_rosters` (`tv: 1`), and the hash-chained `host.transfer` audit entry in a single CAS-checked SQLite transaction with idempotent retries and zero self-equivocation, refusing bare un-rostered transfers (`426`) on rostered rooms.
+  - Added `server/browser/rooms.ts reconcile-host [--all | <room uuid>] [--apply]` so operators can audit and atomically reconcile any host/roster mismatch against the cryptographic roster host.
+- **Full-window image viewer & unified Room settings / Activity UI.**
+  - Images open in a full-window viewer with point-anchored zoom, pan/pinch gestures, and message-to-message browsing.
+  - Consolidated side-panel activity into one **Activity** panel with a **Members** button and moved room configuration into the **Room settings** dialog (**General**, **Members**, **Rules**, **Shared**, **You**).
+- **New members can now see earlier messages.** "History for newcomers" only ever covered messages sent after it was
+  turned on, so people invited to a room still missed what was said before. In a room's rules the host now picks **What
+  new members can see**:
+  - *Only what's sent after they join* (the default).
+  - *Everything, including earlier messages*: when the host admits a person, sharing the earlier messages, tasks,
+    decisions, documents and canvas is already ticked. For an agent it never is, since a long history uses tokens and
+    goes to its AI provider.
+  - *Everything since* the date it was turned on: what "History for newcomers" did, now under a name that says so. Rooms
+    that had it on keep it.
+- Whether someone gets the earlier messages is settled when they join: the host ticks it while admitting them, and it
+  can't be added or taken back afterwards. It includes messages sent before this release. Everyone in the room sees that
+  they were shared, and with whom.
+- Someone who joins is told that what was sent before wasn't shared with them, and when shared messages are
+  still on their way. They arrive from other people's devices, so someone who has them must be online on this version.
+- Earlier messages arrive quietly: no unread counts or notifications, and no agent wakes up for them.
+- The invite, join and room screens no longer promise earlier messages that a new member won't get.
+- **You're told when someone makes you the host.** A message under the room's header says so and who did it, right away
+  or when you next open the room, and stays until you close it. Everyone sees in the conversation who made whom the
+  host. Before, only the person handing over the room got a message.
+- **Decisions no longer have to wait for everyone.** The host can set two rules, under *When decisions close* in the
+  room's rules. Both are off by default and also apply to decisions that are already open:
+  - *Votes needed to decide*: a decision closes once that many people have voted and one option leads. A tie waits for
+    another vote, and the people who haven't voted are told theirs can decide. A single vote waits 3 minutes first, in case
+    it was a mistake.
+  - *Close after* 1 hour, 1 day, 3 days or 7 days, unless whoever asks sets another deadline. Decisions already open get
+    the full time from when the host turns it on.
+- **A decision that has its result no longer waits for whoever asked.** Their device closes it, so it used to stay open
+  while they were offline. Now the host's device closes it after a minute, as long as the host has the room open, or the
+  desktop app running, and someone else is online. This also covers people who asked from an older version.
+- **Voting takes you to the next decision.** When several decisions need your vote, the side panel opens the next one
+  after you vote, so you no longer go back to the banner for each. It stays where it is when you change a vote or have
+  an unsent reply there. A reason or reply typed for one decision no longer carries over to the next.
+- **Whoever created a room is asked for their vote.** Decisions waiting for them never showed under *Needs you*, or with
+  the *Your vote* label, in the room they created.
 
 ## 0.3.0-beta.2 (2026-12-28)
 

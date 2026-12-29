@@ -14,7 +14,7 @@ import type { Page } from '@playwright/test';
  */
 test.describe('Room documents in the desktop app @documents @F34', () => {
   const openPanel = async (page: Page) => {
-    await page.locator('button[aria-controls="browser-documents"]').click();
+    await new RoomPageObject(page).openFiles();
     await expect(page.locator('mr-documents-panel')).toBeVisible();
   };
   const panel = (page: Page) => page.locator('mr-documents-panel');
@@ -49,7 +49,7 @@ test.describe('Room documents in the desktop app @documents @F34', () => {
       await expect(panel(page)).toContainText('No documents yet', { timeout: 60_000 });
       await page.locator('[data-documents-new]').click();
       await page.locator('[data-documents-name]').fill('notes/plan.md');
-      await page.locator('mr-documents-panel form button[type="submit"]').click();
+      await page.locator('mr-documents-panel form.mr-documents__new button[type="submit"]').click();
       await editor(page).fill('# Plan\n\nFrom the desktop\n');
       await page.locator('[data-documents-save]').click();
       await expect(panel(page)).toContainText('Saved', { timeout: 20_000 });

@@ -4,12 +4,11 @@ import { RoomViews, type RoomViewLabels } from './room-views';
 
 const LABELS: RoomViewLabels = {
   viewChat: 'Chat',
-  thisWork: 'This work',
-  tasks: 'Tasks',
+  work: 'Activity',
   decisions: 'Decisions',
-  documents: 'Documents',
+  tasks: 'Tasks',
+  files: 'Files',
   canvas: 'Canvas',
-  roomDetails: 'Room details',
   views: 'Room views',
 };
 
@@ -37,22 +36,22 @@ describe('RoomViews', () => {
     panel.openTasks();
     const { el, tabs, names, selected } = await render({ openTasks: 3 });
     expect(el.querySelector('[role="tablist"]')?.getAttribute('aria-label')).toBe('Room views');
-    expect(names()).toEqual(['Chat', 'This work', 'Tasks', 'Decisions', 'Room details']);
+    expect(names()).toEqual(['Chat', 'Activity', 'Decisions', 'Tasks', 'Files']);
     expect(selected()).toBe('tasks');
-    expect(tabs().map(t => t.getAttribute('tabindex'))).toEqual(['-1', '-1', '0', '-1', '-1']);
+    expect(tabs().map(t => t.getAttribute('tabindex'))).toEqual(['-1', '-1', '-1', '0', '-1']);
     expect(el.querySelectorAll('.mr-room-views__count').length).toBe(1);
-    expect(tabs()[2].querySelector('.mr-room-views__count')?.textContent).toBe('3');
+    expect(tabs()[3].querySelector('.mr-room-views__count')?.textContent).toBe('3');
   });
 
-  it('lists Documents and Canvas only where the room offers them', async () => {
-    const { names } = await render({ documents: true, canvas: true });
-    expect(names()).toEqual(['Chat', 'This work', 'Tasks', 'Decisions', 'Documents', 'Canvas', 'Room details']);
+  it('lists Canvas only where the room offers it', async () => {
+    const { names } = await render({ canvas: true });
+    expect(names()).toEqual(['Chat', 'Activity', 'Decisions', 'Tasks', 'Files', 'Canvas']);
   });
 
   it('opens the panel of the view pressed, and Chat closes it', async () => {
     const { fixture, tabs, selected } = await render();
     expect(selected()).toBe('chat');
-    tabs()[3].click();
+    tabs()[2].click();
     await fixture.whenStable();
     expect(panel.kind()).toBe('decisions');
     expect(selected()).toBe('decisions');
@@ -61,17 +60,26 @@ describe('RoomViews', () => {
     expect(panel.kind()).toBe('none');
   });
 
+  it('keeps Work marked while one task is shown, and pressing it again returns to the first page', async () => {
+    panel.openWork({ kind: 'task', key: 't-1' });
+    const { fixture, tabs, selected } = await render();
+    expect(selected()).toBe('home');
+    tabs()[1].click();
+    await fixture.whenStable();
+    expect(panel.kind()).toBe('home');
+  });
+
   it('steps to the view beside the one shown and stops at the ends of the row', async () => {
     const { fixture } = await render();
     fixture.componentInstance.step(-1);
     expect(panel.kind()).toBe('none');
     fixture.componentInstance.step(1);
-    expect(panel.kind()).toBe('work');
-    panel.openDetails();
+    expect(panel.kind()).toBe('home');
+    panel.openDocuments();
     fixture.componentInstance.step(1);
-    expect(panel.kind()).toBe('details');
+    expect(panel.kind()).toBe('documents');
     fixture.componentInstance.step(-1);
-    expect(panel.kind()).toBe('decisions');
+    expect(panel.kind()).toBe('tasks');
   });
 
   it('walks the row with the arrow keys, Home and End', async () => {
@@ -84,9 +92,9 @@ describe('RoomViews', () => {
     };
     expect((await key('ArrowLeft')).defaultPrevented).toBe(false);
     expect((await key('ArrowRight')).defaultPrevented).toBe(true);
-    expect(panel.kind()).toBe('work');
+    expect(panel.kind()).toBe('home');
     await key('End');
-    expect(panel.kind()).toBe('details');
+    expect(panel.kind()).toBe('documents');
     await key('Home');
     expect(panel.kind()).toBe('none');
   });

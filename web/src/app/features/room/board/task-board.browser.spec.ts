@@ -32,7 +32,7 @@ describe('TaskBoard (browser mode)', () => {
       label: 'Test plane',
       start: () => Promise.resolve({ deviceId: 'd-1', recent: [], name: 'Ada' }),
       health: () => Promise.resolve({}),
-      roomInfo: () => Promise.resolve({ title: 'Board Room', historyForNewcomers: true }),
+      roomInfo: () => Promise.resolve({ title: 'Board Room', newcomers: 'since' as const }),
       roomOrigin: () => 'http://localhost',
       open: () => Promise.resolve(),
       close: () => Promise.resolve(),
@@ -118,6 +118,10 @@ describe('TaskBoard (browser mode)', () => {
 
     const hostEl = fixture.nativeElement as HTMLElement;
     expect(hostEl.querySelector('select')).toBeNull();
+    // A long column shows its first five; the rest wait behind Show more.
+    expect(hostEl.querySelectorAll('li[mrTaskCard]').length).toBe(5);
+    hostEl.querySelector<HTMLButtonElement>('.mr-task-board__more')!.click();
+    await fixture.whenStable();
     expect(hostEl.querySelectorAll('li[mrTaskCard]').length).toBe(7);
 
     // Filter via mr-select for Worker 3 (2nd mr-select on board: [0] is Assign to, [1] is Agent filter)
@@ -150,7 +154,7 @@ describe('TaskBoard (browser mode)', () => {
       label: 'Test plane',
       start: () => Promise.resolve({ deviceId: 'd-1', recent: [], name: 'Ada' }),
       health: () => Promise.resolve({}),
-      roomInfo: () => Promise.resolve({ title: 'Wide Board Room', historyForNewcomers: true }),
+      roomInfo: () => Promise.resolve({ title: 'Wide Board Room', newcomers: 'since' as const }),
       roomOrigin: () => 'http://localhost',
       open: () => Promise.resolve(),
       close: () => Promise.resolve(),

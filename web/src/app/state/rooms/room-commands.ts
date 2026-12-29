@@ -3,7 +3,7 @@ import { Service, inject, signal } from '@angular/core';
 import type { RecentRoom } from '@domain/browser/background';
 import type { RoomSettings } from '@domain/browser/protocol';
 import { DATA_PLANE } from '../../data-plane/data-plane';
-import type { AnswerOf, PayloadOf, RoomAction } from '../../data-plane/protocol.model';
+import type { AnswerOf, PayloadOf, RoomAction, ShareTicks } from '../../data-plane/protocol.model';
 import { forgetCardRoom } from '../prefs/card-trust-forget';
 import { RoomsStore } from './rooms-store';
 
@@ -59,9 +59,19 @@ export class RoomCommands {
     return this.run(roomId, 'cancel', { requestId });
   }
 
-  /** `expectKey`: the key the request was shown with; it stays on this device (source.ts), which vouches only for it. */
-  decideJoin(roomId: string, requestId: string, admit: boolean, block?: boolean, expectKey?: string, shareWorkspace = false): Promise<Record<string, unknown>> {
-    return this.run(roomId, 'decide', { requestId, admit, ...(block ? { block: true } : {}), ...(expectKey ? { expectKey } : {}), ...(shareWorkspace && admit ? { shareWorkspace: true } : {}) });
+  /**
+   * `expectKey`: the key the request was shown with; it stays on this device (source.ts), which vouches only for it. So
+   * does `share`, what the host ticked to share with whom it admits.
+   */
+  decideJoin(roomId: string, requestId: string, admit: boolean, block?: boolean, expectKey?: string, share?: ShareTicks): Promise<Record<string, unknown>> {
+    return this.run(roomId, 'decide', {
+      requestId,
+      admit,
+      ...(block ? { block: true } : {}),
+      ...(expectKey ? { expectKey } : {}),
+      ...(share?.workspace && admit ? { shareWorkspace: true } : {}),
+      ...(share?.history && admit ? { shareHistory: true } : {}),
+    });
   }
 
   updateSettings(roomId: string, change: Partial<RoomSettings> & { readonly title?: string }): Promise<Record<string, unknown>> {
@@ -98,6 +108,10 @@ export class RoomCommands {
 
   transferHost(roomId: string, memberId: string): Promise<Record<string, unknown>> {
     return this.run(roomId, 'transfer-host', { memberId });
+  }
+
+  setAdmins(roomId: string, adminIds: readonly string[]): Promise<Record<string, unknown>> {
+    return this.run(roomId, 'set-admins', { adminIds: [...adminIds] });
   }
 
   closeRoom(roomId: string): Promise<Record<string, unknown>> {

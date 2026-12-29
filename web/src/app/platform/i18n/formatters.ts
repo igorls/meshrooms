@@ -49,6 +49,12 @@ export class Formatters {
     return set;
   });
 
+  /** A day with its time, for something that happened at a moment that matters: "December 28, 2026, 03:07 PM". */
+  dayAndTime(at: number): string {
+    const f = this.current();
+    return `${f.day.format(at)}, ${f.time.format(at)}`;
+  }
+
   private pickFormatLocale(uiLang: string): string {
     const initial = this.initialFormatLocale;
     const uiBase = uiLang.toLowerCase().split('-')[0];

@@ -24,7 +24,7 @@ function createStubPlane(): DataPlane {
     label: 'Test plane',
     start: () => Promise.resolve({ deviceId: 'd-1', recent: [], name: 'Ada' }),
     health: () => Promise.resolve({}),
-    roomInfo: () => Promise.resolve({ title: 'Viewport Room', historyForNewcomers: true }),
+    roomInfo: () => Promise.resolve({ title: 'Viewport Room', newcomers: 'since' as const }),
     roomOrigin: () => 'http://localhost',
     open: () => Promise.resolve(),
     close: () => Promise.resolve(),

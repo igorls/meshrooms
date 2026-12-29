@@ -97,13 +97,13 @@ describe('ReachNotice', () => {
     expect(root.textContent?.trim()).toBe('');
   });
 
-  it('names every agent that is gone, and opens the first in Room details', async () => {
+  it('names every agent that is gone, and opens the first in the members list', async () => {
     const reviewed: string[] = [];
     fixture.componentInstance.review.subscribe(id => reviewed.push(id));
     await show({ 'a-1': notListening(IDLE_STALE_MS + MINUTE), 'a-2': notListening(2 * 60 * MINUTE) });
     expect(title()).toBe('Your agents Reviewer and Test runner can’t be reached');
     expect(body()).toContain('Messages for them wait');
-    button('Show in Room details').click();
+    button('Show in Room settings').click();
     expect(reviewed).toEqual(['a-1']);
   });
 

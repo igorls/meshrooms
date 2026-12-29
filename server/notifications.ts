@@ -40,7 +40,7 @@ import { CONTROL_LOG } from './remote-control';
 import { notifyLocale, notifyWords, type CountWord, type NotifyLocale, type ReachWhy, type Words } from './notify-text';
 import { mentionedIds } from '../src/collab';
 import { agentActivities, agentTrouble } from '../src/browser/agent-presence';
-import { digestMark, type DigestItem } from '../src/browser/attention';
+import { beforeJoining, digestMark, type DigestItem } from '../src/browser/attention';
 import {
   NOTIFY_CATALOG, NOTIFY_LEVELS, defaultNotifySettings, normalizeNotifySettings, notifyAllows, notifyHeld, notifyKindOn, notifySilent,
   type NotifyKind, type NotifyLevel, type NotifySettings, type NotifyTier,
@@ -417,7 +417,8 @@ export class NotificationWatch {
     if (event.type === 'rooms') return;
     this.dirty.set(event.roomId, this.dirty.get(event.roomId) ?? this.now());
     if (event.type === 'members') { this.membersChanged(event.roomId, event.state, event.members); return; }
-    if (event.type !== 'message' || event.message.own) return;
+    // What was written before the person joined, handed to them later, is there to be read: it is no news.
+    if (event.type !== 'message' || event.message.own || event.message.earlier) return;
     const listed = listedAgents(this.home).find(r => r.room.roomId === event.roomId);
     if (!listed || roomState(listed.agent).state !== 'joined') return;
     const level = notifyLevel(this.home, event.roomId);
@@ -530,11 +531,13 @@ export class NotificationWatch {
       if (before && !front) for (const [mark, item] of next) if (!before.has(mark)) this.digestItem(roomId, title, item, now);
       // Decisions that closed since the room was last read.
       const decisions = agent.decisions(), open = new Map(decisions.filter(d => d.state === 'open').map(d => [d.key, d.question] as const)), wasOpen = this.openDecisions.get(roomId);
-      if (wasOpen && !front) for (const d of decisions) if (d.state === 'closed' && wasOpen.has(d.key)) this.notifier.add({ kind: 'decided', roomId, room: title, question: d.question });
+      const self = agent.members(), joinedAt = self.members.find(m => m.id === self.memberId)?.joinedAt;
+      if (wasOpen && !front) for (const d of decisions) if (d.state === 'closed' && wasOpen.has(d.key) && !beforeJoining(d.updatedAt, joinedAt)) this.notifier.add({ kind: 'decided', roomId, room: title, question: d.question });
       this.openDecisions.set(roomId, open);
     }
   }
   private digestItem(roomId: string, room: string | null, item: DigestItem, now: number) {
+    if (item.earlier) return;
     if (item.kind === 'message') {
       // A mention or a reply was told as it arrived (`event`), and so was a thread's call for a person that also mentions them.
       if (item.how !== 'needs-human' || this.told.includes(item.id)) return;

@@ -111,13 +111,7 @@ const simulatePreCanvasPeer = async (page: Page): Promise<void> => {
 const openCanvasPanel = async (page: Page): Promise<void> => {
   const room = new RoomPageObject(page);
   await room.header().waitFor({ state: 'visible', timeout: 15_000 });
-  const btn = page.locator('mr-room-header button[aria-controls="browser-canvas"]');
-  if (await btn.isVisible()) {
-    await btn.click();
-  } else {
-    await room.actionsMenuTrigger().click();
-    await room.actionsMenu().getByRole('menuitem', { name: /^Canvas$/i }).click();
-  }
+  await room.openCanvas();
   await expect(page.locator('mr-canvas-panel')).toBeVisible({ timeout: 20_000 });
 };
 

@@ -1,0 +1,44 @@
+:host {
+  display: block;
+}
+
+.mr-room-general__name {
+  display: flex;
+  gap: var(--space-3);
+  max-inline-size: 420px;
+}
+
+.mr-room-general__field {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.mr-room-general__name > button {
+  flex-shrink: 0;
+}
+
+.mr-room-general__title {
+  margin: 0;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.mr-room-general__error {
+  margin: 0;
+  color: var(--color-error-text);
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+
+.mr-room-general__note {
+  margin: 0;
+  max-inline-size: 68ch;
+  color: var(--color-text-secondary);
+  font-size: var(--text-label);
+  line-height: 1.5;
+}
+
+.mr-room-general__delete {
+  justify-self: start;
+}

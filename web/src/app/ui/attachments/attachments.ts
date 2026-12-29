@@ -15,9 +15,7 @@ import { IMAGE_TYPES } from '@domain/browser/files';
 import { formatBytes } from '@domain/browser/attachments-view';
 import { BlobUrls } from '../../platform/blob-urls';
 import { scheduleTimeout } from '../../platform/timers';
-import { DialogService } from '../dialog/dialog';
 import { Icon } from '../icon/icon';
-import { ImageViewerDialog } from '../image-viewer/image-viewer';
 import { AspectRatio } from './aspect-ratio';
 import type { AttachmentView } from './attachments.model';
 import { TransferProgress } from './transfer-progress';
@@ -89,17 +87,12 @@ function resolveTransferState(item: AttachmentView): TransferStateInfo {
 })
 export class Attachments {
   private readonly blobUrls = inject(BlobUrls);
-  private readonly dialogs = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly items = input.required<readonly AttachmentView[]>();
   readonly author = input<string>('');
-  readonly openDialog = input<boolean>(true);
-  readonly fitLabel = input<string>('Fit to screen');
-  readonly widthLabel = input<string>('Fit width');
-  readonly actualLabel = input<string>('Actual size');
-  readonly downloadLabel = input<string>('Download');
 
+  /** A picture was pressed: whoever knows the room's other pictures shows it larger. */
   readonly open = output<AttachmentView>();
   readonly fetch = output<AttachmentView>();
 
@@ -260,37 +253,7 @@ export class Attachments {
   }
 
   protected onOpenImage(entry: ResolvedImage): void {
-    if (!entry.url) return;
-    this.open.emit(entry.item);
-    if (this.openDialog()) {
-      const viewable = this.images().filter(img => img.canRenderImage && !!img.url);
-      const gallery = viewable.map(img => ({
-        url: img.url ?? '',
-        name: img.item.ref.name,
-        size: img.item.ref.size,
-        width: img.item.ref.width,
-        height: img.item.ref.height,
-      }));
-      this.dialogs.open(ImageViewerDialog, {
-        data: {
-          gallery,
-          start: Math.max(0, viewable.indexOf(entry)),
-          url: entry.url,
-          name: entry.item.ref.name,
-          size: entry.item.ref.size,
-          width: entry.item.ref.width,
-          height: entry.item.ref.height,
-          author: this.author() || undefined,
-          fitLabel: this.fitLabel(),
-          widthLabel: this.widthLabel(),
-          actualLabel: this.actualLabel(),
-          downloadLabel: this.downloadLabel(),
-        },
-        size: 'viewer',
-        presentation: 'dialog',
-        labelledBy: 'mr-image-viewer-title',
-      });
-    }
+    if (entry.url) this.open.emit({ ...entry.item, url: entry.url });
   }
 
   protected onFetch(item: AttachmentView): void {
